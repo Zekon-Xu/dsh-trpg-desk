@@ -1,12 +1,13 @@
 /**
  * Server-Side Autonomous Tool-Calling AI GM Engine (`server/gm-runner.js`)
  *
- * Powers `dsh-trpg-server v2.0.0` as a full standalone Mega-Engine Backend:
+ * Powers `dsh-trpg-server v2.1.0` as a full standalone Mega-Engine Backend:
  * - Multi-step streaming OpenAI / DeepSeek tool-calling loop (`trpg_status`, `trpg_roll`, `trpg_update`).
- * - Enforces `directorConfig` sliders, `rollConfig.triggerMode === "manual"` visual pending rolls,
- *   Fog-of-War secret dossiers (`maskStateForPlayer` vs GM `gm_secrets` view), worldview `resurrectionLaw`,
- *   6-ending `blueprint` convergence, theatrical `partyBeats`, companion romance/affinity, economy/shop/cards/skills,
- *   and dynamic `action="forge_world"` AI worldview forging.
+ * - Enforces `directorConfig` sliders, Duration modes (`short-sprint`..`endless-chapters`),
+ *   `rollConfig.triggerMode === "manual"` visual pending rolls (`checkPhase` + `poker_duel`),
+ *   Fog-of-War & Trust-Gated sheets + zero-telltale Deception, Squad Splitting, AI Custom Event registration,
+ *   4,010+ Character Initial Traits (`life-and-death-bond`), 12 Hot-Swappable Board-Game Modules (incl. Werewolf),
+ *   and organic narrative-first rules (Zero Forced Checks / Zero Forced Exile).
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -17,6 +18,11 @@ import {
   normalizePartyBeats,
   normalizeCompanionDossier,
   ensurePartyDossiers,
+  ensureSquadTopology,
+  applySquadSplit,
+  applyCompanionDeception,
+  registerCustomEvent,
+  advanceStageOrChapter,
   updateCompanionRelationship,
   revealCharacterSecret,
   transitionActorLifeStatus,
@@ -31,6 +37,7 @@ import {
 } from './engine-core/director-config.js';
 import {
   ensureRichSystems,
+  ensureCharacterShops,
   syncWorldFrameworkToSystems,
   adjustCurrency,
   grantInventoryItem,
@@ -40,6 +47,23 @@ import {
   syncPlayerLegacyAliases,
 } from './engine-core/items-economy-skills.js';
 import * as worldPresetsModule from './engine-core/world-presets.js';
+import {
+  normalizeBoardGameModules,
+  ensureActorTraits,
+  compileTraitsPrompt,
+  compileBoardGameModulesPrompt,
+  assignSocialRoles,
+  useWerewolfSkill,
+  castSocialVote,
+  executeBoardGameModuleAction,
+  resolvePokerDuelCheck,
+} from './engine-core/traits-werewolf.js';
+import {
+  ensureWorldMap,
+  normalizeOffscreenNarratives,
+  compileWorldMapPrompt,
+  applyWorldMapAction,
+} from './engine-core/world-map.js';
 import { streamChatCompletion } from './llm-client.js';
 
 const MAX_TOOL_ROUNDS = 8;
@@ -66,14 +90,25 @@ function getMaxSeq(entries) {
 }
 
 /**
- * Hydrate all v2.0.0 Mega-Engine subsystems onto a campaign state safely and idempotently.
+ * Hydrate all v2.1.0 Mega-Engine subsystems onto a campaign state safely and idempotently.
  */
 export function hydrateMegaEngineState(state) {
   if (!state || typeof state !== 'object') return state;
   state.directorConfig = normalizeDirectorConfig(state.directorConfig);
+  state.directorConfig.boardGameModules = normalizeBoardGameModules(state.directorConfig.boardGameModules);
+  if (!Array.isArray(state.customEventPool)) state.customEventPool = [];
   ensureRichSystems(state);
+  ensureCharacterShops(state);
   ensureBlueprint(state);
   ensurePartyDossiers(state);
+  ensureSquadTopology(state);
+  ensureWorldMap(state);
+  if (state.player) ensureActorTraits(state.player);
+  if (Array.isArray(state.party)) {
+    for (const m of state.party) {
+      if (m) ensureActorTraits(m);
+    }
+  }
   if (state.scene && Array.isArray(state.scene.partyBeats)) {
     state.scene.partyBeats = normalizePartyBeats(state.scene.partyBeats, state);
   }
@@ -166,7 +201,7 @@ export function buildGmOverviewText(state) {
  * Execute `trpg_status`, `trpg_roll`, or `trpg_update` against an in-memory `room.state`.
  * Returns `{ textResult, stateMutated, sceneUpdated, pendingRollCreated }`.
  */
-export function executeGmToolCall(state, toolName, rawArgs = {}) {
+export function executeGmToolCall(state, toolName, rawArgs = {}, hooks = {}) {
   hydrateMegaEngineState(state);
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
 
@@ -180,6 +215,8 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
       const secretsView = {
         blueprint: state.blueprint,
         boss: state.directorConfig?.boss,
+        squadTopology: state.squadTopology,
+        customEventPool: state.customEventPool || [],
         partySecrets: (state.party || []).map((m) => ({
           id: m.id,
           name: m.name,
@@ -187,6 +224,9 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
           trueFaction: m.faction,
           lifeStatus: m.lifeStatus,
           relationship: m.relationship,
+          deception: m.deception || null,
+          socialRole: m.socialRole || null,
+          traits: m.traits || [],
           hiddenSecrets: m.hiddenSecrets || [],
         })),
       };
@@ -203,6 +243,12 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
 
   if (toolName === 'trpg_roll') {
     const triggerMode = state.directorConfig?.rollConfig?.triggerMode || 'manual';
+    const checkPhase = typeof args.checkPhase === 'string' && args.checkPhase.trim()
+      ? args.checkPhase.trim()
+      : 'pre_action';
+    const checkMethod = typeof args.checkMethod === 'string' && args.checkMethod.trim()
+      ? args.checkMethod.trim()
+      : 'dice';
     const spec = {
       actor: typeof args.actor === 'string' && args.actor.trim()
         ? args.actor.trim()
@@ -212,6 +258,10 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
       dc: Number.isFinite(Number(args.dc)) ? Math.trunc(Number(args.dc)) : undefined,
       skillId: typeof args.skillId === 'string' ? args.skillId.trim() : undefined,
       mode: typeof args.mode === 'string' ? args.mode : 'normal',
+      checkPhase,
+      checkMethod,
+      handSize: Number.isFinite(Number(args.handSize)) ? Math.trunc(Number(args.handSize)) : undefined,
+      opponentDifficulty: typeof args.opponentDifficulty === 'string' ? args.opponentDifficulty : undefined,
       stakesSuccess: typeof args.stakesSuccess === 'string' ? args.stakesSuccess : '',
       stakesFail: typeof args.stakesFail === 'string' ? args.stakesFail : '',
       reason: typeof args.reason === 'string' ? args.reason : '',
@@ -219,14 +269,30 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
 
     const pending = createPendingRoll(state, spec);
     if (triggerMode === 'manual' && args.forceAuto !== true) {
+      const methodLabel = checkMethod === 'poker_duel' ? '♠ 扑克比手牌' : '🎲 掷骰检定';
       return {
-        textResult: `已向玩家总览面板发起手动可视化检定请求：「${pending.label}」（角色：${pending.actor}，目标 DC ${pending.dc}，匹配技能：${pending.skillName || '通用'} +${pending.skillBonus || 0}）。请立即调用 trpg_update(action="scene") 呈现掷骰前的紧张定格画面，切勿提前揭晓成败结果，等待玩家亲自点击掷骰后再演绎后果！`,
+        textResult: `已向玩家总览面板发起手动可视化检定请求（${methodLabel} · 时机：${checkPhase}）：「${pending.label}」（角色：${pending.actor}，目标 DC ${pending.dc}，匹配技能：${pending.skillName || '通用'} +${pending.skillBonus || 0}）。请立即调用 trpg_update(action="scene") 呈现检定前的紧张定格画面，切勿提前揭晓成败结果，等待玩家亲自完成检定后再演绎后果！`,
         stateMutated: true,
         pendingRollCreated: true,
       };
     }
 
-    const resolved = resolveManualRoll(state, { mode: spec.mode });
+    if (checkMethod === 'poker_duel') {
+      const duel = resolvePokerDuelCheck(state, {
+        actorId: 'pc',
+        handSize: spec.handSize || 5,
+        opponentDifficulty: spec.opponentDifficulty || 'normal',
+        checkPhase,
+      });
+      state.pendingRoll = null;
+      return {
+        textResult: `♠ 扑克比手牌自动检定完成：${duel.summaryText || duel.outcomeLabel}`,
+        stateMutated: true,
+        pendingRollCreated: false,
+      };
+    }
+
+    const resolved = resolveManualRoll(state, { mode: spec.mode, checkPhase, checkMethod });
     return {
       textResult: `🎲 自动检定完成：${resolved.actor} · ${resolved.label}｜${resolved.formulaText || resolved.detail}｜DC ${resolved.dc} => 【${resolved.outcomeLabel}】`,
       stateMutated: true,
@@ -241,6 +307,9 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
     }
 
     if (action === 'scene') {
+      if (typeof hooks.onBeforeSceneChange === 'function') {
+        hooks.onBeforeSceneChange();
+      }
       const scene = state.scene && typeof state.scene === 'object' ? state.scene : {};
       if (args.id !== undefined) scene.id = String(args.id);
       if (args.act !== undefined) scene.act = String(args.act);
@@ -271,6 +340,13 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
         scene.partyBeats = normalizePartyBeats(args.partyBeats, state);
       } else if (!Array.isArray(scene.partyBeats)) {
         scene.partyBeats = [];
+      }
+
+      if (Array.isArray(args.offscreenNarratives)) {
+        scene.offscreenNarratives = normalizeOffscreenNarratives(args.offscreenNarratives, state);
+        if (state.worldMap) state.worldMap.lastOffscreenNarratives = scene.offscreenNarratives;
+      } else if (!Array.isArray(scene.offscreenNarratives)) {
+        scene.offscreenNarratives = [];
       }
 
       state.scene = scene;
@@ -648,6 +724,76 @@ export function executeGmToolCall(state, toolName, rawArgs = {}) {
       return { textResult: `已达成结局【${title}】（已点亮终局图鉴 ${endingKey}）。`, stateMutated: true };
     }
 
+    if (action === 'squad_split') {
+      const topo = applySquadSplit(state, args);
+      return {
+        textResult: `小队分队/阵营拓扑已更新（模式：${topo.mode}，当前编组 ${Array.isArray(topo.groups) ? topo.groups.length : 0} 组）。`,
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'deception') {
+      const dec = applyCompanionDeception(state, args);
+      return {
+        textResult: dec?.summary || `已更新角色伪装/藏私状态（${args.subAction || 'set'}）。`,
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'register_event') {
+      const reg = registerCustomEvent(state, args);
+      return {
+        textResult: reg?.summary || `已将自定义动态事件「${args.title || '未命名事件'}」注入本局随机事件池。`,
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'social_skill') {
+      const sub = typeof args.subAction === 'string' ? args.subAction.trim().toLowerCase() : '';
+      if (sub === 'assign') {
+        const res = assignSocialRoles(state, args.roleMap || 'auto');
+        return {
+          textResult: res?.summary || '已为角色分配心理博弈/狼人杀暗牌身份。',
+          stateMutated: true,
+        };
+      }
+      if (sub === 'vote') {
+        const res = castSocialVote(state, args.votes || {});
+        return {
+          textResult: res?.narrativePrompt || res?.summary || '已完成放逐投票结算。',
+          stateMutated: true,
+        };
+      }
+      if (sub === 'board_module' && args.moduleId) {
+        const res = executeBoardGameModuleAction(state, args.moduleId, args.moduleAction || args.skillId || 'act', args.params || args);
+        return {
+          textResult: res?.narrativePrompt || res?.summary || `已执行桌游模块 ${args.moduleId} 指令。`,
+          stateMutated: true,
+        };
+      }
+      const res = useWerewolfSkill(state, args);
+      return {
+        textResult: res?.narrativePrompt || res?.summary || '已结算神职/狼人杀技能效果。',
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'stage_advance') {
+      const adv = advanceStageOrChapter(state, args);
+      return {
+        textResult: adv?.summary || '已推进关卡节点 / 章节进度。',
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'map_action') {
+      const mapRes = applyWorldMapAction(state, args);
+      return {
+        textResult: mapRes?.summary || `已执行世界地图指令（${args.subAction || 'travel'}）。`,
+        stateMutated: true,
+      };
+    }
+
     throw new Error(`不支持的 trpg_update action: ${action}`);
   }
 
@@ -686,6 +832,16 @@ export const GM_TOOL_DEFINITIONS = [
           dc: { type: 'integer', description: '目标难度 DC（D20 标准为 10~18）。' },
           skillId: { type: 'string', description: '可选匹配的技能 ID。' },
           mode: { type: 'string', enum: ['normal', 'advantage', 'disadvantage'] },
+          checkPhase: {
+            type: 'string',
+            enum: ['pre_action', 'mid_exchange', 'post_consequence'],
+            description: '检定与对话/行动的逻辑时机：pre_action(行动前先置)、mid_exchange(交锋中即时对抗)、post_consequence(行动后结算)。切勿强行每回合检定！',
+          },
+          checkMethod: {
+            type: 'string',
+            enum: ['dice', 'poker_duel', 'coin_gambit', 'verify_duel'],
+            description: '检定手段：dice(常规掷骰) 或 poker_duel(54张扑克比手牌对决) 等。',
+          },
           stakesSuccess: { type: 'string', description: '检定成功时的预期收益简述。' },
           stakesFail: { type: 'string', description: '检定失败时的风险代价简述。' },
           forceAuto: { type: 'boolean', description: '仅用于纯环境暗骰时设为 true；玩家行动检定请保持 false 让玩家亲手投骰！' },
@@ -698,14 +854,51 @@ export const GM_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'trpg_update',
-      description: '更新跑团存档：推进场景与选项(scene，含同伴自主分镜 partyBeats)、更新角色/好感/生死(character)、揭晓迷雾秘密(reveal)、更新6结局骨架(blueprint)、动态锻造自定义新世界(forge_world)、发放货币道具经验(economy)、推进Boss倒计时(boss)、线索(clue)、倒计时(clock)、战报(log)、完结(ending)。',
+      description: '更新跑团存档：推进场景与选项(scene，含同伴自主分镜 partyBeats 与多视角平行旁白 offscreenNarratives)、更新角色/好感/生死(character)、揭晓迷雾秘密(reveal)、更新6结局骨架(blueprint)、动态锻造自定义新世界(forge_world)、发放货币道具经验(economy)、推进Boss倒计时(boss)、突发分队/阵营撕裂(squad_split)、设置隐藏伪装/高信赖背刺(deception)、注册自定义动态随机事件(register_event)、执行狼人杀/桌游模块技能(social_skill)、推进速通节点或无限章节(stage_advance)、世界地图移动/解锁迷雾/解锁位面/注册新地点/进出副本(map_action)、线索(clue)、倒计时(clock)、战报(log)、完结(ending)。',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['scene', 'character', 'reveal', 'blueprint', 'forge_world', 'economy', 'boss', 'clue', 'clock', 'flag', 'log', 'ending'],
+            enum: [
+              'scene', 'character', 'reveal', 'blueprint', 'forge_world', 'economy', 'boss',
+              'squad_split', 'deception', 'register_event', 'social_skill', 'stage_advance', 'map_action',
+              'clue', 'clock', 'flag', 'log', 'ending',
+            ],
           },
+          subAction: { type: 'string', description: '用于 squad_split(split/faction_standoff/move_member/reunite)、deception(set/clear/trigger_betrayal)、social_skill(assign/use_skill/vote/board_module)、map_action(travel/travel_realm/unlock_location/unlock_realm/explore/rest_home/enter_dungeon/return_base/register_location/move_actor)。' },
+          destinationId: { type: 'string' },
+          locationId: { type: 'string' },
+          realmId: { type: 'string' },
+          location: { type: 'object', description: 'map_action register_location 时的新地点配置对象。' },
+          offscreenNarratives: {
+            type: 'array',
+            description: '多视角平行旁白：当部分同伴未与主角同行而留在其他地点时，用 1~2 条简明旁白交代她们此时在世界另一边的自主行动。',
+            items: {
+              type: 'object',
+              properties: {
+                locationId: { type: 'string' },
+                locationName: { type: 'string' },
+                actorIds: { type: 'array', items: { type: 'string' } },
+                actorNames: { type: 'array', items: { type: 'string' } },
+                activityTag: { type: 'string' },
+                narration: { type: 'string' },
+                clueOrImpact: { type: 'string' },
+              },
+            },
+          },
+          groups: { type: 'array', description: 'squad_split 的分队/阵营分组数组。', items: { type: 'object' } },
+          deceptionDc: { type: 'integer' },
+          hiddenItems: { type: 'array', items: { type: 'string' } },
+          plantedFakeItems: { type: 'array', items: { type: 'string' } },
+          canBetrayAtHighTrust: { type: 'boolean' },
+          category: { type: 'string' },
+          hook: { type: 'string' },
+          suggestedImpact: { type: 'string' },
+          moduleId: { type: 'string' },
+          skillId: { type: 'string' },
+          targetActorId: { type: 'string' },
+          votes: { type: 'object' },
           id: { type: 'string' },
           act: { type: 'string', description: '幕次名称，如「第一幕」。' },
           title: { type: 'string', description: '场景/线索/战报/结局标题。' },
@@ -784,24 +977,30 @@ export const GM_TOOL_DEFINITIONS = [
 function buildServerGmSystemPrompt(state) {
   hydrateMegaEngineState(state);
   const directorBlock = compileDirectorSystemPrompt(state);
+  const traitsBlock = compileTraitsPrompt(state);
+  const modulesBlock = compileBoardGameModulesPrompt(state);
+  const mapBlock = compileWorldMapPrompt(state);
   const stateBlock = buildGmOverviewText(state);
 
   return [
-    '你是《跑团台 · TRPG Desk v2.0》服务端巨型游戏引擎的专属 AI 主持人（AI GM）。',
+    '你是《跑团台 · TRPG Desk v2.2》服务端巨型游戏引擎的专属 AI 主持人（AI GM）。',
     '你通过调用工具 `trpg_status`、`trpg_roll`、`trpg_update` 直接驱动权威跑团存档与所有联机玩家的实时画面。',
     '',
     '【核心主持铁律】',
     '1. 正式跑团剧场分镜：在 `scene.context` 与回复正文中，采用高沉浸度的【GM 场面】环境镜头 + 【角色名 · 神态/小动作】「角色个性化台词」，绝不把跑团写成只有主角一个人自言自语的单机小说！',
-    '2. 同伴自主行动 (`partyBeats`)：每次调用 `trpg_update(action="scene")` 时，为在场同伴填写 `partyBeats`（她们会主动提出鬼点子、吐槽、护短、试探或吃醋），并在 `choices` 中至少提供 1~2 个与同伴互动或配合的选项！',
-    '3. 战争迷雾与严禁剧透：在玩家通过互动、推理或检定揭开真相前，严禁在台词、选项或 `publicRole` 中直接剧透同伴尚未解锁的 `hiddenSecrets.truth` 或潜伏阵营！当玩家真正识破或打动对方时，再调用 `trpg_update(action="reveal")` 戏剧性揭晓！',
-    '4. 尊重手动可视化掷骰：当 `rollConfig.triggerMode === "manual"` 时，遇到需要检定的关键行动，调用 `trpg_roll` 挂起手动检定，再写定格悬念的 `scene`，等待玩家亲手掷骰确认后再揭晓成败！',
-    '5. 每一轮回复必须确保面板状态同步：推进场面时必须调用 `trpg_update(action="scene", ...)`（提供非空 `choices` 与等长 `choiceContexts`），并积极运用 `character`（HP/好感/她记住的瞬间）、`economy`（金币/战利品）、`clue`、`blueprint`（6结局收敛度）让数值与剧情同频跳动！',
+    '2. 同伴自主行动 (`partyBeats`) 与平行视角旁白 (`offscreenNarratives`)：每次调用 `trpg_update(action="scene")` 时，为在场同伴填写 `partyBeats`；若有未同行同伴身处世界地图其他地点，填写 1~2 条 `offscreenNarratives` 展现此时另一边正在发生的事！',
+    '3. 叙事流畅优先 · 绝不强迫每回合掷骰或放逐：纯对话、情感升温、探索与日常场景请自然推进，仅在真正高风险或强对抗动作时才按逻辑时机 (`pre_action` / `mid_exchange` / `post_consequence`) 发起 `trpg_roll`（支持常规掷骰或 `poker_duel` 扑克比手牌）。合作剧本严禁强行发动放逐投票！',
+    '4. 战争迷雾与严禁剧透：在玩家通过信赖度解锁、技能验真或剧情推理揭开真相前，严禁在台词、选项或 `publicRole` 中直接剧透同伴尚未解锁的 `hiddenSecrets.truth`、`deception` 或潜伏阵营！若角色持有【生死相依】词条，则严格遵守无保留、免背叛誓约。',
+    '5. 善用新工具与状态同步：可根据剧情动态调用 `map_action`（移动、解锁迷雾/位面、注册新地点）、`squad_split`（临时分队/阵营对峙）、`deception`、`register_event`（向随机池注入新奇遇）、`stage_advance`（速通节点/无限章节推进）与 `scene`（提供非空 `choices` 与等长 `choiceContexts`）。',
     '',
     directorBlock,
+    traitsBlock || '',
+    modulesBlock || '',
+    mapBlock || '',
     '',
     '【当前权威存档快照（含 GM 专属未遮罩视角）】',
     stateBlock,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 export class ServerGmRunner {
@@ -936,7 +1135,13 @@ export class ServerGmRunner {
 
           let toolOutput = '';
           try {
-            const execRes = executeGmToolCall(room.state, fnName, parsedArgs);
+            const execRes = executeGmToolCall(room.state, fnName, parsedArgs, {
+              onBeforeSceneChange: () => {
+                if (typeof this.store.captureSceneSnapshot === 'function') {
+                  this.store.captureSceneSnapshot(room);
+                }
+              },
+            });
             toolOutput = execRes.textResult;
             if (execRes.stateMutated) anyMutated = true;
             if (execRes.sceneUpdated) anySceneUpdated = true;

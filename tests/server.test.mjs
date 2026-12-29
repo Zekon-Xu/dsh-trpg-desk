@@ -247,7 +247,7 @@ test('RFC 6455 WebSocket framing handles 7-bit, 16-bit, 64-bit payloads, fragmen
 
 test('Server exposes v2.0.0 health, CORS preflight, Mega Web UI, and /trpg-hub subpath prefix seamlessly', async () => {
   const dataDir = makeTempDir();
-  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -261,12 +261,12 @@ test('Server exposes v2.0.0 health, CORS preflight, Mega Web UI, and /trpg-hub s
     assert.equal(h1.status, 200);
     assert.equal(h1.data.ok, true);
     assert.equal(h1.data.service, 'dsh-trpg-server');
-    assert.equal(h1.data.version, '2.0.0');
+    assert.equal(h1.data.version, '2.2.0');
     assert.equal(h1.data.thinkingMode, 'off');
 
     const h2 = await jsonReq(baseUrl, '/trpg-hub/api/health');
     assert.equal(h2.status, 200);
-    assert.equal(h2.data.version, '2.0.0');
+    assert.equal(h2.data.version, '2.2.0');
 
     const redir = await fetch(`${baseUrl}/trpg-hub?room=ABC123`, { redirect: 'manual' });
     assert.equal(redir.status, 302);
@@ -300,6 +300,7 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
     dataDir,
     disconnectGraceMs: 80,
     pingIntervalMs: 5000,
+    disableDshDiscovery: true,
   });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -482,6 +483,7 @@ test('ADMIN_PIN protects admin actions and global llm-config from non-admin call
     host: '127.0.0.1',
     dataDir,
     adminPin: 'ops-pin-9921',
+    disableDshDiscovery: true,
   });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -541,7 +543,7 @@ test('ADMIN_PIN protects admin actions and global llm-config from non-admin call
 
 test('v2.0.0 enforces Fog-of-War secret masking, worldview resurrection laws, manual visual rolls, shop/poker/cards, skills, and 6-ending NG+', async () => {
   const dataDir = makeTempDir();
-  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -707,6 +709,7 @@ test('v2.0.0 enforces Fog-of-War secret masking, worldview resurrection laws, ma
     assert.equal(resolvedRoll.data.rollResult.skillBonus, 2);
     assert.ok(resolvedRoll.data.rollResult.assistBonus >= 1);
 
+    const beforeFate = resolvedRoll.data.state.directorConfig.rollConfig.fateRerolls.current;
     const rerolled = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
       method: 'POST',
       headers: { 'x-player-token': token },
@@ -714,7 +717,7 @@ test('v2.0.0 enforces Fog-of-War secret masking, worldview resurrection laws, ma
     });
     assert.equal(rerolled.status, 200);
     assert.equal(rerolled.data.rollResult.rerolledWithFate, true);
-    assert.equal(rerolled.data.state.directorConfig.rollConfig.fateRerolls.current, 1);
+    assert.equal(rerolled.data.state.directorConfig.rollConfig.fateRerolls.current, beforeFate - 1);
 
     // 5. Unlock an Ending & Trigger 6-Ending NG+ Reset (preserving unlockedEndings)
     executeGmToolCall(rawRoom.state, 'trpg_update', {
@@ -854,16 +857,25 @@ test('v2.0.0 serves 20 Built-in Standard Campaigns, masks LLM API keys, checks D
   await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
   const upstreamPort = mockUpstream.address().port;
 
-  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
   const ws = new RawWsTestClient();
 
   try {
-    // 1. Verify 20 Built-in Standard Campaigns catalog & 1-click preset room instantiation
+    // 1. Verify all 28 Built-in Standard Campaigns catalog (#1 Flagship S-Rank Blank Manual + #22-#28 Deluxe Board Games)
     const presetsRes = await jsonReq(baseUrl, '/api/presets');
     assert.equal(presetsRes.status, 200);
-    assert.equal(presetsRes.data.presets.length, 20);
+    assert.equal(presetsRes.data.presets.length, 28);
+    assert.equal(presetsRes.data.defaultPresetId, 'yunjin-wenjian');
+    assert.equal(presetsRes.data.presets[0].id, 'yunjin-wenjian');
+    assert.match(presetsRes.data.presets[0].title, /剑谱是空白/);
+    for (const deluxeId of [
+      'blood-moon-werewolf', 'clocktower-cathedral', 'avalon-roundtable',
+      'sanguo-stratagem', 'vegas-gambit', 'tycoon-archipelago', 'spire-labyrinth',
+    ]) {
+      assert.ok(presetsRes.data.presets.some((p) => p.id === deluxeId), `missing preset ${deluxeId}`);
+    }
     const firstPresetId = presetsRes.data.presets[0].id;
 
     const presetRoom = await jsonReq(baseUrl, '/api/rooms', {
@@ -946,7 +958,7 @@ test('v2.0.0 serves 20 Built-in Standard Campaigns, masks LLM API keys, checks D
 
 test('Cross-client payload aliases work identically for DSH Plugin ({ domain, subAction }), Android APK ({ type }), and underscore variants', async () => {
   const dataDir = makeTempDir();
-  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -1094,6 +1106,562 @@ test('Cross-client payload aliases work identically for DSH Plugin ({ domain, su
     assert.equal(confirmWake.status, 200);
     assert.equal(confirmWake.data.dispatched, true);
     assert.ok(confirmWake.data.turnBatch);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 8. Native DSH `cordis.patch.yml` Discovery, Import & Live `/models` Probe  */
+/* -------------------------------------------------------------------------- */
+
+test('Native DSH cordis.patch.yml discovery, empty provider suppression, refs key resolution, YAML import, and /v1/models probe', async () => {
+  const dataDir = makeTempDir();
+  const fakeDshHome = makeTempDir();
+  let capturedWireBody = null;
+
+  const mockGateway = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      assert.equal(req.headers.authorization, 'Bearer sk-dsh-ref-secret-4321');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash-1214' }, { id: 'kimi-k2.7-code' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      capturedWireBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '极速推演完成。' }, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockGateway.listen(0, '127.0.0.1', resolve));
+  const gwPort = mockGateway.address().port;
+
+  // Write realistic `[ ... ]`-wrapped cordis.patch.yml in profiles/desktop/ + .credentials.yaml with `refs:`
+  fs.mkdirSync(path.join(fakeDshHome, 'profiles', 'desktop'), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeDshHome, 'profiles', 'desktop', 'cordis.patch.yml'),
+    [
+      '[',
+      '  - id: agent-default-model',
+      '    config:',
+      '      model: mygw/deepseek-v4.1-flash-1214',
+      '  - id: llm-deepseek',
+      '    config:',
+      '      models: []',
+      '  - id: llm-pi-ai',
+      '    config:',
+      '      providers:',
+      '        mygw:',
+      '          displayName: Test Gateway',
+      '          apiKeyEnv: TEST_MYGW_KEY',
+      `          baseURL: http://127.0.0.1:${gwPort}/v1`,
+      '          compat:',
+      '            thinkingFormat: deepseek',
+      '          models:',
+      '            - id: deepseek-v4.1-flash-1214',
+      '              name: DeepSeek V4.1 Flash',
+      '              contextWindow: 1000000',
+      '              maxTokens: 64000',
+      '              reasoningEfforts:',
+      '                low: low',
+      '                high: high',
+      '                max: max',
+      '                off: null',
+      ']',
+    ].join('\n'),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(fakeDshHome, '.credentials.yaml'),
+    'refs:\n  TEST_MYGW_KEY: sk-dsh-ref-secret-4321\n',
+    'utf8',
+  );
+
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, dshHome: fakeDshHome });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const cfgRes = await jsonReq(baseUrl, '/api/llm-config');
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.data.config.model, 'deepseek-v4.1-flash-1214');
+    assert.equal(cfgRes.data.config.thinkingMode, 'off');
+    assert.equal(cfgRes.data.config.hasApiKey, true);
+    assert.equal(cfgRes.data.config.apiKeyMasked, 'sk-****4321');
+    assert.equal(cfgRes.data.config.apiKey, undefined);
+    assert.equal(cfgRes.data.discoveredProviders.length, 1);
+    assert.equal(cfgRes.data.discoveredProviders[0].id, 'mygw');
+    assert.ok(cfgRes.data.suppressedProviders.includes('llm-deepseek'));
+
+    // Probe live `/v1/models`
+    const modelsRes = await jsonReq(baseUrl, '/api/llm-fetch-models', { method: 'POST', body: {} });
+    assert.equal(modelsRes.status, 200);
+    assert.equal(modelsRes.data.models.length, 2);
+
+    // Run a GM turn and verify `thinking: { type: 'disabled' }` + omitted `reasoning_effort` on wire
+    const roomRes = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: { presetId: 'yunjin-wenjian', nickname: '测试者', clientId: 'c-llm' },
+    });
+    const turnRes = await jsonReq(baseUrl, `/api/rooms/${roomRes.data.roomCode}/gm-turn`, {
+      method: 'POST',
+      headers: { 'x-player-token': roomRes.data.playerToken },
+      body: { prompt: '推进一拍' },
+    });
+    assert.equal(turnRes.status, 200);
+    assert.deepEqual(capturedWireBody.thinking, { type: 'disabled' });
+    assert.equal(capturedWireBody.reasoning_effort, undefined);
+
+    // YAML import endpoint
+    const impRes = await jsonReq(baseUrl, '/api/llm-import-yaml', {
+      method: 'POST',
+      body: {
+        yaml: [
+          '- id: llm-pi-ai',
+          '  config:',
+          '    providers:',
+          '      custom2:',
+          '        displayName: Imported GW',
+          `        baseURL: http://127.0.0.1:${gwPort}/v1`,
+          '        models:',
+          '          - id: kimi-k2.7-code',
+          '            name: Kimi K2.7 Code',
+        ].join('\n'),
+      },
+    });
+    assert.equal(impRes.status, 200);
+    assert.ok(impRes.data.discoveredProviders.some((p) => p.id === 'custom2'));
+  } finally {
+    await srv.close();
+    await new Promise((resolve) => mockGateway.close(resolve));
+    cleanupDir(dataDir);
+    cleanupDir(fakeDshHome);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 9. Hybrid Continuity `/api/sync/handshake`, Scene Rollback & Scoreboard    */
+/* -------------------------------------------------------------------------- */
+
+test('POST /api/sync/handshake (Case A/B/C w/ pre-resync backup & secret preservation), scene-manage rollback/delete, duration & scoreboard', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Case A: Initial upload of local campaign -> creates room
+    const initialState = {
+      schemaVersion: 2,
+      revision: 5,
+      campaign: { id: 'hybrid-camp-1', title: '离线续接测试团' },
+      scene: { id: 's1', act: '第一幕', title: '雨夜车站', choices: ['登车', '观察站台'] },
+      player: { id: 'pc', name: '林游', hp: 14, maxHp: 14 },
+      party: [
+        {
+          id: 'ally-s',
+          name: '沈雾',
+          publicRole: '列车员',
+          faction: 'undercover-traitor',
+          relationship: { affinity: 30, trust: 15 },
+          items: ['剪票钳', '密室铜钥匙'],
+          deception: {
+            active: true,
+            deceptionDc: 13,
+            hiddenItems: ['密室铜钥匙'],
+            plantedFakeItems: ['普通怀表'],
+            exposedAspects: {},
+          },
+          hiddenSecrets: [{ id: 'hs-1', category: 'identity', hint: '袖口有漆痕', truth: '真身是秘会联络员', revealed: false }],
+        },
+      ],
+      clues: [{ id: 'clue-1', title: '残破车票', detail: '写着三号车厢' }],
+      log: [{ seq: 1, kind: 'note', title: '启程', text: '列车鸣笛' }],
+    };
+
+    const hsA = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'cli-hybrid-1',
+        nickname: '旅人',
+        activeCampaignId: 'hybrid-camp-1',
+        campaigns: [{ campaignId: 'hybrid-camp-1', revision: 5, localOfflineDirty: false, state: initialState }],
+      },
+    });
+    assert.equal(hsA.status, 200);
+    assert.equal(hsA.data.results[0].action, 'uploaded_new');
+    const code = hsA.data.results[0].roomCode;
+    const token = hsA.data.results[0].playerToken;
+
+    // Case C: Reconnect with clean state at same revision -> attached_to_server_latest
+    const hsC = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'cli-hybrid-1',
+        nickname: '旅人',
+        campaigns: [{ campaignId: 'hybrid-camp-1', roomCode: code, revision: 5, localOfflineDirty: false }],
+      },
+    });
+    assert.equal(hsC.status, 200);
+    assert.equal(hsC.data.results[0].action, 'attached_to_server_latest');
+
+    // Case B: Client went offline, mutated masked snapshot locally (`localOfflineDirty: true`), reconnects!
+    const offlineMaskedState = structuredClone(hsA.data.results[0].state);
+    offlineMaskedState.revision = 8;
+    offlineMaskedState.scene = { id: 's2', act: '第二幕', title: '餐车暗影', choices: ['质问厨师'] };
+    const hsB = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'cli-hybrid-1',
+        nickname: '旅人',
+        campaigns: [{ campaignId: 'hybrid-camp-1', roomCode: code, revision: 8, localOfflineDirty: true, state: offlineMaskedState }],
+      },
+    });
+    assert.equal(hsB.status, 200);
+    assert.equal(hsB.data.results[0].action, 'backed_up_server_and_adopted_client');
+    assert.ok(hsB.data.results[0].backupFile.includes('-pre-resync-'));
+    assert.equal(hsB.data.results[0].state.scene.title, '餐车暗影');
+
+    // Verify backup file actually exists on disk and appears in GET /backups
+    const bkList = await jsonReq(baseUrl, `/api/rooms/${code}/backups`, { headers: { 'x-player-token': token } });
+    assert.equal(bkList.status, 200);
+    assert.ok(bkList.data.backups.some((b) => b.fileName === hsB.data.results[0].backupFile));
+
+    // Verify server preserved unrevealed secret truth & deception despite offline client sending masked snapshot!
+    const gmCheck = await jsonReq(baseUrl, `/api/rooms/${code}?view=gm_secrets`, { headers: { 'x-player-token': token } });
+    assert.equal(gmCheck.data.state.party[0].hiddenSecrets[0].truth, '真身是秘会联络员');
+    assert.equal(gmCheck.data.state.party[0].deception.active, true);
+    assert.ok(gmCheck.data.state.party[0].items.includes('密室铜钥匙'));
+
+    // Scene Rollback -> restores s1 (`雨夜车站`)!
+    const rbRes = await jsonReq(baseUrl, `/api/rooms/${code}/scene-manage`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'rollback-scene' },
+    });
+    assert.equal(rbRes.status, 200);
+    assert.equal(rbRes.data.restoredSceneTitle, '雨夜车站');
+    assert.equal(rbRes.data.state.scene.title, '雨夜车站');
+
+    // Delete clue & log entry
+    const delClue = await jsonReq(baseUrl, `/api/rooms/${code}/scene-manage`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'delete-clue', id: 'clue-1' },
+    });
+    assert.equal(delClue.status, 200);
+    assert.equal(delClue.data.state.clues.length, 0);
+
+    // Duration Mode hot-switch (`short-sprint` -> `advance-stage` -> Scoreboard)
+    const durRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'duration-update', mode: 'short-sprint', targetNodes: 2 },
+    });
+    assert.equal(durRes.status, 200);
+    assert.equal(durRes.data.state.directorConfig.duration.mode, 'short-sprint');
+
+    const sbRes = await jsonReq(baseUrl, `/api/rooms/${code}/scoreboard`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { persist: true },
+    });
+    assert.equal(sbRes.status, 200);
+    assert.ok(sbRes.data.scoreboard.rankings.length >= 1);
+    assert.equal(sbRes.data.scoreboard.rankings[0].rank, 1);
+
+    // Restore pre-resync backup via `/backups/restore`
+    const restRes = await jsonReq(baseUrl, `/api/rooms/${code}/backups/restore`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { fileName: hsB.data.results[0].backupFile },
+    });
+    assert.equal(restRes.status, 200);
+    assert.equal(restRes.data.restoredFrom, hsB.data.results[0].backupFile);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 10. Per-Character Gated Shops, Trust/Deception/Verify, Traits & Modules    */
+/* -------------------------------------------------------------------------- */
+
+test('Per-character gated shops (cooldown + card-charge), trust-gated deception verify, 4,010 traits (生死相依), 12 board modules, werewolf & poker duel', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Search 4,010+ traits catalog & find `生死相依`
+    const traitsRes = await jsonReq(baseUrl, '/api/traits?q=%E7%94%9F%E6%AD%BB%E7%9B%B8%E4%BE%9D');
+    assert.equal(traitsRes.status, 200);
+    assert.ok(traitsRes.data.totalCount >= 3990);
+    assert.ok(traitsRes.data.items.some((t) => t.id === 'life-and-death-bond'));
+
+    // 2. Create #22 Werewolf campaign room (has `werewolfExile: true`, low trust suspects & deception!)
+    const wwRoom = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: { presetId: 'blood-moon-werewolf', nickname: '侦探房主', clientId: 'ww-host' },
+    });
+    assert.equal(wwRoom.status, 201);
+    const code = wwRoom.data.roomCode;
+    const token = wwRoom.data.playerToken;
+    assert.equal(wwRoom.data.state.directorConfig.boardGameModules.werewolfExile.enabled, true);
+
+    // 3. Per-character personal shops & cooldown gating
+    const firstPartyId = wwRoom.data.state.party[0].id;
+    assert.ok(wwRoom.data.state.characterShops.pc);
+    assert.ok(wwRoom.data.state.characterShops[firstPartyId]);
+
+    // First normal gold refresh succeeds and enters cooldownTurns (4); immediate 2nd spam-refresh is blocked!
+    const firstRef = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'shop-refresh', actorId: 'pc', trigger: 'cooldown-gold' },
+    });
+    assert.equal(firstRef.status, 200);
+    assert.equal(firstRef.data.state._catalogMeta.shopEligibility.pc.goldCooldownReady, false);
+
+    const blockedRef = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'shop-refresh', actorId: 'pc', trigger: 'cooldown-gold' },
+    });
+    assert.equal(blockedRef.status, 400);
+
+    // Drawing a card unlocks `card-charge` free refresh!
+    const drawRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'deck-draw', deckType: 'ability', count: 1 },
+    });
+    assert.equal(drawRes.status, 200);
+    const cardRef = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'shop-refresh', actorId: 'pc', trigger: 'card-charge' },
+    });
+    assert.equal(cardRef.status, 200);
+
+    // 4. Trust-gated sheet & `life-and-death-bond` bypass!
+    assert.equal(wwRoom.data.state.party[0].sheetLockState.statsLocked, true);
+    const bondRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'traits-apply', actorId: firstPartyId, traitIds: ['life-and-death-bond'] },
+    });
+    assert.equal(bondRes.status, 200);
+    assert.equal(bondRes.data.state.party[0].sheetLockState.statsLocked, false);
+    assert.equal(bondRes.data.state.party[0].sheetLockState.itemsLocked, false);
+
+    // 5. Verify deception exposure on suspect (`POST /verify-sheet`)
+    const suspect = wwRoom.data.state.party[1];
+    assert.ok(suspect);
+    const rawRoom = srv.store.requireRoom(code);
+    // Lower DC for deterministic verify exposure assertion (retry once with spendFateToken if natural 1 crit-fail)
+    const rawSuspect = rawRoom.state.party.find((p) => p.id === suspect.id);
+    rawSuspect.deception = {
+      active: true,
+      deceptionDc: 2,
+      hiddenItems: ['血月狼王召令银戒'],
+      plantedFakeItems: ['普通银烛台'],
+      exposedAspects: {},
+    };
+    if (!Array.isArray(rawSuspect.items)) rawSuspect.items = [];
+    if (!rawSuspect.items.includes('血月狼王召令银戒')) rawSuspect.items.push('血月狼王召令银戒');
+
+    let verifyRes = await jsonReq(baseUrl, `/api/rooms/${code}/verify-sheet`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { actorId: suspect.id, aspect: 'items' },
+    });
+    if (verifyRes.data.verification.verdict === 'inconclusive') {
+      verifyRes = await jsonReq(baseUrl, `/api/rooms/${code}/verify-sheet`, {
+        method: 'POST',
+        headers: { 'x-player-token': token },
+        body: { actorId: suspect.id, aspect: 'items', spendFateToken: true },
+      });
+    }
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.data.verification.verdict, 'deception_exposed');
+
+    // 6. Squad split, board-game module hot-toggle, Werewolf role assign & Poker-Hand Duel check!
+    const splitRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: {
+        action: 'squad-split',
+        subAction: 'split',
+        reason: '古堡铁栅突然落下',
+        groups: [
+          { id: 'g1', name: '大厅组', location: '古堡大厅', alignment: 'ally', memberIds: ['pc', firstPartyId], isPlayerGroup: true },
+          { id: 'g2', name: '地窖组', location: '酒窖密道', alignment: 'rival', memberIds: [suspect.id], isPlayerGroup: false },
+        ],
+      },
+    });
+    assert.equal(splitRes.status, 200);
+    assert.equal(splitRes.data.state.squadTopology.mode, 'split-squads');
+
+    const toggleOff = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'board-module-toggle', moduleId: 'werewolfExile', enabled: false },
+    });
+    assert.equal(toggleOff.status, 200);
+    assert.equal(toggleOff.data.state.directorConfig.boardGameModules.werewolfExile.enabled, false);
+
+    const assignRoles = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'social-assign', roleMap: 'auto' },
+    });
+    assert.equal(assignRoles.status, 200);
+
+    const pokerDuel = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { checkMethod: 'poker_duel', checkPhase: 'mid_exchange', handSize: 5, label: '血月赌局比牌' },
+    });
+    assert.equal(pokerDuel.status, 200);
+    assert.equal(pokerDuel.data.roll.checkMethod, 'poker_duel');
+    assert.equal(pokerDuel.data.roll.pokerDuel.playerHand.length, 5);
+    assert.equal(pokerDuel.data.roll.pokerDuel.opponentHand.length, 5);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 11. v2.2.0 Text World Atlas, Dungeon Invite, Multi-POV & Campaign Rename   */
+/* -------------------------------------------------------------------------- */
+
+test('v2.2.0 Text World Atlas (fog-open-world & multi-realm), dungeon invitation check, multi-POV offscreenNarratives, and 1-click room rename', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Launch #1 Flagship (`yunjin-wenjian`) -> verify 14+ location fog-open-world atlas
+    const created = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: { presetId: 'yunjin-wenjian', nickname: '沈行舟玩家', clientId: 'map-host-1' },
+    });
+    assert.equal(created.status, 201);
+    const code = created.data.roomCode;
+    const token = created.data.playerToken;
+    const origCampId = created.data.state.campaign.id;
+
+    const mapGet = await jsonReq(baseUrl, `/api/rooms/${code}/map`, { headers: { 'x-player-token': token } });
+    assert.equal(mapGet.status, 200);
+    assert.equal(mapGet.data.mapOverview.mapTopology, 'fog-open-world');
+    assert.ok(mapGet.data.mapOverview.explorationStats.totalCount >= 14);
+    assert.ok(mapGet.data.mapOverview.unlockedLocations.length >= 4);
+
+    // 2. Explore current location & unlock a rumored location
+    const exploreRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { subAction: 'explore' },
+    });
+    assert.equal(exploreRes.status, 200);
+
+    const rumoredLoc = exploreRes.data.mapOverview.rumoredLocations[0];
+    if (rumoredLoc) {
+      const unlockRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+        method: 'POST',
+        headers: { 'x-player-token': token },
+        body: { subAction: 'unlock_location', locationId: rumoredLoc.id },
+      });
+      assert.equal(unlockRes.status, 200);
+      assert.ok(unlockRes.data.mapOverview.unlockedLocations.some((l) => l.id === rumoredLoc.id));
+    }
+
+    // 3. Perform location action & rest at home
+    const curLoc = exploreRes.data.mapOverview.currentLocation;
+    if (curLoc && Array.isArray(curLoc.actions) && curLoc.actions[0]) {
+      const actRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+        method: 'POST',
+        headers: { 'x-player-token': token },
+        body: { subAction: 'location_action', locationId: curLoc.id, actionId: curLoc.actions[0].id },
+      });
+      assert.equal(actRes.status, 200);
+    }
+
+    const restRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { subAction: 'rest_home' },
+    });
+    assert.equal(restRes.status, 200);
+
+    // 4. Grant `life-and-death-bond` to companion #1 -> Dungeon Invite MUST auto-accept! Then enter dungeon -> Multi-POV offscreenNarratives!
+    const firstCompanionId = created.data.state.party[0].id;
+    await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'traits-apply', actorId: firstCompanionId, traitIds: ['life-and-death-bond'] },
+    });
+
+    const allLocs = mapGet.data.worldMap.locations;
+    const dungeonLoc = allLocs.find((l) => l.zoneType === 'dungeon') || allLocs[allLocs.length - 1];
+    await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { subAction: 'unlock_location', locationId: dungeonLoc.id },
+    });
+
+    const invRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { subAction: 'invite_dungeon', targetActorId: firstCompanionId, destinationId: dungeonLoc.id, approach: 'affinity' },
+    });
+    assert.equal(invRes.status, 200);
+    assert.equal(invRes.data.result.accepted, true);
+    assert.equal(invRes.data.result.autoAccepted, true);
+
+    const enterRes = await jsonReq(baseUrl, `/api/rooms/${code}/map`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { subAction: 'enter_dungeon', destinationId: dungeonLoc.id },
+    });
+    assert.equal(enterRes.status, 200);
+    assert.equal(enterRes.data.mapOverview.currentLocationId, dungeonLoc.id);
+    assert.ok(Array.isArray(enterRes.data.state.scene.offscreenNarratives));
+
+    // 5. Verify `multi-realm` topology on `infinite-station`
+    const infRoom = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: { presetId: 'infinite-station', nickname: '轮回者', clientId: 'inf-host' },
+    });
+    assert.equal(infRoom.status, 201);
+    assert.equal(infRoom.data.state._catalogMeta.worldMapOverview.mapTopology, 'multi-realm');
+    assert.ok(infRoom.data.state._catalogMeta.worldMapOverview.realms.length >= 2);
+
+    // 6. 1-Click Campaign / Room Rename (`POST /api/rooms/:code/rename`) keeps immutable `campaign.id`
+    const renameRes = await jsonReq(baseUrl, `/api/rooms/${code}/rename`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { title: '空白剑谱与云津恋爱物语', episode: '第二卷 · 灵鉴塔复测' },
+    });
+    assert.equal(renameRes.status, 200);
+    assert.equal(renameRes.data.title, '空白剑谱与云津恋爱物语');
+    assert.equal(renameRes.data.campaignId, origCampId);
+    assert.equal(renameRes.data.room.title, '空白剑谱与云津恋爱物语');
+    assert.equal(renameRes.data.state.campaign.episode, '第二卷 · 灵鉴塔复测');
   } finally {
     await srv.close();
     cleanupDir(dataDir);

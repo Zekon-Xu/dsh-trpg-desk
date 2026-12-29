@@ -1,5 +1,5 @@
 /**
- * DSH TRPG Desk — Standalone Zero-Dependency Mega-Engine Backend, AI GM Runner & Web Console (v2.0.0)
+ * DSH TRPG Desk — Standalone Zero-Dependency Mega-Engine Backend, AI GM Runner & Web Console (v2.1.0)
  * Built exclusively on Node.js v20/v22+ core modules (node:http, node:fs, node:path, node:url, node:crypto).
  */
 import http from 'node:http';
@@ -8,12 +8,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RoomStore, cleanString, safeCompareStrings, verifyHash } from './store.js';
 import { rejectUpgrade, upgradeToWebSocket } from './ws.js';
-import { LlmConfigStore, PROVIDER_PRESETS, queryDeepSeekBalance } from './llm-client.js';
+import {
+  LlmConfigStore,
+  PROVIDER_PRESETS,
+  fetchGatewayModels,
+  queryDeepSeekBalance,
+} from './llm-client.js';
 import { ServerGmRunner } from './gm-runner.js';
 import * as worldPresetsModule from './engine-core/world-presets.js';
 
 export const SERVICE_NAME = 'dsh-trpg-server';
-export const SERVICE_VERSION = '2.0.0';
+export const SERVICE_VERSION = '2.2.0';
 export const SUBPATH_PREFIX = '/trpg-hub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -162,7 +167,10 @@ export function createTrpgServer(options = {}) {
 
   const startedAtMs = Date.now();
   const store = new RoomStore({ dataDir });
-  const llmStore = new LlmConfigStore(dataDir);
+  const llmStore = new LlmConfigStore(dataDir, {
+    dshHome: options.dshHome,
+    disableDshDiscovery: options.disableDshDiscovery,
+  });
 
   // Track all raw TCP sockets (including upgraded WS sockets) for clean server shutdown
   const rawSockets = new Set();
@@ -383,23 +391,37 @@ export function createTrpgServer(options = {}) {
       return;
     }
 
-    // GET /api/presets — 20 Built-in Standard Campaigns + Engine Metadata
+    // GET /api/presets — 22 Built-in Standard Campaigns + Engine Metadata
     if (req.method === 'GET' && pathname === '/api/presets') {
       const meta = store.getEngineMetadata();
       sendJson(res, 200, {
         ok: true,
+        defaultPresetId: meta.defaultPresetId,
         presets: meta.presets,
         meta,
       });
       return;
     }
 
-    // GET /api/llm-config (Always masks API key as `sk-****xxxx`)
+    // GET /api/traits — Search 4,010+ Special Character Initial Traits
+    if (req.method === 'GET' && pathname === '/api/traits') {
+      const query = cleanString(urlObj.searchParams.get('q') || urlObj.searchParams.get('query') || '', 80);
+      const category = cleanString(urlObj.searchParams.get('category') || '', 40) || undefined;
+      const rarity = cleanString(urlObj.searchParams.get('rarity') || '', 40) || undefined;
+      const curatedOnly = urlObj.searchParams.get('curatedOnly') === '1' || urlObj.searchParams.get('curatedOnly') === 'true';
+      const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit')) || 30));
+      const offset = Math.max(0, Number(urlObj.searchParams.get('offset')) || 0);
+      const result = store.searchTraitsCatalog({ query, category, rarity, curatedOnly, limit, offset });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // GET /api/llm-config (Includes native DSH `cordis.patch.yml` auto-discovered models; API key ALWAYS masked)
     if (req.method === 'GET' && pathname === '/api/llm-config') {
+      const payload = llmStore.getFullModalPayload();
       sendJson(res, 200, {
         ok: true,
-        config: llmStore.getPublicConfig(),
-        presets: PROVIDER_PRESETS,
+        ...payload,
       });
       return;
     }
@@ -413,12 +435,65 @@ export function createTrpgServer(options = {}) {
         err.code = 'FORBIDDEN';
         throw err;
       }
-      const updated = llmStore.updateConfig(body);
+      llmStore.updateConfig(body);
+      const payload = llmStore.getFullModalPayload();
       sendJson(res, 200, {
         ok: true,
-        config: updated,
-        presets: PROVIDER_PRESETS,
+        ...payload,
       });
+      return;
+    }
+
+    // POST /api/llm-import-yaml (Import pasted cordis.patch.yml into server model catalog)
+    if (req.method === 'POST' && pathname === '/api/llm-import-yaml') {
+      const body = await readJsonBody(req);
+      if (adminPin && !isAdminAuthorized(req, urlObj, body)) {
+        const err = new Error('导入 cordis.patch.yml 模型配置需要管理员口令（x-admin-pin）。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      const yamlText = typeof body.yaml === 'string' ? body.yaml : (typeof body.content === 'string' ? body.content : '');
+      const imported = llmStore.importCordisYaml(yamlText, {
+        applyDefaultModel: body.applyDefaultModel !== false,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        imported,
+        ...llmStore.getFullModalPayload(),
+      });
+      return;
+    }
+
+    // POST /api/llm-fetch-models (Probe `<baseUrl>/models` live catalog)
+    if (req.method === 'POST' && pathname === '/api/llm-fetch-models') {
+      const body = await readJsonBody(req);
+      const eff = llmStore.getEffectiveConfig(body);
+      const fetched = await fetchGatewayModels(eff);
+      sendJson(res, 200, fetched);
+      return;
+    }
+
+    // POST /api/sync/handshake (Dynamic Hybrid Frontend/Backend Continuity — #57)
+    if (req.method === 'POST' && pathname === '/api/sync/handshake') {
+      const body = await readJsonBody(req);
+      const synced = store.syncHandshake(body);
+      for (const item of synced.results) {
+        if (item.shouldBroadcast) {
+          broadcastToRoom(item.roomCode, {
+            type: 'state_updated',
+            room: item.room,
+            state: item.state,
+            source: 'sync-resync',
+          });
+          broadcastToRoom(item.roomCode, {
+            type: 'room_updated',
+            room: item.room,
+          });
+        }
+        delete item.shouldBroadcast;
+      }
+      sendJson(res, 200, synced);
       return;
     }
 
@@ -490,7 +565,28 @@ export function createTrpgServer(options = {}) {
       return;
     }
 
-    // Match /api/rooms/:code and /api/rooms/:code/:subaction
+    // Match /api/rooms/:code, /api/rooms/:code/:subaction, or /api/rooms/:code/backups/restore
+    const restoreMatch = pathname.match(/^\/api\/rooms\/([A-Za-z0-9_-]{3,16})\/backups\/restore$/);
+    if (restoreMatch && req.method === 'POST') {
+      const roomCode = restoreMatch[1].toUpperCase();
+      const body = await readJsonBody(req);
+      const room = store.requireRoom(roomCode);
+      requireHostOrAdmin(req, urlObj, body, room);
+      const restored = store.restoreBackup(roomCode, body.snapshotId || body.fileName || body.backupFile || '');
+      broadcastToRoom(roomCode, {
+        type: 'state_updated',
+        room: restored.room,
+        state: restored.state,
+        source: 'backup-restore',
+      });
+      broadcastToRoom(roomCode, {
+        type: 'room_updated',
+        room: restored.room,
+      });
+      sendJson(res, 200, restored);
+      return;
+    }
+
     const roomMatch = pathname.match(/^\/api\/rooms\/([A-Za-z0-9_-]{3,16})(?:\/([a-z-]+))?$/);
     if (roomMatch) {
       const roomCode = roomMatch[1].toUpperCase();
@@ -908,6 +1004,142 @@ export function createTrpgServer(options = {}) {
           ok: true,
           backup,
         });
+        return;
+      }
+
+      // POST /api/rooms/:code/scene-manage (Rollback scene / delete log, choice, clue, roll)
+      if (req.method === 'POST' && subaction === 'scene-manage') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const managed = store.manageScene(roomCode, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: managed.room,
+          state: managed.state,
+          source: `scene-manage:${managed.action}`,
+        });
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: managed.room,
+        });
+        sendJson(res, 200, managed);
+        return;
+      }
+
+      // GET|POST /api/rooms/:code/scoreboard (Sprint Leaderboard & Grades)
+      if ((req.method === 'GET' || req.method === 'POST') && subaction === 'scoreboard') {
+        const body = req.method === 'POST' ? await readJsonBody(req) : {};
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        if (room.pinHash && !member && !isAdminAuthorized(req, urlObj, body)) {
+          const err = new Error('查看该房间战绩积分榜需要成员凭证或管理员口令。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const board = store.getScoreboard(roomCode, {
+          persist: req.method === 'POST' ? body.persist !== false : false,
+        });
+        sendJson(res, 200, board);
+        return;
+      }
+
+      // GET|POST /api/rooms/:code/map (Non-Linear Text World Atlas, Exploration, Home Rest, Dungeon Invite & Multi-POV)
+      if ((req.method === 'GET' || req.method === 'POST') && subaction === 'map') {
+        const room = store.requireRoom(roomCode);
+        const body = req.method === 'POST' ? await readJsonBody(req) : {};
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const hostOrAdmin = isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body);
+        if (req.method === 'GET') {
+          if (room.pinHash && !member && !hostOrAdmin) {
+            const err = new Error('查看该房间世界地图需要成员凭证或管理员口令。');
+            err.status = 403;
+            err.code = 'FORBIDDEN';
+            throw err;
+          }
+          sendJson(res, 200, store.getWorldMapSnapshot(roomCode));
+          return;
+        }
+        if (!member && !hostOrAdmin) {
+          const err = new Error('执行世界地图探索或移动需要成员凭证或管理员权限。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const mapped = store.executeMapAction(roomCode, { member, isHostOrAdmin: hostOrAdmin }, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: mapped.room,
+          state: mapped.state,
+          source: `map:${mapped.subAction}`,
+        });
+        if (mapped.dispatched && mapped.turnBatch) {
+          broadcastToRoom(roomCode, {
+            type: 'turn_dispatched',
+            room: mapped.room,
+            state: mapped.state,
+            turnBatch: mapped.turnBatch,
+          });
+          triggerAsyncServerGmIfReady(roomCode, mapped.turnBatch, body.llmOverride || null);
+        } else {
+          broadcastToRoom(roomCode, {
+            type: 'room_updated',
+            room: mapped.room,
+          });
+        }
+        sendJson(res, 200, mapped);
+        return;
+      }
+
+      // POST /api/rooms/:code/rename (1-click Campaign / Room Rename keeping immutable campaign.id)
+      if (req.method === 'POST' && subaction === 'rename') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const renamed = store.renameRoom(roomCode, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: renamed.room,
+          state: renamed.state,
+          source: 'rename',
+        });
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: renamed.room,
+        });
+        sendJson(res, 200, renamed);
+        return;
+      }
+
+      // POST /api/rooms/:code/verify-sheet (Active Detective / Mind-Reading Sheet Verification)
+      if (req.method === 'POST' && subaction === 'verify-sheet') {
+        const body = await readJsonBody(req);
+        const token = extractPlayerToken(req, urlObj, body);
+        const verified = store.verifySheetAction(roomCode, token, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: verified.room,
+          state: verified.state,
+          source: 'verify-sheet',
+        });
+        if (verified.dispatched && verified.turnBatch) {
+          broadcastToRoom(roomCode, {
+            type: 'turn_dispatched',
+            room: verified.room,
+            state: verified.state,
+            turnBatch: verified.turnBatch,
+          });
+          triggerAsyncServerGmIfReady(roomCode, verified.turnBatch, body.llmOverride || null);
+        } else {
+          broadcastToRoom(roomCode, {
+            type: 'room_updated',
+            room: verified.room,
+          });
+        }
+        sendJson(res, 200, verified);
         return;
       }
 

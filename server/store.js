@@ -1,8 +1,9 @@
 /**
- * Multiplayer Room & Authoritative Mega-Engine State Store (v2.0.0).
+ * Multiplayer Room & Authoritative Mega-Engine State Store (v2.1.0).
  * Zero external dependencies — atomic JSON persistence + .bak + snapshot backups.
- * Integrates Director Config, 20 World Presets, Fog-of-War secret masking,
- * Economy/Shop, 54-Card Poker & 3 TRPG Decks, Skill Points, 6-Ending Blueprint, and Manual Visual Rolls.
+ * Integrates Director Config, 22 World Presets (#1 Yunjin + #22 Werewolf), Duration Modes & Sprint Leaderboard,
+ * Per-Character Gated Shops, Hybrid Sync Handshake, Scene Rollback, Trust-Gated Sheets & Deception,
+ * 4,010+ Character Initial Traits, 12 Hot-Swappable Board-Game Modules, and Poker-Hand Duel Checks.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,12 +17,30 @@ import {
   normalizePartyBeats,
   normalizeCompanionDossier,
   ensurePartyDossiers,
+  ensureSquadTopology,
+  applySquadSplit,
+  applyCompanionDeception,
+  verifyCompanionSheet,
+  listVerificationOptions,
+  registerCustomEvent,
+  calculateRunScoreboard,
+  advanceStageOrChapter,
+  sampleCoCreationChips,
   reviveOrRecallCharacter,
   maskStateForPlayer,
   rollRandomEventIfDue,
   createPendingRoll,
   resolveManualRoll,
   DIRECTOR_PRESETS,
+  DURATION_MODES,
+  DEFAULT_SHOP_RULES,
+  DEFAULT_UI_APPEARANCE,
+  UI_FONT_PRESETS,
+  UI_DENSITY_PRESETS,
+  UI_THEME_PRESETS,
+  CO_CREATION_INSPIRATION_POOLS,
+  CHECK_PHASES,
+  CHECK_METHODS,
   EVENT_CATEGORIES,
   DIFFICULTY_TIERS,
   REVEAL_STYLES,
@@ -36,6 +55,12 @@ import {
 } from './engine-core/director-config.js';
 import {
   ensureRichSystems,
+  ensureCharacterShops,
+  setActiveCharacterShop,
+  checkShopRefreshEligibility,
+  advanceWorldDay,
+  grantShopCardRefreshCharge,
+  grantShopConditionRefresh,
   syncWorldFrameworkToSystems,
   setCurrencyPreset,
   buyShopItem,
@@ -61,8 +86,42 @@ import {
   SKILL_CATEGORIES,
 } from './engine-core/items-economy-skills.js';
 import * as worldPresetsModule from './engine-core/world-presets.js';
+import {
+  BOARD_GAME_MODULES,
+  DEFAULT_BOARD_GAME_MODULES,
+  WEREWOLF_ROLES,
+  TRAIT_CATEGORIES,
+  TRAIT_RARITIES,
+  POKER_HAND_TIERS,
+  getTotalTraitCount,
+  getTraitById,
+  searchTraits,
+  rollRandomTraits,
+  ensureActorTraits,
+  getActorTraitEffects,
+  applyCharacterTraits,
+  normalizeBoardGameModules,
+  toggleBoardGameModule,
+  executeBoardGameModuleAction,
+  assignSocialRoles,
+  useWerewolfSkill,
+  castSocialVote,
+  resolvePokerDuelCheck,
+  advanceSocialRound,
+} from './engine-core/traits-werewolf.js';
+import {
+  ZONE_TYPES,
+  FOG_STATES,
+  MAP_TOPOLOGIES,
+  INVITE_APPROACHES,
+  ensureWorldMap,
+  getWorldMapOverview,
+  applyWorldMapAction,
+  normalizeOffscreenNarratives,
+} from './engine-core/world-map.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_SCENE_HISTORY = 10;
 
 function nowIso() {
   return new Date().toISOString();
@@ -122,12 +181,33 @@ function httpError(status, code, message, extra = {}) {
 
 export function hydrateCampaignSystems(state) {
   if (!state || typeof state !== 'object') return state;
+  if (
+    state.campaign?.id === 'yunjin-wenjian'
+    && !state.worldFramework
+    && typeof worldPresetsModule.upgradeExistingYunjinSave === 'function'
+  ) {
+    worldPresetsModule.upgradeExistingYunjinSave(state);
+  }
   state.directorConfig = normalizeDirectorConfig(state.directorConfig);
+  state.directorConfig.boardGameModules = normalizeBoardGameModules(state.directorConfig.boardGameModules);
+  if (!Array.isArray(state.customEventPool)) state.customEventPool = [];
   ensureRichSystems(state);
+  ensureCharacterShops(state);
   ensureBlueprint(state);
   ensurePartyDossiers(state);
+  ensureSquadTopology(state);
+  ensureWorldMap(state);
+  if (state.player) ensureActorTraits(state.player);
+  if (Array.isArray(state.party)) {
+    for (const m of state.party) {
+      if (m) ensureActorTraits(m);
+    }
+  }
   if (state.scene && Array.isArray(state.scene.partyBeats)) {
     state.scene.partyBeats = normalizePartyBeats(state.scene.partyBeats, state);
+  }
+  if (state.scene && Array.isArray(state.scene.offscreenNarratives)) {
+    state.scene.offscreenNarratives = normalizeOffscreenNarratives(state.scene.offscreenNarratives, state);
   }
   return state;
 }
@@ -273,11 +353,16 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
 }
 
 /**
- * Preserve unrevealed Fog-of-War `hiddenSecrets[].truth` and masked `faction` if a client
- * pushed back a state derived from a player-masked snapshot.
+ * Preserve unrevealed Fog-of-War `hiddenSecrets[].truth`, unexposed `deception` overlays
+ * (and true items/attributes/faction if the incoming payload came from a masked player snapshot),
+ * and masked `socialRole` across sync round-trips.
  */
 function preserveUnrevealedSecrets(prevState, nextState) {
-  if (!prevState || !nextState || !Array.isArray(prevState.party) || !Array.isArray(nextState.party)) {
+  if (!prevState || !nextState) return;
+  if (prevState.player?.socialRole && nextState.player && !nextState.player.socialRole) {
+    nextState.player.socialRole = structuredClone(prevState.player.socialRole);
+  }
+  if (!Array.isArray(prevState.party) || !Array.isArray(nextState.party)) {
     return;
   }
   const prevById = new Map();
@@ -299,6 +384,48 @@ function preserveUnrevealedSecrets(prevState, nextState) {
           delete ns.maskedLabel;
         }
       }
+    }
+
+    // Preserve server-side deception object if client sent back a masked player snapshot (which strips `deception`)
+    if (pm.deception && !nm.deception) {
+      nm.deception = structuredClone(pm.deception);
+      const exposed = pm.deception.exposedAspects || {};
+      if (pm.deception.active) {
+        if (!exposed.items && Array.isArray(pm.items)) {
+          nm.items = structuredClone(pm.items);
+        }
+        if (!exposed.stats) {
+          if (pm.attributes && typeof pm.attributes === 'object') {
+            nm.attributes = structuredClone(pm.attributes);
+          }
+          if (Number.isFinite(Number(pm.hp))) nm.hp = pm.hp;
+          if (Number.isFinite(Number(pm.maxHp))) nm.maxHp = pm.maxHp;
+        }
+        if (!exposed.allegiance && pm.faction) {
+          nm.faction = pm.faction;
+        }
+      }
+    }
+
+    // Restore trust-locked masked values if client sent masked placeholders (`"??"` or lock banners)
+    if (nm.sheetLockState) {
+      if (nm.sheetLockState.statsLocked && pm.attributes) {
+        nm.attributes = structuredClone(pm.attributes);
+        if (Number.isFinite(Number(pm.hp))) nm.hp = pm.hp;
+        if (Number.isFinite(Number(pm.maxHp))) nm.maxHp = pm.maxHp;
+      }
+      if (nm.sheetLockState.itemsLocked && Array.isArray(pm.items)) {
+        nm.items = structuredClone(pm.items);
+      }
+      if (nm.sheetLockState.abilitiesLocked && Array.isArray(pm.abilities)) {
+        nm.abilities = structuredClone(pm.abilities);
+      }
+      delete nm.sheetLockState;
+    }
+
+    // Preserve masked socialRole
+    if (pm.socialRole && (!nm.socialRole || nm.socialRole.masked === true || !nm.socialRole.roleId)) {
+      nm.socialRole = structuredClone(pm.socialRole);
     }
   }
 }
@@ -483,6 +610,10 @@ export class RoomStore {
         if (raw.lastTurnBatch === undefined) raw.lastTurnBatch = null;
         if (!Array.isArray(raw.gmMessages)) raw.gmMessages = [];
         if (!Array.isArray(raw.gmChatLog)) raw.gmChatLog = [];
+        if (!Array.isArray(raw.sceneHistory)) raw.sceneHistory = [];
+        if (!raw.originCampaignId && raw.state?.campaign?.id) {
+          raw.originCampaignId = raw.state.campaign.id;
+        }
         this.rooms.set(code, raw);
       } catch {
         // Ignore corrupt files on boot
@@ -497,6 +628,26 @@ export class RoomStore {
 
   persistRoomDirect(room) {
     this._persistRoom(room);
+  }
+
+  captureSceneSnapshot(room) {
+    if (!room || !room.state) return;
+    if (!Array.isArray(room.sceneHistory)) room.sceneHistory = [];
+    const currentSig = sceneSignature(room.state.scene);
+    const lastEntry = room.sceneHistory[room.sceneHistory.length - 1];
+    if (lastEntry && lastEntry.sceneSig === currentSig && lastEntry.revision === room.state.revision) {
+      return;
+    }
+    room.sceneHistory.push({
+      revision: room.state.revision || 0,
+      sceneSig: currentSig,
+      sceneTitle: room.state.scene?.title || '',
+      capturedAt: nowIso(),
+      state: structuredClone(room.state),
+    });
+    if (room.sceneHistory.length > MAX_SCENE_HISTORY) {
+      room.sceneHistory = room.sceneHistory.slice(-MAX_SCENE_HISTORY);
+    }
   }
 
   commitDirectStateMutation(roomCode, options = {}) {
@@ -523,14 +674,34 @@ export class RoomStore {
   getMaskedState(room, options = {}) {
     if (!room || !room.state) return null;
     const masked = maskStateForPlayer(room.state, { gmView: Boolean(options.gmView) });
-    // Attach dynamic skill & item catalog metadata for rich browser/desktop UI rendering
+    // Attach dynamic skill, shop eligibility, verification & trait metadata for rich UI rendering
     const effSkills = getEffectiveSkillCatalog(room.state);
+    const shopEligibility = {};
+    const actorIds = ['pc', ...(Array.isArray(room.state.party) ? room.state.party.map((m) => m && m.id).filter(Boolean) : [])];
+    for (const aid of actorIds) {
+      try {
+        shopEligibility[aid] = checkShopRefreshEligibility(room.state, aid);
+      } catch { /* ignore */ }
+    }
+    let verificationOptions = null;
+    try {
+      verificationOptions = listVerificationOptions(room.state);
+    } catch { /* ignore */ }
+    let worldMapOverview = null;
+    try {
+      worldMapOverview = getWorldMapOverview(room.state);
+    } catch { /* ignore */ }
+
     masked._catalogMeta = {
       skills: Array.isArray(effSkills) ? effSkills : (Array.isArray(effSkills?.skills) ? effSkills.skills : []),
       skillCategories: Array.isArray(effSkills?.categories) ? effSkills.categories : SKILL_CATEGORIES,
       pokerEvaluation: room.state.randomizers?.poker?.hand
         ? evaluatePokerHand(room.state.randomizers.poker.hand)
         : null,
+      shopEligibility,
+      verificationOptions,
+      worldMapOverview,
+      totalTraitCount: getTotalTraitCount(),
     };
     return masked;
   }
@@ -540,8 +711,30 @@ export class RoomStore {
       ? worldPresetsModule.listPresetSummaries()
       : [];
     return {
+      defaultPresetId: worldPresetsModule.DEFAULT_PRESET_ID || 'yunjin-wenjian',
       presets,
+      coCreationInspirations: worldPresetsModule.CO_CREATION_INSPIRATIONS || CO_CREATION_INSPIRATION_POOLS,
       directorPresets: DIRECTOR_PRESETS,
+      durationModes: DURATION_MODES,
+      defaultShopRules: DEFAULT_SHOP_RULES,
+      defaultUiAppearance: DEFAULT_UI_APPEARANCE,
+      uiFontPresets: UI_FONT_PRESETS,
+      uiDensityPresets: UI_DENSITY_PRESETS,
+      uiThemePresets: UI_THEME_PRESETS,
+      boardGameModules: BOARD_GAME_MODULES,
+      werewolfRoles: WEREWOLF_ROLES,
+      traitCategories: TRAIT_CATEGORIES,
+      traitRarities: TRAIT_RARITIES,
+      totalTraitCount: getTotalTraitCount(),
+      checkPhases: CHECK_PHASES,
+      checkMethods: CHECK_METHODS,
+      pokerHandTiers: POKER_HAND_TIERS,
+      mapMeta: {
+        zoneTypes: ZONE_TYPES,
+        fogStates: FOG_STATES,
+        mapTopologies: MAP_TOPOLOGIES,
+        inviteApproaches: INVITE_APPROACHES,
+      },
       eventCategories: EVENT_CATEGORIES,
       difficultyTiers: DIFFICULTY_TIERS,
       revealStyles: REVEAL_STYLES,
@@ -555,6 +748,17 @@ export class RoomStore {
       endingArchetypes: ENDING_ARCHETYPES,
       currencyPresets: CURRENCY_PRESETS,
       skillCategories: SKILL_CATEGORIES,
+    };
+  }
+
+  searchTraitsCatalog(options = {}) {
+    const res = searchTraits(options);
+    return {
+      ok: true,
+      totalCount: getTotalTraitCount(),
+      categories: TRAIT_CATEGORIES,
+      rarities: TRAIT_RARITIES,
+      ...res,
     };
   }
 
@@ -621,12 +825,16 @@ export class RoomStore {
       || room.members.find((m) => m.role === 'host')
       || null;
     const onlineCount = room.members.filter((m) => m.online).length;
+    const duration = state.directorConfig?.duration || {};
     return {
       roomCode: room.roomCode,
+      originCampaignId: room.originCampaignId || state.campaign?.id || '',
       title: state.campaign?.title || room.title || '未命名跑团',
       episode: state.campaign?.episode || '',
       edition: state.campaign?.edition || '',
       presetId: room.presetId || state.campaign?.presetId || '',
+      durationMode: duration.mode || 'feature-4h',
+      durationLabel: duration.label || DURATION_MODES[duration.mode]?.label || '🎬 3–5h 黄金单话剧场',
       hasPin: Boolean(room.pinHash),
       turnMode: room.turnMode === 'instant' ? 'instant' : 'all-ready',
       gmMode: room.gmMode === 'host-dsh' ? 'host-dsh' : 'server-engine',
@@ -638,6 +846,7 @@ export class RoomStore {
       revision: Number.isInteger(state.revision) ? state.revision : 0,
       sceneTitle: state.scene?.title || '',
       sceneAct: state.scene?.act || '',
+      sceneHistoryCount: Array.isArray(room.sceneHistory) ? room.sceneHistory.length : 0,
       hasPendingRoll: Boolean(state.pendingRoll),
       members: room.members.map((m) => this.toPublicMember(room, m)),
       currentRound: {
@@ -665,10 +874,13 @@ export class RoomStore {
     const pub = this.toPublicRoom(room);
     return {
       roomCode: pub.roomCode,
+      originCampaignId: pub.originCampaignId,
       title: pub.title,
       episode: pub.episode,
       edition: pub.edition,
       presetId: pub.presetId,
+      durationMode: pub.durationMode,
+      durationLabel: pub.durationLabel,
       hasPin: pub.hasPin,
       hostNickname: pub.hostNickname,
       hostOnline: pub.hostOnline,
@@ -719,6 +931,8 @@ export class RoomStore {
         episode: input.episode,
         playerName: input.playerName,
         storyDirection: input.storyDirection,
+        durationMode: input.durationMode,
+        boardGameModules: input.boardGameModules,
       });
       state = normalizeCampaignState(instantiated, { title: input.title });
     } else {
@@ -730,18 +944,40 @@ export class RoomStore {
         storyDirection: input.storyDirection,
         directorPreset: input.directorPreset,
       });
+      if (input.durationMode && DURATION_MODES[input.durationMode]) {
+        applyDirectorPreset(state, { duration: { mode: input.durationMode } });
+      }
+      if (input.boardGameModules && typeof input.boardGameModules === 'object') {
+        state.directorConfig.boardGameModules = normalizeBoardGameModules({
+          ...(state.directorConfig.boardGameModules || {}),
+          ...input.boardGameModules,
+        });
+      }
+    }
+
+    if (Array.isArray(input.initialTraits) && input.initialTraits.length > 0 && state.player) {
+      applyCharacterTraits(state, 'pc', input.initialTraits, { replace: false });
+    } else if (input.initialTraits && typeof input.initialTraits === 'object') {
+      for (const [actorKey, traitIds] of Object.entries(input.initialTraits)) {
+        if (Array.isArray(traitIds) && traitIds.length > 0) {
+          try {
+            applyCharacterTraits(state, actorKey, traitIds, { replace: false });
+          } catch { /* ignore unknown actor */ }
+        }
+      }
     }
 
     const roomCode = this._generateRoomCode(input.preferredRoomCode);
     const now = nowIso();
     const playerToken = generateToken();
+    const originCampaignId = cleanString(input.originCampaignId || state.campaign?.id || '', 100);
 
     const hostMember = {
       clientId,
       nickname,
       role: 'host',
       playerToken,
-      claimedActorId: presetId && state.player ? 'pc' : null,
+      claimedActorId: (presetId || state.player) && state.player ? 'pc' : null,
       online: true,
       joinedAt: now,
       lastSeenAt: now,
@@ -749,6 +985,7 @@ export class RoomStore {
 
     const room = {
       roomCode,
+      originCampaignId,
       title: state.campaign?.title || cleanString(input.title, 80) || '新建联机跑团',
       presetId: presetId || state.campaign?.presetId || '',
       pinHash,
@@ -757,6 +994,7 @@ export class RoomStore {
       hostClientId: clientId,
       members: [hostMember],
       state,
+      sceneHistory: [],
       currentRound: {
         revision: state.revision,
         submissions: [],
@@ -1175,6 +1413,10 @@ export class RoomStore {
         dc: Number.isFinite(Number(body.dc)) ? Math.trunc(Number(body.dc)) : undefined,
         skillId: cleanString(body.skillId, 60) || undefined,
         mode: body.mode || 'normal',
+        checkPhase: cleanString(body.checkPhase, 40) || undefined,
+        checkMethod: cleanString(body.checkMethod, 40) || undefined,
+        handSize: Number.isFinite(Number(body.handSize)) ? Math.trunc(Number(body.handSize)) : undefined,
+        opponentDifficulty: cleanString(body.opponentDifficulty, 40) || undefined,
         expression: cleanString(body.expression, 40) || undefined,
         stakesSuccess: cleanString(body.stakesSuccess, 200) || undefined,
         stakesFail: cleanString(body.stakesFail, 200) || undefined,
@@ -1211,6 +1453,10 @@ export class RoomStore {
 
     const isConfirm = rawAction === 'confirm' || rawAction === 'confirm-wakeup';
     const isReroll = rawAction === 'reroll' || Boolean(body.reroll);
+    const effectiveMethod = cleanString(
+      body.checkMethod || room.state.pendingRoll?.checkMethod || 'dice',
+      40,
+    ).toLowerCase();
 
     if (isConfirm) {
       rollResult =
@@ -1220,6 +1466,49 @@ export class RoomStore {
       if (!rollResult && !(typeof body.followupPrompt === 'string' && body.followupPrompt.trim())) {
         throw httpError(400, 'NO_ROLL_TO_CONFIRM', '当前没有待确认的手动掷骰结果。');
       }
+    } else if (effectiveMethod === 'poker_duel' && !isReroll) {
+      try {
+        const duel = resolvePokerDuelCheck(room.state, {
+          actorId: member.claimedActorId || 'pc',
+          handSize: Number.isFinite(Number(body.handSize))
+            ? Math.trunc(Number(body.handSize))
+            : (room.state.pendingRoll?.handSize || 5),
+          swapIndices: Array.isArray(body.swapIndices) ? body.swapIndices : [],
+          opponentDifficulty: cleanString(
+            body.opponentDifficulty || room.state.pendingRoll?.opponentDifficulty || 'normal',
+            40,
+          ),
+          checkPhase: cleanString(body.checkPhase || room.state.pendingRoll?.checkPhase || 'mid_exchange', 40),
+          label: cleanString(body.label || room.state.pendingRoll?.label || '扑克比手牌对决', 80),
+        });
+        const seq = getMaxSeq(room.state.rolls) + 1;
+        const playerTier = duel.playerRank?.tier ?? duel.playerRank?.score ?? 0;
+        const oppTier = duel.opponentRank?.tier ?? duel.opponentRank?.score ?? 0;
+        rollResult = {
+          seq,
+          actor: cleanString(body.actor, 60) || defaultActorName,
+          label: cleanString(body.label || room.state.pendingRoll?.label || '♠ 扑克比手牌对决', 80),
+          checkPhase: duel.checkPhase || cleanString(body.checkPhase, 40) || 'mid_exchange',
+          checkMethod: 'poker_duel',
+          total: playerTier,
+          dc: oppTier,
+          success: duel.outcomeTier === 'crit-success' || duel.outcomeTier === 'success' || duel.outcomeTier === 'partial',
+          outcomeTier: duel.outcomeTier,
+          outcomeLabel: duel.outcomeLabel,
+          formulaText: duel.summaryText,
+          detail: duel.summaryText,
+          followupPrompt: duel.followupPrompt,
+          pokerDuel: duel,
+          time: nowIso(),
+        };
+        if (!Array.isArray(room.state.rolls)) room.state.rolls = [];
+        room.state.rolls.push(rollResult);
+        room.state.lastManualRoll = rollResult;
+        room.state.pendingRoll = null;
+      } catch (err) {
+        throw httpError(400, err.code || 'POKER_DUEL_ERROR', err.message || '扑克比手牌检定执行失败。');
+      }
+      this.commitDirectStateMutation(roomCode, { resetRound: false });
     } else {
       try {
         rollResult = resolveManualRoll(room.state, {
@@ -1228,6 +1517,9 @@ export class RoomStore {
           dc: Number.isFinite(Number(body.dc)) ? Math.trunc(Number(body.dc)) : undefined,
           skillId: cleanString(body.skillId, 60) || undefined,
           mode: body.mode || undefined,
+          checkPhase: cleanString(body.checkPhase, 40) || undefined,
+          checkMethod: effectiveMethod,
+          swapIndices: Array.isArray(body.swapIndices) ? body.swapIndices : undefined,
           abilityCardId: body.abilityCardId,
           abilityCardIds: body.abilityCardIds,
           assistActorId: body.assistActorId,
@@ -1363,7 +1655,15 @@ export class RoomStore {
 
     const hostOnlyActions = new Set([
       'director-update',
+      'duration-update',
+      'shop-rules-update',
+      'advance-stage',
       'event-roll',
+      'register-event',
+      'squad-split',
+      'deception-update',
+      'board-module-toggle',
+      'social-assign',
       'blueprint-update',
       'new-game-plus',
       'currency-preset',
@@ -1374,6 +1674,11 @@ export class RoomStore {
       throw httpError(403, 'FORBIDDEN', `操作「${action}」仅限房间房主或管理员执行。`);
     }
 
+    const activeActorId = cleanString(
+      body.actorId || authContext?.member?.claimedActorId || state.shop?.activeActorId || 'pc',
+      60,
+    ) || 'pc';
+
     let result = null;
     let resetRound = false;
 
@@ -1381,6 +1686,7 @@ export class RoomStore {
       switch (action) {
         case 'shop-buy':
           result = buyShopItem(state, body.stockId || body.itemId || body.tplId, {
+            actorId: activeActorId,
             qty: Number(body.qty) || 1,
             autoEquip: body.autoEquip === true,
             autoOpenPack: body.autoOpenPack !== false,
@@ -1389,8 +1695,111 @@ export class RoomStore {
         case 'shop-sell':
           result = sellInventoryItem(state, body.itemId, Number(body.qty) || 1);
           break;
-        case 'shop-refresh':
-          result = refreshShop(state, { free: Boolean(body.free && isHostOrAdmin), tier: body.tier });
+        case 'shop-switch-actor':
+          result = setActiveCharacterShop(state, activeActorId);
+          break;
+        case 'shop-refresh': {
+          const trigger = cleanString(body.trigger, 40)
+            || (body.free && isHostOrAdmin ? 'admin-force' : 'cooldown-gold');
+          result = refreshShop(state, {
+            actorId: activeActorId,
+            trigger,
+            free: Boolean((body.free || trigger === 'admin-force') && isHostOrAdmin),
+            tier: body.tier,
+            voucherItemId: body.voucherItemId,
+          });
+          break;
+        }
+        case 'shop-rules-update':
+          result = applyDirectorPreset(state, { shopRules: body.shopRules || body.patch || body });
+          ensureCharacterShops(state);
+          break;
+        case 'duration-update': {
+          const patch = body.duration && typeof body.duration === 'object'
+            ? body.duration
+            : {
+                ...(body.mode || body.durationMode ? { mode: body.mode || body.durationMode } : {}),
+                ...(body.targetNodes !== undefined ? { targetNodes: Number(body.targetNodes) } : {}),
+                ...(body.chapterIndex !== undefined ? { chapterIndex: Number(body.chapterIndex) } : {}),
+              };
+          result = applyDirectorPreset(state, { duration: patch });
+          break;
+        }
+        case 'advance-stage':
+          result = advanceStageOrChapter(state, body);
+          break;
+        case 'scoreboard-settle':
+          result = calculateRunScoreboard(state, room.members, { persist: true, ...body });
+          break;
+        case 'verify-sheet':
+          result = verifyCompanionSheet(state, body);
+          break;
+        case 'squad-split':
+          result = applySquadSplit(state, body);
+          break;
+        case 'deception-update':
+          result = applyCompanionDeception(state, body);
+          break;
+        case 'register-event':
+          result = registerCustomEvent(state, body);
+          break;
+        case 'traits-apply':
+          result = applyCharacterTraits(
+            state,
+            body.actorId || body.actor || activeActorId,
+            Array.isArray(body.traitIds) ? body.traitIds : (body.traitId ? [body.traitId] : []),
+            { replace: body.replace === true },
+          );
+          break;
+        case 'traits-roll': {
+          const drawn = rollRandomTraits(Number(body.count) || 3, {
+            category: body.category || undefined,
+            allowCursed: body.allowCursed !== false,
+            excludeIds: Array.isArray(body.excludeIds) ? body.excludeIds : undefined,
+          });
+          if (body.apply === true) {
+            result = applyCharacterTraits(
+              state,
+              body.actorId || body.actor || activeActorId,
+              drawn.map((t) => t.id),
+              { replace: body.replace === true },
+            );
+            result.drawnTraits = drawn;
+          } else {
+            result = { drawnTraits: drawn, summary: `已抽取 ${drawn.length} 个候选词条` };
+          }
+          break;
+        }
+        case 'board-module-toggle':
+          result = toggleBoardGameModule(
+            state,
+            body.moduleId,
+            Boolean(body.enabled),
+            body.configPatch || body.config || {},
+          );
+          break;
+        case 'board-module-action':
+          result = executeBoardGameModuleAction(
+            state,
+            body.moduleId,
+            body.moduleAction || body.subAction || 'act',
+            body.params || body,
+          );
+          break;
+        case 'social-assign':
+          result = assignSocialRoles(state, body.roleMap || 'auto');
+          break;
+        case 'social-skill':
+          result = useWerewolfSkill(state, { ...body, actorId: body.actorId || activeActorId });
+          break;
+        case 'social-vote':
+          result = castSocialVote(state, body.votes || {});
+          break;
+        case 'social-advance-round':
+          result = advanceSocialRound(state);
+          break;
+        case 'world-day-advance':
+          result = advanceWorldDay(state, Number(body.days) || 1);
           break;
         case 'item-equip':
           result = toggleEquipItem(state, body.itemId, body.equipped);
@@ -1599,6 +2008,10 @@ export class RoomStore {
       || source === 'import'
       || campaignSwitched;
 
+    if (sceneChanged || campaignSwitched || source === 'gm-scene' || source === 'import') {
+      this.captureSceneSnapshot(room);
+    }
+
     room.state = nextState;
     room.title = nextState.campaign?.title || room.title;
 
@@ -1697,7 +2110,7 @@ export class RoomStore {
     return {
       exportedAt: nowIso(),
       service: 'dsh-trpg-server',
-      version: '2.0.0',
+      version: '2.2.0',
       roomMeta: {
         roomCode: room.roomCode,
         title: room.state?.campaign?.title || room.title || '',
@@ -1859,5 +2272,598 @@ export class RoomStore {
 
     backups.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     return backups;
+  }
+
+  /**
+   * Restore a room's state from an existing snapshot in `DATA_DIR/backups/`.
+   */
+  restoreBackup(roomCode, snapshotIdOrFile) {
+    const room = this.requireRoom(roomCode);
+    const cleanName = cleanString(snapshotIdOrFile, 180);
+    if (!cleanName) {
+      throw httpError(400, 'BACKUP_ID_REQUIRED', '必须指定要恢复的快照名或 snapshotId。');
+    }
+    const fileName = cleanName.endsWith('.json') ? cleanName : `${cleanName}.json`;
+    if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..') || !fileName.startsWith(`${room.roomCode}-`)) {
+      throw httpError(400, 'INVALID_BACKUP_NAME', '非法的快照文件名。');
+    }
+    const fullPath = path.join(this.backupsDir, fileName);
+    if (!fs.existsSync(fullPath)) {
+      throw httpError(404, 'BACKUP_NOT_FOUND', `找不到快照文件 ${fileName}。`);
+    }
+    const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+    const backupState = parsed && parsed.state ? parsed.state : parsed;
+    if (!backupState || typeof backupState !== 'object') {
+      throw httpError(400, 'CORRUPT_BACKUP', '快照文件不包含有效的存档数据。');
+    }
+    this.captureSceneSnapshot(room);
+    const nextRev = Math.max(Number(room.state?.revision) || 0, Number(backupState.revision) || 0) + 1;
+    const restored = normalizeCampaignState(backupState, { title: room.title });
+    restored.revision = nextRev;
+    restored.updatedAt = nowIso();
+    room.state = restored;
+    room.title = restored.campaign?.title || room.title;
+    room.currentRound = {
+      revision: nextRev,
+      submissions: [],
+      dispatchedAt: null,
+    };
+    room.lastTurnBatch = null;
+    this._persistRoom(room);
+    return {
+      ok: true,
+      restoredFrom: fileName,
+      revision: nextRev,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Scene & History Management (`POST /api/rooms/:code/scene-manage`):
+   * Supports `rollback-scene`, `delete-log`, `delete-choice`, `delete-clue`, `delete-roll`.
+   */
+  manageScene(roomCode, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const action = cleanString(body.action || body.subAction, 40).toLowerCase().replace(/_/g, '-');
+    if (!action) {
+      throw httpError(400, 'ACTION_REQUIRED', '必须指定 scene-manage 的 action（rollback-scene / delete-log / delete-choice / delete-clue / delete-roll）。');
+    }
+
+    if (action === 'rollback-scene') {
+      let restoredState = null;
+      let sourceLabel = 'sceneHistory';
+
+      if (Array.isArray(room.sceneHistory) && room.sceneHistory.length > 0) {
+        const snap = room.sceneHistory.pop();
+        if (snap && snap.state) restoredState = snap.state;
+      }
+
+      if (!restoredState) {
+        const bakPath = `${this._roomFilePath(room.roomCode)}.bak`;
+        if (fs.existsSync(bakPath)) {
+          try {
+            const bakRaw = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+            if (bakRaw && bakRaw.state && typeof bakRaw.state === 'object') {
+              restoredState = bakRaw.state;
+              sourceLabel = '.bak';
+            }
+          } catch { /* ignore */ }
+        }
+      }
+
+      if (!restoredState) {
+        throw httpError(400, 'NO_ROLLBACK_SNAPSHOT', '当前没有可撤回的上一幕快照。');
+      }
+
+      const nextRev = (Number.isInteger(room.state?.revision) ? room.state.revision : 0) + 1;
+      const hydrated = normalizeCampaignState(restoredState, { title: room.title });
+      hydrated.revision = nextRev;
+      hydrated.updatedAt = nowIso();
+      delete hydrated.pendingChoice;
+      room.state = hydrated;
+      room.title = hydrated.campaign?.title || room.title;
+      room.currentRound = {
+        revision: nextRev,
+        submissions: [],
+        dispatchedAt: null,
+      };
+      room.lastTurnBatch = null;
+      this._persistRoom(room);
+
+      return {
+        ok: true,
+        action: 'rollback-scene',
+        source: sourceLabel,
+        restoredSceneTitle: hydrated.scene?.title || '',
+        revision: nextRev,
+        room: this.toPublicRoom(room),
+        state: this.getMaskedState(room),
+      };
+    }
+
+    hydrateCampaignSystems(room.state);
+    let removedCount = 0;
+
+    if (action === 'delete-log') {
+      const targetSeq = body.seq !== undefined ? Number(body.seq) : null;
+      const targetIdx = body.index !== undefined ? Number(body.index) : null;
+      const before = room.state.log.length;
+      if (Number.isFinite(targetSeq)) {
+        room.state.log = room.state.log.filter((e) => Number(e && e.seq) !== targetSeq);
+      } else if (Number.isInteger(targetIdx) && targetIdx >= 0 && targetIdx < before) {
+        room.state.log.splice(targetIdx, 1);
+      }
+      removedCount = before - room.state.log.length;
+    } else if (action === 'delete-choice') {
+      const targetId = cleanString(body.id, 80);
+      const targetSeq = body.seq !== undefined ? Number(body.seq) : null;
+      const before = room.state.choiceHistory.length;
+      room.state.choiceHistory = room.state.choiceHistory.filter((item) => {
+        if (!item) return false;
+        if (targetId && (item.id === targetId || item.batchId === targetId)) return false;
+        if (Number.isFinite(targetSeq) && Number(item.seq) === targetSeq) return false;
+        return true;
+      });
+      removedCount = before - room.state.choiceHistory.length;
+      if (room.state.pendingChoice) {
+        const pc = room.state.pendingChoice;
+        if ((targetId && (pc.id === targetId || pc.batchId === targetId))
+          || (Number.isFinite(targetSeq) && Number(pc.seq) === targetSeq)) {
+          delete room.state.pendingChoice;
+          room.lastTurnBatch = null;
+        }
+      }
+    } else if (action === 'delete-clue') {
+      const targetId = cleanString(body.id, 80);
+      const targetTitle = cleanString(body.title, 120);
+      const before = room.state.clues.length;
+      room.state.clues = room.state.clues.filter((c) => {
+        if (!c) return false;
+        if (targetId && c.id === targetId) return false;
+        if (targetTitle && c.title === targetTitle) return false;
+        return true;
+      });
+      removedCount = before - room.state.clues.length;
+    } else if (action === 'delete-roll') {
+      const targetSeq = body.seq !== undefined ? Number(body.seq) : null;
+      const before = room.state.rolls.length;
+      if (Number.isFinite(targetSeq)) {
+        room.state.rolls = room.state.rolls.filter((rl) => Number(rl && rl.seq) !== targetSeq);
+      }
+      removedCount = before - room.state.rolls.length;
+    } else {
+      throw httpError(400, 'UNKNOWN_SCENE_ACTION', `不支持的 scene-manage 操作：${action}`);
+    }
+
+    if (removedCount === 0) {
+      throw httpError(404, 'ENTRY_NOT_FOUND', '未找到要删除的目标条目。');
+    }
+
+    this.commitDirectStateMutation(roomCode, { resetRound: false });
+    return {
+      ok: true,
+      action,
+      removedCount,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Compute Sprint / Run Scoreboard (`GET|POST /api/rooms/:code/scoreboard`).
+   */
+  getScoreboard(roomCode, options = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const scoreboard = calculateRunScoreboard(room.state, room.members, options);
+    if (options.persist !== false) {
+      this._persistRoom(room);
+    }
+    return {
+      ok: true,
+      roomCode: room.roomCode,
+      scoreboard,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Active Companion Sheet Verification (`POST /api/rooms/:code/verify-sheet`).
+   */
+  verifySheetAction(roomCode, playerToken, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const member = this.findMemberByToken(room, playerToken);
+    if (!member) {
+      throw httpError(401, 'UNAUTHORIZED', '执行技能验真需要房间成员凭证（x-player-token）。');
+    }
+    hydrateCampaignSystems(room.state);
+    const verification = verifyCompanionSheet(room.state, body);
+    this.commitDirectStateMutation(roomCode, { resetRound: false });
+
+    let turnBatch = null;
+    if (body.dispatchToGm === true && verification && verification.promptForGm) {
+      const resolvedActor = member.claimedActorId ? resolveActorInState(room.state, member.claimedActorId) : null;
+      const actorName = resolvedActor ? (resolvedActor.actor.name || resolvedActor.canonicalId) : member.nickname;
+      room.currentRound = {
+        revision: room.state.revision,
+        submissions: [
+          {
+            clientId: member.clientId,
+            nickname: member.nickname,
+            actorId: member.claimedActorId || null,
+            actorName,
+            indexes: [],
+            texts: [],
+            custom: verification.promptForGm,
+            submittedAt: nowIso(),
+          },
+        ],
+        dispatchedAt: null,
+      };
+      turnBatch = this._dispatchCurrentRound(room);
+    }
+
+    return {
+      ok: true,
+      verification,
+      dispatched: Boolean(turnBatch),
+      turnBatch,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * World Atlas Overview (`GET /api/rooms/:code/map`).
+   */
+  getWorldMapSnapshot(roomCode) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const mapOverview = getWorldMapOverview(room.state);
+    return {
+      ok: true,
+      roomCode: room.roomCode,
+      mapOverview,
+      worldMap: room.state.worldMap,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Execute World Map / Exploration / Home Rest / Dungeon Invite / Multi-POV action (`POST /api/rooms/:code/map`).
+   */
+  executeMapAction(roomCode, authContext, body = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+
+    const rawSub = cleanString(body.subAction || body.action, 50).toLowerCase().replace(/-/g, '_');
+    const subAlias = {
+      perform_action: 'location_action',
+      rest: 'rest_home',
+      invite: 'invite_dungeon',
+      enter: 'enter_dungeon',
+      return: 'return_base',
+      register: 'register_location',
+      unlock: 'unlock_location',
+    };
+    const subAction = subAlias[rawSub] || rawSub || 'explore';
+
+    const hostOnlyMapActions = new Set(['register_location', 'move_actor']);
+    if (hostOnlyMapActions.has(subAction) && !(authContext && authContext.isHostOrAdmin)) {
+      throw httpError(403, 'FORBIDDEN', `地图操作「${subAction}」仅限房主或管理员执行。`);
+    }
+
+    let result;
+    try {
+      result = applyWorldMapAction(room.state, { ...body, subAction });
+    } catch (err) {
+      throw httpError(400, err.code || 'MAP_ACTION_FAILED', err.message || '世界地图操作失败。');
+    }
+
+    if (result && result.ok === false) {
+      throw httpError(400, result.code || 'MAP_ACTION_FAILED', result.message || result.summary || '世界地图操作失败。');
+    }
+
+    // Sync offscreen narratives to scene if generated by enter_dungeon / simulate_offscreen
+    if (result && Array.isArray(result.offscreenNarratives) && room.state.scene) {
+      room.state.scene.offscreenNarratives = result.offscreenNarratives;
+    }
+
+    this.commitDirectStateMutation(roomCode, { resetRound: false });
+    const mapOverview = getWorldMapOverview(room.state);
+
+    let turnBatch = null;
+    if (body.dispatchToGm === true && result && (result.followupPrompt || result.summary)) {
+      const member = authContext?.member || room.members.find((m) => m.clientId === room.hostClientId) || room.members[0];
+      if (member) {
+        room.currentRound = {
+          revision: room.state.revision,
+          submissions: [
+            {
+              clientId: member.clientId,
+              nickname: member.nickname,
+              actorId: member.claimedActorId || 'pc',
+              actorName: room.state.player?.name || member.nickname,
+              indexes: [],
+              texts: [],
+              custom: result.followupPrompt || result.summary,
+              submittedAt: nowIso(),
+            },
+          ],
+          dispatchedAt: null,
+        };
+        turnBatch = this._dispatchCurrentRound(room);
+      }
+    }
+
+    return {
+      ok: true,
+      subAction,
+      result,
+      summary: (result && result.summary) || '',
+      mapOverview,
+      dispatched: Boolean(turnBatch),
+      turnBatch,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * 1-Click Campaign / Room Rename (`POST /api/rooms/:code/rename`, preserves immutable `campaign.id`).
+   */
+  renameRoom(roomCode, body = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const nextTitle = cleanString(body.title, 80);
+    if (!nextTitle && body.episode === undefined && body.edition === undefined && body.tagline === undefined) {
+      throw httpError(400, 'RENAME_FIELDS_REQUIRED', '请至少填写新的跑团标题（title）、话数（episode）、规则版本或副标题。');
+    }
+    if (!room.state.campaign || typeof room.state.campaign !== 'object') {
+      room.state.campaign = { id: room.originCampaignId || `mp-${room.roomCode.toLowerCase()}` };
+    }
+    if (nextTitle) {
+      room.state.campaign.title = nextTitle;
+      room.title = nextTitle;
+    }
+    if (typeof body.episode === 'string') {
+      room.state.campaign.episode = cleanString(body.episode, 80);
+    }
+    if (typeof body.edition === 'string') {
+      room.state.campaign.edition = cleanString(body.edition, 80);
+    }
+    if (typeof body.tagline === 'string') {
+      room.state.campaign.tagline = cleanString(body.tagline, 300);
+    }
+    this.commitDirectStateMutation(roomCode, { resetRound: false });
+    return {
+      ok: true,
+      roomCode: room.roomCode,
+      campaignId: room.state.campaign.id,
+      title: room.state.campaign.title,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  findRoomByCampaignOrCode({ roomCode = '', campaignId = '' } = {}) {
+    const cleanCode = cleanString(roomCode, 16).toUpperCase();
+    if (cleanCode && this.rooms.has(cleanCode)) {
+      return this.rooms.get(cleanCode);
+    }
+    const cleanCid = cleanString(campaignId, 100);
+    if (!cleanCid) return null;
+    for (const room of this.rooms.values()) {
+      if (room.originCampaignId === cleanCid || room.state?.campaign?.id === cleanCid) {
+        return room;
+      }
+    }
+    return null;
+  }
+
+  _createPreResyncBackup(room, campaignId) {
+    this._ensureDirs();
+    const safeCid = (cleanString(campaignId || room.originCampaignId || room.state?.campaign?.id || 'campaign', 60) || 'campaign')
+      .replace(/[^A-Za-z0-9_-]/g, '_');
+    const safeIso = nowIso().replace(/[:.]/g, '-');
+    const serverRev = Number.isInteger(room.state?.revision) ? room.state.revision : 0;
+    const snapshotId = `${room.roomCode}-${safeCid}-pre-resync-${safeIso}-rev${serverRev}`;
+    const fileName = `${snapshotId}.json`;
+    const fullPath = path.join(this.backupsDir, fileName);
+
+    const payload = {
+      snapshotId,
+      roomCode: room.roomCode,
+      campaignId: campaignId || room.originCampaignId || room.state?.campaign?.id || '',
+      createdAt: nowIso(),
+      note: `pre-resync backup before adopting offline client save (server rev ${serverRev})`,
+      revision: serverRev,
+      title: room.state?.campaign?.title || room.title || '',
+      sceneTitle: room.state?.scene?.title || '',
+      roomMeta: {
+        roomCode: room.roomCode,
+        turnMode: room.turnMode,
+        gmMode: room.gmMode || 'server-engine',
+        playerCount: room.members.length,
+      },
+      state: room.state,
+    };
+
+    atomicWriteJson(fullPath, payload, false);
+    return {
+      snapshotId,
+      fileName,
+      fullPath,
+      previousServerRevision: serverRev,
+    };
+  }
+
+  _ensureSyncMember(room, { clientId, nickname, pin }) {
+    let member = room.members.find((m) => m.clientId === clientId) || null;
+    const now = nowIso();
+    if (member) {
+      if (nickname) member.nickname = nickname;
+      member.online = true;
+      member.lastSeenAt = now;
+      return member;
+    }
+    if (room.pinHash && !verifyHash(pin || '', room.pinHash)) {
+      throw httpError(403, 'PIN_INVALID', `同步房间 ${room.roomCode} 需要正确的房间口令（PIN）。`);
+    }
+    member = {
+      clientId,
+      nickname: nickname || '同步玩家',
+      role: room.members.length === 0 ? 'host' : 'player',
+      playerToken: generateToken(),
+      claimedActorId: room.members.length === 0 && room.state?.player ? 'pc' : null,
+      online: true,
+      joinedAt: now,
+      lastSeenAt: now,
+    };
+    if (member.role === 'host') room.hostClientId = member.clientId;
+    room.members.push(member);
+    return member;
+  }
+
+  /**
+   * Dynamic Hybrid Frontend/Backend Continuity Handshake (`POST /api/sync/handshake`).
+   * Case A: `uploaded_new` (creates room)
+   * Case B: `backed_up_server_and_adopted_client` (MANDATORY server backup -> adopts offline client state, preserving hidden secrets)
+   * Case C: `attached_to_server_latest` (server is same/newer and client is clean -> returns server authoritative state)
+   */
+  syncHandshake(body = {}) {
+    const clientId = cleanString(body.clientId, 80) || `sync-${randomUUID().slice(0, 12)}`;
+    const nickname = cleanString(body.nickname, 40) || '同步玩家';
+    const activeCampaignId = cleanString(body.activeCampaignId, 100);
+    const campaigns = Array.isArray(body.campaigns) ? body.campaigns : [];
+
+    if (campaigns.length === 0) {
+      throw httpError(400, 'CAMPAIGNS_REQUIRED', 'sync/handshake 需要提供非空的 campaigns 数组。');
+    }
+
+    const results = [];
+    let activeRoomCode = '';
+
+    for (const item of campaigns) {
+      if (!item || typeof item !== 'object') continue;
+      const incomingState = item.state && typeof item.state === 'object' ? item.state : null;
+      const campaignId = cleanString(item.campaignId || incomingState?.campaign?.id || '', 100)
+        || `camp-${randomUUID().slice(0, 8)}`;
+      const existingRoom = this.findRoomByCampaignOrCode({
+        roomCode: item.roomCode || '',
+        campaignId,
+      });
+
+      // Case A: No matching room on server yet -> upload as new room
+      if (!existingRoom) {
+        const created = this.createRoom({
+          nickname,
+          clientId,
+          pin: item.pin || '',
+          gmMode: item.gmMode || 'server-engine',
+          turnMode: item.turnMode || 'all-ready',
+          preferredRoomCode: item.roomCode || '',
+          originCampaignId: campaignId,
+          title: incomingState?.campaign?.title || item.title || '同步跑团',
+          state: incomingState || undefined,
+        });
+        const createdRoom = this.requireRoom(created.roomCode);
+        if (createdRoom.state.syncMeta && typeof createdRoom.state.syncMeta === 'object') {
+          createdRoom.state.syncMeta.localOfflineDirty = false;
+          createdRoom.state.syncMeta.lastSyncedAt = nowIso();
+          this._persistRoom(createdRoom);
+        }
+        const entry = {
+          campaignId,
+          roomCode: created.roomCode,
+          playerToken: created.playerToken,
+          action: 'uploaded_new',
+          revision: createdRoom.state.revision,
+          room: this.toPublicRoom(createdRoom),
+          state: this.getMaskedState(createdRoom),
+          shouldBroadcast: false,
+        };
+        results.push(entry);
+        if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = created.roomCode;
+        continue;
+      }
+
+      const member = this._ensureSyncMember(existingRoom, { clientId, nickname, pin: item.pin });
+      const serverRev = Number.isInteger(existingRoom.state?.revision) ? existingRoom.state.revision : 0;
+      const clientRev = Number.isFinite(Number(item.revision))
+        ? Math.trunc(Number(item.revision))
+        : (Number.isInteger(incomingState?.revision) ? incomingState.revision : 0);
+      const isOfflineDirty = item.localOfflineDirty === true || incomingState?.syncMeta?.localOfflineDirty === true;
+
+      // Case B: Client has offline changes OR newer revision -> MANDATORY backup first, then adopt client state
+      if (incomingState && (isOfflineDirty || clientRev > serverRev)) {
+        const backupInfo = this._createPreResyncBackup(existingRoom, campaignId);
+        this.captureSceneSnapshot(existingRoom);
+
+        const prevState = existingRoom.state;
+        const nextState = normalizeCampaignState(incomingState, { title: existingRoom.title });
+        preserveUnrevealedSecrets(prevState, nextState);
+
+        nextState.revision = Math.max(clientRev, serverRev + 1);
+        nextState.updatedAt = nowIso();
+        nextState.syncMeta = {
+          ...(nextState.syncMeta && typeof nextState.syncMeta === 'object' ? nextState.syncMeta : {}),
+          localOfflineDirty: false,
+          lastSyncedAt: nowIso(),
+          lastResyncBackupFile: backupInfo.fileName,
+        };
+
+        existingRoom.originCampaignId = existingRoom.originCampaignId || campaignId;
+        existingRoom.state = nextState;
+        existingRoom.title = nextState.campaign?.title || existingRoom.title;
+        existingRoom.currentRound = {
+          revision: nextState.revision,
+          submissions: [],
+          dispatchedAt: null,
+        };
+        existingRoom.lastTurnBatch = null;
+        this._persistRoom(existingRoom);
+
+        const entry = {
+          campaignId,
+          roomCode: existingRoom.roomCode,
+          playerToken: member.playerToken,
+          action: 'backed_up_server_and_adopted_client',
+          backupFile: backupInfo.fileName,
+          previousServerRevision: backupInfo.previousServerRevision,
+          revision: nextState.revision,
+          room: this.toPublicRoom(existingRoom),
+          state: this.getMaskedState(existingRoom),
+          shouldBroadcast: true,
+        };
+        results.push(entry);
+        if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = existingRoom.roomCode;
+        continue;
+      }
+
+      // Case C: Server is already latest & client is not offline-dirty -> attach to server latest
+      this._persistRoom(existingRoom);
+      const entry = {
+        campaignId,
+        roomCode: existingRoom.roomCode,
+        playerToken: member.playerToken,
+        action: 'attached_to_server_latest',
+        revision: existingRoom.state.revision,
+        room: this.toPublicRoom(existingRoom),
+        state: this.getMaskedState(existingRoom),
+        shouldBroadcast: false,
+      };
+      results.push(entry);
+      if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = existingRoom.roomCode;
+    }
+
+    return {
+      ok: true,
+      results,
+      activeRoomCode,
+    };
   }
 }
