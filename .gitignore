@@ -2,6 +2,28 @@
 node_modules/
 dist/
 *.tgz
+*.apk
+*.aab
+*.exe
+*.dll
+*.pdb
+*.zip
+
+# Desktop build outputs
+apps/desktop/build/
+apps/desktop/**/bin/
+apps/desktop/**/obj/
+
+# Android Gradle build outputs, local SDK paths & signing keys
+.gradle/
+local.properties
+apps/android/.gradle/
+apps/android/local.properties
+apps/android/build/
+apps/android/app/build/
+apps/android/**/build/
+*.jks
+*.keystore
 
 # Runtime campaign saves, room data & backups
 *.bak

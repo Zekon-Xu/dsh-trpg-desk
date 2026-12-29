@@ -74,7 +74,12 @@ function toPosixRelative(rootDir, targetPath) {
 }
 
 function isIgnoredDirectory(relPosix, entryName) {
-  if (entryName === '.git' || entryName === 'node_modules' || entryName === 'dist') {
+  if (
+    entryName === '.git' ||
+    entryName === 'node_modules' ||
+    entryName === 'dist' ||
+    entryName === '.gradle'
+  ) {
     return true;
   }
   if (relPosix === 'server/data' || relPosix.startsWith('server/data/')) {
@@ -83,17 +88,38 @@ function isIgnoredDirectory(relPosix, entryName) {
   if (/^packages\/[^/]+\/data(?:\/|$)/.test(relPosix)) {
     return true;
   }
+  if (/^apps\/android\/(?:.+\/)?build(?:\/|$)/.test(relPosix)) {
+    return true;
+  }
+  if (/^apps\/desktop\/(?:.+\/)?(?:build|bin|obj)(?:\/|$)/.test(relPosix)) {
+    return true;
+  }
   return false;
 }
 
 function isIgnoredFile(entryName) {
-  if (entryName === '.DS_Store' || entryName === 'Thumbs.db') {
+  if (
+    entryName === '.DS_Store' ||
+    entryName === 'Thumbs.db' ||
+    entryName === 'local.properties'
+  ) {
     return true;
   }
+  const lower = entryName.toLowerCase();
   if (
-    entryName.endsWith('.tgz') ||
-    entryName.endsWith('.bak') ||
-    entryName.endsWith('.log')
+    lower.endsWith('.tgz') ||
+    lower.endsWith('.apk') ||
+    lower.endsWith('.aab') ||
+    lower.endsWith('.exe') ||
+    lower.endsWith('.dll') ||
+    lower.endsWith('.pdb') ||
+    lower.endsWith('.zip') ||
+    lower.endsWith('.jks') ||
+    lower.endsWith('.keystore') ||
+    lower.endsWith('.dex') ||
+    lower.endsWith('.class') ||
+    lower.endsWith('.bak') ||
+    lower.endsWith('.log')
   ) {
     return true;
   }
@@ -105,6 +131,21 @@ function isIgnoredFile(entryName) {
   }
   return false;
 }
+
+const BINARY_ASSET_EXTENSIONS = new Set([
+  '.bin',
+  '.jar',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.ico',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+]);
 
 function findViolationsInLine(rawLine) {
   const sanitized = rawLine.replace(ALLOWED_REPO_PATTERN, '');
@@ -172,8 +213,9 @@ export function auditDirectory(rootDir = DEFAULT_ROOT) {
         });
       }
 
-      // Skip binary .bin font slice payloads
-      if (entry.name.toLowerCase().endsWith('.bin')) {
+      // Skip binary font/archive/image payloads after filename audit
+      const ext = path.extname(entry.name).toLowerCase();
+      if (BINARY_ASSET_EXTENSIONS.has(ext)) {
         continue;
       }
 
