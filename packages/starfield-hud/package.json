@@ -1,0 +1,44 @@
+{
+  "name": "@local/starfield-hud",
+  "version": "1.1.1",
+  "private": true,
+  "description": "A restrained sci-fi skin for the DeepSeek Harness Web UI: deep-space and ion-light palettes with drifting aurora light, a slow sweep, and flowing bottom rails.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "theme",
+    "hud"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.5.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  }
+}

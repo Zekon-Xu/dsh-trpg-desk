@@ -1,0 +1,4 @@
+# 跑团台：把持久跑团存档、四步向导创团与多人联机装进 DeepSeek Harness。
+- insert:
+    - id: dsh-trpg-desk
+      name: '@local/dsh-trpg-desk'

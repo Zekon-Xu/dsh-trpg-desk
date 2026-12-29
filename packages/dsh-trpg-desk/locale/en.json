@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TRPG Desk",
+    "description": "A general-purpose TRPG desk for DeepSeek Harness: persistent cross-session saves for multiple campaigns under ~/.dsh/trpg-data, a 4-step interactive campaign creation wizard, 7 table views, single/multi-choice and freeform actions that wake the AI GM, built-in trpg_status / trpg_roll / trpg_update tools, and Host-GM multiplayer room sync."
+  }
+}

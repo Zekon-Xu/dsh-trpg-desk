@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="dt-page-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2d756b"/>
+      <stop offset="1" stop-color="#194f4d"/>
+    </linearGradient>
+    <linearGradient id="dt-blade-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f3cf86"/>
+      <stop offset="1" stop-color="#cf913e"/>
+    </linearGradient>
+  </defs>
+  <path d="M9 7.5h10.2l6.9 6.9v14.1H9z" fill="url(#dt-page-grad)"/>
+  <path d="M19.2 7.5v6.9h6.9" fill="#143f3d"/>
+  <path d="M28.7 8.3 16.3 20.7l-2.1-2.1L26.6 6.2z" fill="url(#dt-blade-grad)"/>
+  <path d="M28.9 8.1 16.4 20.6" stroke="#f7e3b6" stroke-width="0.8" stroke-linecap="round"/>
+  <path d="M10.6 24.2 16 18.8" stroke="url(#dt-blade-grad)" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M11.5 22.5 15.8 26.8" stroke="#e8b25e" stroke-width="2" stroke-linecap="round"/>
+  <path d="M12 11.2h5.6M12 14.2h4.4M12 25h4.7" stroke="#a8d3ca" stroke-width="1.1" stroke-linecap="round" opacity="0.85"/>
+  <circle cx="29.3" cy="6.1" r="1.2" fill="#e8b25e"/>
+</svg>

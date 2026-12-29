@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Starfield HUD",
+    "description": "Adds a restrained sci-fi look: deep-space and ion-light palettes, drifting cyan-violet aurora light, an occasional diagonal sweep, and flowing bottom rails that follow light and dark mode. It changes only colors and a decorative overlay; turn it off in Plugins to restore the default theme."
+  }
+}

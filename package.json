@@ -1,0 +1,33 @@
+{
+  "name": "dsh-trpg-desk",
+  "version": "1.2.0",
+  "private": false,
+  "description": "TRPG Desk, Starfield HUD, and Multiplayer Room Sync Hub & Web Console for DeepSeek Harness",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zekon-Xu/dsh-trpg-desk.git"
+  },
+  "homepage": "https://github.com/Zekon-Xu/dsh-trpg-desk#readme",
+  "bugs": {
+    "url": "https://github.com/Zekon-Xu/dsh-trpg-desk/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "trpg",
+    "ai-gm",
+    "multiplayer",
+    "starfield-hud"
+  ],
+  "scripts": {
+    "test": "node tests/plugin.test.mjs && node tests/server.test.mjs",
+    "pack:bundles": "node scripts/pack.mjs",
+    "audit:clean": "node scripts/audit-clean.mjs",
+    "start:server": "node server/index.js"
+  }
+}

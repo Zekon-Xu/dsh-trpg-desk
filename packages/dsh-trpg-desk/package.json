@@ -1,0 +1,48 @@
+{
+  "name": "@local/dsh-trpg-desk",
+  "version": "1.2.0",
+  "private": true,
+  "description": "通用跑团台：管理多团跨会话存档、四步向导创团、总览点选与自由行动、AI 主持人工具（读档/掷骰/写档）与多人联机协同。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "trpg",
+    "multiplayer"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "campaigns.js",
+    "engine.js",
+    "mp-host.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "fonts/*",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.5.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
