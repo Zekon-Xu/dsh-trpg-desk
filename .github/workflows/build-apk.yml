@@ -70,16 +70,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           node apps/android/scripts/build-apk.mjs
-          sha256sum dist/dsh-trpg-desk-v2.2.0.apk > dist/dsh-trpg-desk-v2.2.0.apk.sha256
-          cat dist/dsh-trpg-desk-v2.2.0.apk.sha256
+          sha256sum dist/dsh-trpg-desk-v2.3.0.apk > dist/dsh-trpg-desk-v2.3.0.apk.sha256
+          cat dist/dsh-trpg-desk-v2.3.0.apk.sha256
 
       - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-trpg-desk-v2.2.0-apk
+          name: dsh-trpg-desk-v2.3.0-apk
           path: |
-            dist/dsh-trpg-desk-v2.2.0.apk
-            dist/dsh-trpg-desk-v2.2.0.apk.sha256
+            dist/dsh-trpg-desk-v2.3.0.apk
+            dist/dsh-trpg-desk-v2.3.0.apk.sha256
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release on Tag
@@ -87,5 +87,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/dsh-trpg-desk-v2.2.0.apk
-            dist/dsh-trpg-desk-v2.2.0.apk.sha256
+            dist/dsh-trpg-desk-v2.3.0.apk
+            dist/dsh-trpg-desk-v2.3.0.apk.sha256

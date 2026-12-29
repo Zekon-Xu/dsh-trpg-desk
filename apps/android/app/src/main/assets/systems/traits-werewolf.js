@@ -3007,6 +3007,328 @@ export function collectTraitEventTriggers(state) {
   return triggers;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 1.3 开局核心词条池 (INITIAL_CORE_TRAITS) 与局中三选一词条觉醒抽卡系统        */
+/* -------------------------------------------------------------------------- */
+
+const INITIAL_CORE_TRAIT_ID_LIST = Object.freeze([
+  // 羁绊核心 (8)
+  'life-and-death-bond',
+  'childhood-sweethearts',
+  'blood-oath-allies',
+  'soul-twins',
+  'fated-rivals',
+  'secret-crush-tsundere',
+  'shuraba-magnet',
+  'sworn-protector',
+  // 出身核心 (8)
+  'fallen-aristocrat',
+  'guild-heir',
+  'street-urchin-king',
+  'exiled-general',
+  'forbidden-archive-keeper',
+  'clockwork-artisan',
+  'sect-outer-prodigy',
+  'amnesiac-vessel',
+  // 心理博弈核心 (7)
+  'master-detective',
+  'mind-reader',
+  'poker-face',
+  'smiling-backstabber',
+  'cold-interrogator',
+  'double-agent-training',
+  'silver-tongued-actor',
+  // 检定赌运核心 (6)
+  'poker-shark',
+  'lucky-star',
+  'ace-up-sleeve',
+  'coin-whisperer',
+  'clutch-miracle',
+  'joker-blessing',
+  // 商道财源核心 (6)
+  'shop-tycoon',
+  'black-market-vip',
+  'midas-touch',
+  'trust-fund-heir',
+  'antique-appraiser',
+  'caravan-patron',
+  // 战斗生存核心 (6)
+  'phoenix-spark',
+  'lone-wolf',
+  'blade-dancer',
+  'tactical-commander',
+  'venom-immune',
+  'aegis-barrier',
+  // 宿命奇遇核心 (6)
+  'time-looper-dejavu',
+  'world-protagonist-halo',
+  'transmigrator-notes',
+  'abyss-gazer',
+  'prophecy-breaker',
+  'karmic-mirror',
+  // 专属事件体质核心 (9)
+  'ev-trait-rival-bounty',
+  'ev-trait-lost-inheritance',
+  'ev-trait-paranormal-magnet',
+  'ev-trait-peach-blossom-storm',
+  'ev-trait-mysterious-creditor',
+  'ev-trait-time-loop-echo',
+  'ev-trait-black-market-invite',
+  'ev-trait-ancient-bloodline',
+  'ev-trait-stray-cat-blessing',
+]);
+
+export const INITIAL_CORE_TRAITS = Object.freeze(
+  INITIAL_CORE_TRAIT_ID_LIST
+    .map((id) => _curatedMap.get(id))
+    .filter(Boolean)
+    .map((tr) => Object.freeze({ ...tr, openingCore: true })),
+);
+
+const _openingCoreIdSet = new Set(INITIAL_CORE_TRAITS.map((t) => t.id));
+
+export function rollOpeningTraits(count = 3, options = {}, rng = defaultRng) {
+  const targetCount = clamp(Math.trunc(Number(count) || 3), 1, 12);
+  const opts = options && typeof options === 'object' ? options : {};
+  const category = typeof opts.category === 'string' && opts.category.trim() ? opts.category.trim() : '';
+  const allowCursed = opts.allowCursed !== false;
+  const excludeSet = new Set(Array.isArray(opts.excludeIds) ? opts.excludeIds.map(String) : []);
+
+  const pool = INITIAL_CORE_TRAITS.filter((tr) => {
+    if (excludeSet.has(tr.id)) return false;
+    if (category && tr.category !== category) return false;
+    if (!allowCursed && tr.rarity === 'cursed') return false;
+    return true;
+  });
+
+  const remaining = pool.slice();
+  const picked = [];
+  for (let n = 0; n < targetCount && remaining.length > 0; n += 1) {
+    let totalWeight = 0;
+    for (const tr of remaining) {
+      totalWeight += TRAIT_RARITIES[tr.rarity]?.weight || 10;
+    }
+    let roll = safeRandom(rng) * totalWeight;
+    let chosenIdx = remaining.length - 1;
+    for (let i = 0; i < remaining.length; i += 1) {
+      roll -= TRAIT_RARITIES[remaining[i].rarity]?.weight || 10;
+      if (roll <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    picked.push(remaining.splice(chosenIdx, 1)[0]);
+  }
+  return picked;
+}
+
+function ensureTraitDraftStore(state) {
+  if (!state.traitDrafts || typeof state.traitDrafts !== 'object') {
+    state.traitDrafts = {};
+  }
+  if (!Array.isArray(state.traitDraftHistory)) {
+    state.traitDraftHistory = [];
+  }
+  return state.traitDrafts;
+}
+
+export function getPendingTraitDraft(state, actorId = 'pc') {
+  if (!state || typeof state !== 'object' || !state.traitDrafts) return null;
+  let resolvedId = String(actorId || 'pc');
+  try {
+    resolvedId = resolveActorEntry(state, actorId).actorId;
+  } catch {
+    // keep raw key fallback
+  }
+  const draft = state.traitDrafts[resolvedId] || state.traitDrafts[actorId] || null;
+  return draft && draft.status === 'pending' ? draft : null;
+}
+
+export function listPendingTraitDrafts(state) {
+  if (!state || typeof state !== 'object' || !state.traitDrafts) return [];
+  return Object.values(state.traitDrafts).filter((d) => d && d.status === 'pending');
+}
+
+export function drawMidGameTraitChoices(state, actorId = 'pc', options = {}, rng = defaultRng) {
+  if (!state || typeof state !== 'object') {
+    throw new Error('state 必须是合法存档对象。');
+  }
+  const { actor, actorId: resolvedId } = resolveActorEntry(state, actorId);
+  ensureActorTraits(actor);
+  const drafts = ensureTraitDraftStore(state);
+  const opts = options && typeof options === 'object' ? options : {};
+
+  const count = clamp(Math.trunc(Number(opts.count) || 3), 1, 6);
+  const triggerReason = typeof opts.triggerReason === 'string' && opts.triggerReason.trim()
+    ? opts.triggerReason.trim()
+    : (typeof opts.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : '局中觉醒里程碑');
+  const rerollsLeft = Number.isFinite(Number(opts.rerollsLeft))
+    ? clamp(Math.trunc(Number(opts.rerollsLeft)), 0, 5)
+    : 1;
+
+  const ownedIds = (actor.traits || []).map((t) => t.id);
+  const extraExclude = Array.isArray(opts.excludeIds) ? opts.excludeIds.map(String) : [];
+  const excludeIds = [...new Set([
+    ...ownedIds,
+    ...extraExclude,
+    ...(opts.excludeOpeningCore === true ? [..._openingCoreIdSet] : []),
+  ])];
+
+  // 局中词条觉醒：从全量 4,010 词条库抽取，略微提高精编/稀缺事件词条出现权重，保证每次三选一极具惊喜感
+  let choices = rollRandomTraits(
+    count,
+    {
+      category: opts.category,
+      allowCursed: opts.allowCursed !== false,
+      excludeIds,
+      curatedBias: Number.isFinite(Number(opts.curatedBias)) ? Number(opts.curatedBias) : 0.45,
+    },
+    rng,
+  );
+
+  // 若过滤后不足 count，回退放宽 excludeOpeningCore 补足
+  if (choices.length < count) {
+    const more = rollRandomTraits(
+      count - choices.length,
+      {
+        category: opts.category,
+        allowCursed: opts.allowCursed !== false,
+        excludeIds: [...new Set([...ownedIds, ...choices.map((c) => c.id)])],
+      },
+      rng,
+    );
+    choices = choices.concat(more);
+  }
+
+  const draft = {
+    draftId: makeUid('tdraft', rng),
+    actorId: resolvedId,
+    actorName: actor.name || resolvedId,
+    reason: triggerReason,
+    choices,
+    rerollsLeft,
+    createdAt: nowIso(),
+    status: 'pending',
+  };
+
+  drafts[resolvedId] = draft;
+  const summary = `✨ 【词条觉醒 · 三选一】「${draft.actorName}」因「${triggerReason}」获得 ${choices.length} 选 1 局中词条觉醒：${choices.map((c) => `「${c.name}」`).join(' / ')}（剩余重随 ${rerollsLeft} 次）`;
+  appendStateLog(state, 'trait-draft', `词条觉醒抽卡 · ${draft.actorName}`, summary);
+
+  return {
+    ok: true,
+    actorId: resolvedId,
+    actorName: draft.actorName,
+    draft,
+    choices: draft.choices,
+    rerollsLeft: draft.rerollsLeft,
+    summary,
+  };
+}
+
+export function rerollTraitDraft(state, actorId = 'pc', options = {}, rng = defaultRng) {
+  if (!state || typeof state !== 'object') {
+    throw new Error('state 必须是合法存档对象。');
+  }
+  const { actorId: resolvedId } = resolveActorEntry(state, actorId);
+  const existing = getPendingTraitDraft(state, resolvedId);
+  if (!existing) {
+    return {
+      ok: false,
+      code: 'NO_PENDING_DRAFT',
+      summary: `角色「${resolvedId}」当前没有待领取的词条觉醒抽卡。`,
+    };
+  }
+  if ((Number(existing.rerollsLeft) || 0) <= 0) {
+    return {
+      ok: false,
+      code: 'NO_DRAFT_REROLLS',
+      draft: existing,
+      summary: `本轮词条觉醒的重随次数已耗尽，请从当前候选中三选一领取。`,
+    };
+  }
+
+  const prevIds = (existing.choices || []).map((c) => c.id);
+  const res = drawMidGameTraitChoices(
+    state,
+    resolvedId,
+    {
+      ...(options && typeof options === 'object' ? options : {}),
+      count: existing.choices.length || 3,
+      triggerReason: existing.reason,
+      rerollsLeft: existing.rerollsLeft - 1,
+      excludeIds: [...prevIds, ...(Array.isArray(options?.excludeIds) ? options.excludeIds : [])],
+    },
+    rng,
+  );
+  res.rerolled = true;
+  return res;
+}
+
+export function claimTraitDraftChoice(state, actorId = 'pc', traitId) {
+  if (!state || typeof state !== 'object') {
+    throw new Error('state 必须是合法存档对象。');
+  }
+  const { actor, actorId: resolvedId } = resolveActorEntry(state, actorId);
+  const drafts = ensureTraitDraftStore(state);
+  const draft = drafts[resolvedId];
+  if (!draft || draft.status !== 'pending' || !Array.isArray(draft.choices) || draft.choices.length === 0) {
+    return {
+      ok: false,
+      code: 'NO_PENDING_DRAFT',
+      summary: `【${actor.name || resolvedId}】当前没有待领取的局中词条觉醒抽卡。`,
+    };
+  }
+
+  let chosen = null;
+  if (typeof traitId === 'number' && Number.isInteger(traitId)) {
+    chosen = draft.choices[traitId] || null;
+  } else {
+    const key = String(traitId || '').trim();
+    chosen = draft.choices.find((c) => c && (c.id === key || c.name === key)) || null;
+  }
+
+  if (!chosen) {
+    return {
+      ok: false,
+      code: 'INVALID_DRAFT_CHOICE',
+      availableChoiceIds: draft.choices.map((c) => c.id),
+      summary: `词条「${String(traitId)}」不在本轮觉醒候选中（可选：${draft.choices.map((c) => `${c.name}[${c.id}]`).join('、')}）。`,
+    };
+  }
+
+  const appliedResult = applyCharacterTraits(state, resolvedId, [chosen.id]);
+  const archived = {
+    draftId: draft.draftId,
+    actorId: resolvedId,
+    actorName: actor.name || resolvedId,
+    reason: draft.reason,
+    claimedTraitId: chosen.id,
+    claimedTraitName: chosen.name,
+    skippedIds: draft.choices.filter((c) => c.id !== chosen.id).map((c) => c.id),
+    claimedAt: nowIso(),
+  };
+  state.traitDraftHistory.push(archived);
+  if (state.traitDraftHistory.length > 40) {
+    state.traitDraftHistory = state.traitDraftHistory.slice(-40);
+  }
+  delete drafts[resolvedId];
+
+  const summary = `🌟 【词条觉醒完成】「${actor.name || resolvedId}」从「${draft.reason}」三选一中觉醒了新特质：【${chosen.name}】（${chosen.rarityLabel}·${chosen.categoryLabel}）！`;
+  appendStateLog(state, 'trait-claim', `觉醒新词条 · ${chosen.name}`, summary);
+
+  return {
+    ok: true,
+    actorId: resolvedId,
+    actorName: actor.name || resolvedId,
+    draftId: draft.draftId,
+    reason: draft.reason,
+    claimedTrait: chosen,
+    appliedResult,
+    summary,
+  };
+}
+
 export function compileTraitsPrompt(state) {
   if (!state || typeof state !== 'object') return '';
   const actors = getAllActors(state, true);
@@ -3053,13 +3375,20 @@ export function compileTraitsPrompt(state) {
     }
   }
 
+  const pendingDrafts = listPendingTraitDrafts(state);
+  if (pendingDrafts.length > 0) {
+    activePacts.push(
+      `✨ 待领取局中词条觉醒：${pendingDrafts.map((d) => `${d.actorName}（${d.reason} · ${d.choices.length}选1）`).join('、')}。`,
+    );
+  }
+
   if (lines.length === 0 && activePacts.length === 0) return '';
 
   return [
-    '【角色初始特质词条与生效誓约（持续影响对话、检定与结局走向）】',
+    '【角色特质词条与生效誓约（含开局核心词条与局中觉醒词条，持续影响对话、检定与结局走向）】',
     ...lines,
     ...(activePacts.length ? ['【重点生效羁绊/心理法则】', ...activePacts] : []),
-    '导演指引：请在剧情对话、微表情描写、检定提示与结局收束中自然呼应以上角色初始词条，让每个特质都有可感知的剧情回响！',
+    '导演指引：请在剧情对话、微表情描写、检定提示与结局收束中自然呼应以上角色词条；在升级、破关或重大情感里程碑时，可自然奖励一次局中三选一词条觉醒抽卡！',
   ].join('\n');
 }
 

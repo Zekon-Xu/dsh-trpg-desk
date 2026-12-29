@@ -21,26 +21,20 @@ export const PROVIDER_PRESETS = [
     badge: '官方直连 · 支持查余额',
     baseUrl: 'https://api.deepseek.com/v1',
     thinkingFormat: 'deepseek',
-    defaultModel: 'deepseek-v4.1-flash-1214',
-    fastModel: 'deepseek-v4.1-flash',
+    defaultModel: 'deepseek-chat',
+    fastModel: 'deepseek-chat',
     models: [
       {
-        id: 'deepseek-v4.1-flash-1214',
-        label: 'DeepSeek-V4.1-Flash-1214 (默认推荐 · 支持关思考极速)',
-        supportsThinking: true,
-        reasoningEfforts: ['off', 'low', 'high', 'max'],
-      },
-      {
-        id: 'deepseek-v4.1-flash',
-        label: 'DeepSeek-V4.1-Flash (原生极速非思考)',
-        supportsThinking: false,
-        reasoningEfforts: [],
-      },
-      {
         id: 'deepseek-chat',
-        label: 'deepseek-chat (官方兼容通道)',
+        label: 'DeepSeek 官方最新对话模型 (deepseek-chat) · 关闭思考极速，推荐默认',
         supportsThinking: false,
         reasoningEfforts: [],
+      },
+      {
+        id: 'deepseek-reasoner',
+        label: 'DeepSeek 官方深度思考模型 (deepseek-reasoner)',
+        supportsThinking: true,
+        reasoningEfforts: ['off', 'low', 'high'],
       },
     ],
     supportsThinkingParam: true,
@@ -628,12 +622,10 @@ export async function fetchGatewayModels(baseUrl, apiKey, options = {}) {
 export function getAllAvailableProviders(llmConfig = null) {
   const cfg = llmConfig || loadLlmConfig();
   const imported = Array.isArray(cfg.importedProviders) ? cfg.importedProviders : [];
-  const suppressed = new Set(Array.isArray(cfg.suppressedProviders) ? cfg.suppressedProviders : []);
   const importedIds = new Set(imported.map((p) => p.id));
 
-  const presets = PROVIDER_PRESETS.filter(
-    (p) => !importedIds.has(p.id) && !(suppressed.has('llm-deepseek') && p.id === 'deepseek' && imported.length > 0),
-  );
+  // Keep standard presets (including DeepSeek Official) always available in the bottom section
+  const presets = PROVIDER_PRESETS.filter((p) => !importedIds.has(p.id));
   return [...imported, ...presets];
 }
 
@@ -642,7 +634,8 @@ export function getDefaultLlmConfig() {
     providerId: 'deepseek',
     baseUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
-    model: 'deepseek-v4.1-flash-1214',
+    savedKeysByPreset: {},
+    model: 'deepseek-chat',
     thinkingFormat: 'deepseek',
     // Default ON: ⚡ 关闭深度思考（极速跑团模式）
     disableThinking: true,
@@ -660,9 +653,15 @@ export function loadLlmConfig() {
   const base = getDefaultLlmConfig();
   if (!saved || typeof saved !== 'object') return base;
   const disableThinking = saved.disableThinking !== undefined ? Boolean(saved.disableThinking) : true;
+  const savedKeysByPreset =
+    saved.savedKeysByPreset && typeof saved.savedKeysByPreset === 'object' ? { ...saved.savedKeysByPreset } : {};
+  const pid = saved.providerId || base.providerId;
+  const apiKey = saved.apiKey !== undefined ? String(saved.apiKey) : (savedKeysByPreset[pid] || '');
   return {
     ...base,
     ...saved,
+    apiKey,
+    savedKeysByPreset,
     disableThinking,
     reasoningEffort: disableThinking ? 'off' : (saved.reasoningEffort || 'low'),
   };
@@ -670,10 +669,29 @@ export function loadLlmConfig() {
 
 export function saveLlmConfig(patch = {}) {
   const current = loadLlmConfig();
+  const savedKeysByPreset = {
+    ...(current.savedKeysByPreset || {}),
+    ...(patch.savedKeysByPreset || {}),
+  };
+  // Always preserve current provider's key before switching!
+  if (current.providerId && current.apiKey) {
+    savedKeysByPreset[current.providerId] = current.apiKey;
+  }
+
+  const switchingProvider = Boolean(patch.providerId && patch.providerId !== current.providerId);
   const next = {
     ...current,
     ...patch,
+    savedKeysByPreset,
   };
+
+  if (switchingProvider && patch.apiKey === undefined) {
+    next.apiKey = savedKeysByPreset[patch.providerId] || '';
+  }
+  if (next.providerId && next.apiKey !== undefined && String(next.apiKey).trim()) {
+    savedKeysByPreset[next.providerId] = String(next.apiKey).trim();
+  }
+
   const allProviders = getAllAvailableProviders(next);
   if (patch.providerId && !patch.baseUrl) {
     const preset = allProviders.find((p) => p.id === patch.providerId);
@@ -684,9 +702,10 @@ export function saveLlmConfig(patch = {}) {
     }
   }
   next.baseUrl = String(next.baseUrl || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
-  next.model = String(next.model || 'deepseek-v4.1-flash-1214').trim();
+  next.model = String(next.model || 'deepseek-chat').trim();
   next.disableThinking = Boolean(next.disableThinking);
   next.reasoningEffort = next.disableThinking ? 'off' : (next.reasoningEffort && next.reasoningEffort !== 'off' ? next.reasoningEffort : 'low');
+  next.savedKeysByPreset = savedKeysByPreset;
   storageSetJson(LLM_CONFIG_STORAGE_KEY, next);
   return next;
 }
@@ -703,8 +722,9 @@ export function resolveEffectiveModelAndThinking(llmConfig) {
   const cfg = { ...getDefaultLlmConfig(), ...(llmConfig || {}) };
   const allProviders = getAllAvailableProviders(cfg);
   const preset = allProviders.find((p) => p.id === cfg.providerId) || null;
-  const effectiveModel = cfg.model || preset?.defaultModel || 'deepseek-v4.1-flash-1214';
+  let effectiveModel = cfg.model || preset?.defaultModel || 'deepseek-chat';
   const modelMeta = preset?.models?.find((m) => m.id === effectiveModel) || null;
+  const isOfficialDeepSeek = /api\.deepseek\.com/i.test(cfg.baseUrl);
   const isDeepSeekThinkingFormat =
     cfg.thinkingFormat === 'deepseek' ||
     preset?.thinkingFormat === 'deepseek' ||
@@ -716,6 +736,9 @@ export function resolveEffectiveModelAndThinking(llmConfig) {
   const thinkingOff = cfg.disableThinking || cfg.reasoningEffort === 'off';
 
   if (thinkingOff) {
+    if (isOfficialDeepSeek && effectiveModel === 'deepseek-reasoner') {
+      effectiveModel = 'deepseek-chat';
+    }
     // When thinking is OFF, send `thinking: { type: "disabled" }` for DeepSeek-compatible endpoints
     // and OMIT `reasoning_effort` (since `off: null` in cordis.patch.yml maps `off` -> null).
     if (isDeepSeekThinkingFormat) {
@@ -812,13 +835,13 @@ export function buildStandaloneGmSystemPrompt(state) {
     : '';
 
   return [
-    '你是《TRPG Desk · 跑团台独立版 v2.2》的内置自主 AI 跑团主持人（GM）。你拥有直接读写跑团台持久存档的工具：`trpg_status`、`trpg_roll`、`trpg_update`。',
+    '你是《TRPG Desk · 跑团台独立版 v2.3》的内置自主 AI 跑团主持人（GM）。你拥有直接读写跑团台持久存档的工具：`trpg_status`、`trpg_roll`、`trpg_update`。',
     '',
-    '【自然叙事优先、双模世界地图与多视角平行旁白规范】',
-    '1. 严禁每回合强行发起无意义的检定、战斗或放逐投票！日常对话、探索与情感互动自然流畅推进，仅在真正存在风险或对抗时才在合理时机（行动前/交锋中/行动后）发起检定。',
+    '【自然叙事优先、双层认知账本、世界地图与多视角平行旁白规范】',
+    '1. 严禁每回合强行发起无意义的检定、战斗或放逐投票！日常对话、探索、NPC 支线闲聊与情感互动自然流畅推进，仅在真正存在风险或对抗时才发起检定。',
     '2. 叙事正文与 `scene.context` 采用正式跑团剧场格式：`【GM 场面】` + `【角色名 · 神态/动作】「鲜活台词」`，填写 `partyBeats` 与 3~5 个 `choices`/`choiceContexts`。',
-    '3. 严格遵守【迷雾底牌法则】：未解锁的 `hiddenSecrets[].truth` 严禁剧透，仅在调查突破时调用 `trpg_update action="reveal"` 揭晓。',
-    '4. 主视角紧扣主角与当前同地/远征小队；当有同伴留守在其他地图地点时，在 `trpg_update action="scene"` 的 `offscreenNarratives` 中提供 1–2 段精炼的「此时另一边……」平行视角旁白，并可随时通过 `trpg_update action="map_action"` 动态扩展新地点或驱散迷雾。',
+    '3. 严格遵守【底牌档案与视角隔离法则】：未解锁的 `hiddenSecrets[].truth` 严禁剧透；当玩家在对话中向同伴/NPC 打听属性或物品时（无论对方说真话还是撒谎），调用 `trpg_update action="update_perceived"` 将对方自称的信息写入玩家认知账本！',
+    '4. 主视角紧扣主角与当前同地/远征小队；当有同伴留守在其他地图地点时，在 `trpg_update action="scene"` 的 `offscreenNarratives` 中提供 1–2 段精炼的「此时另一边……」平行视角旁白；遇到里程碑/升级时可调用 `trpg_update action="trait_draft"` 发放三选一词条觉醒抽卡。',
     '',
     directorRules,
     traitsPrompt,

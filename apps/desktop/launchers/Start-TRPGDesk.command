@@ -12,5 +12,5 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[TRPG Desk Desktop v2.2.0] 正在启动本机独立巨型引擎..."
+echo "[TRPG Desk Desktop v2.3.0] 正在启动本机独立巨型引擎..."
 exec node "$HOST_SCRIPT" --host 127.0.0.1 --port 0 --open-browser "$@"

@@ -1,5 +1,5 @@
 /*
- * TRPG Desk Desktop v2.2.0 — Standalone Windows Native Launcher (TRPGDesk.exe)
+ * TRPG Desk Desktop v2.3.0 — Standalone Windows Native Launcher (TRPGDesk.exe)
  *
  * Compiled with built-in .NET Framework 4.x csc.exe (/target:winexe):
  *   - Zero console black window popup (GUI subsystem + hidden child Node host)
@@ -437,7 +437,7 @@ namespace TrpgDeskLauncher
 
                 _trayIcon = new NotifyIcon();
                 _trayIcon.Icon = appIcon ?? SystemIcons.Application;
-                _trayIcon.Text = "TRPG Desk Desktop · 跑团台独立桌面版 v2.2.0";
+                _trayIcon.Text = "TRPG Desk Desktop · 跑团台独立桌面版 v2.3.0";
                 _trayIcon.ContextMenuStrip = menu;
                 _trayIcon.DoubleClick += delegate { OpenOrFocusDesktopWindow(); };
                 _trayIcon.Visible = true;
@@ -705,6 +705,12 @@ namespace TrpgDeskLauncher
             string customDataDir = null;
             bool smokeCheck = false;
             string smokeOutPath = null;
+            bool applyUpdate = false;
+            bool silentTest = false;
+            string updateSource = null;
+            string updateTarget = null;
+            string updateVersion = "2.3.0";
+            int parentPid = 0;
             List<string> forwardArgs = new List<string>();
 
             if (args != null)
@@ -720,6 +726,31 @@ namespace TrpgDeskLauncher
                     {
                         smokeOutPath = args[++i];
                     }
+                    else if (string.Equals(a, "--apply-update", StringComparison.OrdinalIgnoreCase))
+                    {
+                        applyUpdate = true;
+                    }
+                    else if (string.Equals(a, "--silent-test", StringComparison.OrdinalIgnoreCase))
+                    {
+                        silentTest = true;
+                    }
+                    else if (string.Equals(a, "--source", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        updateSource = args[++i];
+                    }
+                    else if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        updateTarget = args[++i];
+                    }
+                    else if (string.Equals(a, "--version", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        updateVersion = args[++i];
+                    }
+                    else if (string.Equals(a, "--parent-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        int parsedPid;
+                        if (int.TryParse(args[++i], out parsedPid)) parentPid = parsedPid;
+                    }
                     else if (string.Equals(a, "--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     {
                         customDataDir = args[++i];
@@ -729,6 +760,11 @@ namespace TrpgDeskLauncher
                         forwardArgs.Add(a);
                     }
                 }
+            }
+
+            if (applyUpdate)
+            {
+                return RunInteractiveUpdater(updateSource, updateTarget, updateVersion, parentPid, defaultDataDir, silentTest);
             }
 
             string effectiveDataDir = !string.IsNullOrEmpty(customDataDir)
@@ -1058,6 +1094,248 @@ namespace TrpgDeskLauncher
             }
             catch { }
             return null;
+        }
+
+        private static int RunInteractiveUpdater(
+            string sourceDir,
+            string targetDir,
+            string version,
+            int parentPid,
+            string dataDir,
+            bool silentTest)
+        {
+            if (string.IsNullOrEmpty(sourceDir) || !Directory.Exists(sourceDir) || string.IsNullOrEmpty(targetDir))
+            {
+                if (!silentTest)
+                {
+                    MessageBox.Show(
+                        "更新源目录或安装目标目录无效，已取消更新。",
+                        "TRPG Desk Desktop · 更新错误",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+                return 2;
+            }
+
+            if (!silentTest)
+            {
+                DialogResult confirm = MessageBox.Show(
+                    string.Format(
+                        "检测到新版本 TRPG Desk Desktop v{0} 已下载并完成 SHA-256 完整性校验！\n\n" +
+                        "安装目录：{1}\n" +
+                        "存档目录：{2}（100% 完整保留，绝不覆盖）\n\n" +
+                        "是否立即关闭当前运行中的实例并安装更新？",
+                        version,
+                        targetDir,
+                        dataDir),
+                    string.Format("TRPG Desk Desktop v{0} · 在线更新安装向导", version),
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (confirm != DialogResult.Yes)
+                {
+                    return 0;
+                }
+            }
+
+            if (silentTest)
+            {
+                try
+                {
+                    CopyDirectoryRecursiveWithRetry(Path.GetFullPath(sourceDir), Path.GetFullPath(targetDir), null);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        Console.Error.WriteLine("[apply-update] " + ex.ToString());
+                    }
+                    catch { }
+                    return 3;
+                }
+            }
+
+            // Native dark-styled WinForms Progress Dialog
+            Form progressForm = new Form();
+            progressForm.Text = string.Format("正在更新 TRPG Desk Desktop v{0}", version);
+            progressForm.Size = new Size(460, 165);
+            progressForm.StartPosition = FormStartPosition.CenterScreen;
+            progressForm.FormBorderStyle = FormBorderStyle.FixedDialog;
+            progressForm.MaximizeBox = false;
+            progressForm.MinimizeBox = false;
+            progressForm.ControlBox = false;
+            progressForm.BackColor = Color.FromArgb(9, 18, 34);
+            progressForm.ForeColor = Color.FromArgb(230, 242, 255);
+
+            Label statusLabel = new Label();
+            statusLabel.Text = "正在安全停止旧版本进程并保留本地存档…";
+            statusLabel.AutoSize = false;
+            statusLabel.Location = new Point(20, 22);
+            statusLabel.Size = new Size(410, 32);
+            statusLabel.ForeColor = Color.FromArgb(165, 224, 255);
+
+            ProgressBar bar = new ProgressBar();
+            bar.Location = new Point(20, 66);
+            bar.Size = new Size(406, 22);
+            bar.Minimum = 0;
+            bar.Maximum = 100;
+            bar.Value = 10;
+
+            progressForm.Controls.Add(statusLabel);
+            progressForm.Controls.Add(bar);
+
+            int exitCode = 0;
+            progressForm.Shown += delegate
+            {
+                Thread worker = new Thread(delegate()
+                {
+                    try
+                    {
+                        StopParentProcessIfRunning(parentPid);
+                        Thread.Sleep(550);
+
+                        progressForm.BeginInvoke((MethodInvoker)delegate
+                        {
+                            statusLabel.Text = string.Format("正在写入 v{0} 程序文件（本地存档完全保留）…", version);
+                            bar.Value = 35;
+                        });
+
+                        CopyDirectoryRecursiveWithRetry(sourceDir, targetDir, delegate(int pct)
+                        {
+                            try
+                            {
+                                progressForm.BeginInvoke((MethodInvoker)delegate
+                                {
+                                    bar.Value = Math.Min(95, Math.Max(35, 35 + (pct * 60) / 100));
+                                });
+                            }
+                            catch { }
+                        });
+
+                        progressForm.BeginInvoke((MethodInvoker)delegate
+                        {
+                            statusLabel.Text = string.Format("更新完成！正在重启 TRPG Desk Desktop v{0}…", version);
+                            bar.Value = 100;
+                        });
+                        Thread.Sleep(350);
+
+                        string newExe = Path.Combine(targetDir, "TRPGDesk.exe");
+                        if (File.Exists(newExe))
+                        {
+                            ProcessStartInfo relaunch = new ProcessStartInfo(newExe);
+                            relaunch.WorkingDirectory = targetDir;
+                            relaunch.UseShellExecute = true;
+                            Process.Start(relaunch);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        exitCode = 3;
+                        progressForm.BeginInvoke((MethodInvoker)delegate
+                        {
+                            MessageBox.Show(
+                                "安装更新时遇到错误：\n" + ex.Message + "\n\n您的本地存档目录未受任何影响。",
+                                "TRPG Desk Desktop · 更新失败",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Error);
+                        });
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            progressForm.BeginInvoke((MethodInvoker)delegate { progressForm.Close(); });
+                        }
+                        catch { }
+                    }
+                });
+                worker.IsBackground = true;
+                worker.Start();
+            };
+
+            Application.Run(progressForm);
+            return exitCode;
+        }
+
+        private static void StopParentProcessIfRunning(int parentPid)
+        {
+            int selfPid = Process.GetCurrentProcess().Id;
+            if (parentPid > 0 && parentPid != selfPid)
+            {
+                try
+                {
+                    Process p = Process.GetProcessById(parentPid);
+                    if (!p.HasExited)
+                    {
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                Process[] others = Process.GetProcessesByName("TRPGDesk");
+                for (int i = 0; i < others.Length; i++)
+                {
+                    try
+                    {
+                        if (others[i].Id != selfPid && !others[i].HasExited)
+                        {
+                            others[i].Kill();
+                            others[i].WaitForExit(2500);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void CopyDirectoryRecursiveWithRetry(string sourceDir, string targetDir, Action<int> onProgress)
+        {
+            string fullSource = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string[] files = Directory.GetFiles(fullSource, "*", SearchOption.AllDirectories);
+            Directory.CreateDirectory(fullTarget);
+            int total = Math.Max(1, files.Length);
+
+            for (int i = 0; i < files.Length; i++)
+            {
+                string src = files[i];
+                string rel = src.Substring(fullSource.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string dst = Path.Combine(fullTarget, rel);
+                string dstDir = Path.GetDirectoryName(dst);
+                if (!string.IsNullOrEmpty(dstDir))
+                {
+                    Directory.CreateDirectory(dstDir);
+                }
+
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(src, dst, true);
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 5) throw;
+                        Thread.Sleep(350);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt == 5) throw;
+                        Thread.Sleep(350);
+                    }
+                }
+
+                if (onProgress != null)
+                {
+                    onProgress(((i + 1) * 100) / total);
+                }
+            }
         }
 
         private static string EscapeJson(string s)

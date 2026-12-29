@@ -90,6 +90,12 @@ export function createMultiplayerClient(callbacks = {}) {
     }
   }
 
+  function isMultiplayerSession() {
+    if (state.activeRoom?.sessionMode === 'multiplayer') return true;
+    const members = Array.isArray(state.roomInfo?.members) ? state.roomInfo.members : [];
+    return members.length > 1;
+  }
+
   function getSnapshot() {
     const isHost = Boolean(
       state.roomInfo &&
@@ -97,6 +103,7 @@ export function createMultiplayerClient(callbacks = {}) {
       state.roomInfo.hostClientId === state.clientId,
     );
     const inRoom = Boolean(state.activeRoom && state.activeRoom.roomCode && !state.offlineDetached);
+    const mpSession = isMultiplayerSession();
     const hybridMode = state.offlineDetached && state.serverUrl
       ? 'offline-detached'
       : inRoom
@@ -106,6 +113,8 @@ export function createMultiplayerClient(callbacks = {}) {
       ...state,
       isHost,
       inRoom,
+      isMultiplayerSession: mpSession,
+      soloCloudSyncAllowed: !mpSession,
       hybridMode,
     };
   }
@@ -177,9 +186,17 @@ export function createMultiplayerClient(callbacks = {}) {
     return data;
   }
 
-  async function performSyncHandshake({ activeCampaignId = '', campaigns = [], fetchImpl = undefined } = {}) {
+  async function performSyncHandshake({ activeCampaignId = '', campaigns = [], force = false, fetchImpl = undefined } = {}) {
     if (!state.serverUrl) {
       throw new Error('尚未配置远端服务端地址');
+    }
+    if (!force && isMultiplayerSession()) {
+      return {
+        ok: true,
+        skippedReason: 'multiplayer-session-isolated',
+        results: [],
+        activeResult: null,
+      };
     }
     const res = await apiCall('/api/sync/handshake', {
       method: 'POST',
@@ -209,6 +226,7 @@ export function createMultiplayerClient(callbacks = {}) {
         playerToken: activeRes.playerToken || state.activeRoom?.playerToken || '',
         gmMode: 'server-engine',
         campaignId: activeRes.campaignId || activeCampaignId,
+        sessionMode: 'solo',
       };
       state.lastSyncAction = activeRes.action || '';
       state.lastBackupFile = activeRes.backupFile || '';
@@ -249,14 +267,16 @@ export function createMultiplayerClient(callbacks = {}) {
         fetchImpl: options.fetchImpl,
       });
       state.connectedHealth = health;
-      const payload = callbacks.getLocalHandshakePayload
-        ? callbacks.getLocalHandshakePayload()
-        : { activeCampaignId: '', campaigns: [] };
-      if (payload.campaigns && payload.campaigns.length > 0) {
-        return await performSyncHandshake({
-          ...payload,
-          fetchImpl: options.fetchImpl,
-        });
+      if (!isMultiplayerSession()) {
+        const payload = callbacks.getLocalHandshakePayload
+          ? callbacks.getLocalHandshakePayload()
+          : { activeCampaignId: '', campaigns: [] };
+        if (payload.campaigns && payload.campaigns.length > 0) {
+          return await performSyncHandshake({
+            ...payload,
+            fetchImpl: options.fetchImpl,
+          });
+        }
       }
       state.offlineDetached = false;
       stopReconnectHeartbeat();
@@ -463,6 +483,7 @@ export function createMultiplayerClient(callbacks = {}) {
     pin = '',
     turnMode = 'all-ready',
     gmMode = 'server-engine',
+    sessionMode = 'solo',
   } = {}) {
     const res = await apiCall('/api/rooms', {
       method: 'POST',
@@ -472,6 +493,7 @@ export function createMultiplayerClient(callbacks = {}) {
         pin: String(pin || '').trim(),
         turnMode,
         gmMode,
+        sessionMode,
         ...(presetId ? { presetId } : {}),
         ...(campaignState ? { state: campaignState } : {}),
       },
@@ -483,6 +505,7 @@ export function createMultiplayerClient(callbacks = {}) {
       playerToken: res.playerToken,
       gmMode: res.room?.gmMode || gmMode,
       campaignId: res.state?.campaign?.id || campaignState?.campaign?.id || '',
+      sessionMode: sessionMode === 'multiplayer' ? 'multiplayer' : 'solo',
     };
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -508,10 +531,11 @@ export function createMultiplayerClient(callbacks = {}) {
     state.offlineDetached = false;
     stopReconnectHeartbeat();
     state.activeRoom = {
-      roomCode: res.roomCode,
-      playerToken: res.playerToken,
+      roomCode: res.roomCode || code,
+      playerToken: res.playerToken || prevToken || '',
       gmMode: res.room?.gmMode || 'server-engine',
       campaignId: res.state?.campaign?.id || '',
+      sessionMode: 'multiplayer',
     };
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -662,6 +686,113 @@ export function createMultiplayerClient(callbacks = {}) {
     return res;
   }
 
+  async function interactRemoteNpc(npcPayload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/npc-interact`, {
+      method: 'POST',
+      body: npcPayload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-npc-interact');
+    return res;
+  }
+
+  async function verifyRemoteDirectorPin(pin = '') {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    return apiCall(`/api/rooms/${encodeURIComponent(code)}/director-auth`, {
+      method: 'POST',
+      body: { pin: String(pin || '') },
+    });
+  }
+
+  async function setRemoteAutopilot(payload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/autopilot`, {
+      method: 'POST',
+      body: payload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-autopilot');
+    return res;
+  }
+
+  async function consumeRemoteAwayDigest(actorId = '') {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    return apiCall(`/api/rooms/${encodeURIComponent(code)}/away-digest`, {
+      method: 'POST',
+      body: { actorId },
+    });
+  }
+
+  async function claimRemoteTraitDraft(payload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/trait-draft`, {
+      method: 'POST',
+      body: payload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-trait-draft');
+    return res;
+  }
+
+  async function listVaultSlots(campaignId = '') {
+    const qs = campaignId ? `?campaignId=${encodeURIComponent(campaignId)}` : '';
+    const res = await apiCall(`/api/vault${qs}`);
+    return Array.isArray(res.slots) ? res.slots : [];
+  }
+
+  async function saveVaultSlot({
+    state: campaignState,
+    campaignId = '',
+    label = '',
+    branchName = '',
+    parentSlotId = '',
+    slotKind = 'manual-save',
+    mode = 'snapshot',
+    targetSlotId = '',
+  } = {}) {
+    if (!campaignState || typeof campaignState !== 'object') {
+      throw new Error('缺少可上传的跑团存档状态。');
+    }
+    return apiCall('/api/vault/save', {
+      method: 'POST',
+      body: {
+        state: campaignState,
+        campaignId: campaignId || campaignState.campaign?.id || '',
+        label,
+        branchName,
+        parentSlotId,
+        slotKind: mode === 'branch' ? 'parallel-branch' : slotKind,
+        sourceDevice: 'android-apk',
+        mode,
+        ...(targetSlotId ? { targetSlotId } : {}),
+      },
+    });
+  }
+
+  async function downloadVaultSlot(slotId) {
+    if (!slotId) throw new Error('缺少云端槽位 ID。');
+    return apiCall(`/api/vault/${encodeURIComponent(slotId)}`);
+  }
+
+  async function deleteVaultSlot(slotId) {
+    if (!slotId) throw new Error('缺少云端槽位 ID。');
+    return apiCall(`/api/vault/${encodeURIComponent(slotId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   async function deleteRemoteRoom(targetCode = '') {
     const code = String(targetCode || state.activeRoom?.roomCode || '').trim().toUpperCase();
     if (!code) throw new Error('没有可删除的房间号。');
@@ -774,6 +905,15 @@ export function createMultiplayerClient(callbacks = {}) {
     manageRemoteScene,
     submitRemoteMapAction,
     renameRemoteRoom,
+    interactRemoteNpc,
+    verifyRemoteDirectorPin,
+    setRemoteAutopilot,
+    consumeRemoteAwayDigest,
+    claimRemoteTraitDraft,
+    listVaultSlots,
+    saveVaultSlot,
+    downloadVaultSlot,
+    deleteVaultSlot,
     deleteRemoteRoom,
     forceSettle,
     setTurnMode,

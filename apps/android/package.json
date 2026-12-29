@@ -1,7 +1,7 @@
 {
   "name": "@trpgdesk/android-standalone",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
-  "description": "Standalone Open-Source Android App for TRPG Desk v2.2.0 (io.github.zekonxu.trpgdesk)"
+  "description": "Standalone Open-Source Android App for TRPG Desk v2.3.0 (io.github.zekonxu.trpgdesk)"
 }

@@ -101,8 +101,8 @@ export function getAppInfo() {
   }
   return {
     packageName: 'io.github.zekonxu.trpgdesk',
-    versionName: '2.2.0',
-    versionCode: 20200,
+    versionName: '2.3.0',
+    versionCode: 20300,
     platform: 'web-preview',
   };
 }
@@ -500,4 +500,136 @@ export async function corsFreeStreamLines(options = {}) {
     onLine(buffer.trim());
   }
   return { ok: true };
+}
+
+/* -------------------------------------------------------------------------- */
+/* GitHub Releases Online Self-Updater (`🔄 在线更新`)                         */
+/* -------------------------------------------------------------------------- */
+
+export const DEFAULT_UPDATE_REPO = 'Zekon-Xu/dsh-trpg-desk';
+
+export function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+export function parseSha256Sums(rawText, targetFilename) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const wanted = String(targetFilename || '').trim().toLowerCase();
+  for (const line of lines) {
+    const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!m) continue;
+    const hash = m[1].toLowerCase();
+    const fname = m[2].trim().split(/[\\/]/).pop().toLowerCase();
+    if (!wanted || fname === wanted) return hash;
+  }
+  return '';
+}
+
+export async function checkGithubReleaseUpdate({
+  currentVersion = '',
+  repo = DEFAULT_UPDATE_REPO,
+  apiBaseUrl = 'https://api.github.com',
+  fetchImpl = undefined,
+} = {}) {
+  const curVer = String(currentVersion || getAppInfo().versionName || '2.3.0').replace(/^v/i, '');
+  const cleanBase = String(apiBaseUrl || 'https://api.github.com').replace(/\/+$/, '');
+  const url = `${cleanBase}/repos/${repo}/releases/latest`;
+  const resp = await corsFreeRequest({
+    url,
+    method: 'GET',
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': `TRPG-Desk-Android/${curVer}` },
+    timeoutMs: 15000,
+    fetchImpl,
+  });
+  if (!resp.ok) {
+    throw new Error(`检查 GitHub 更新失败 (HTTP ${resp.status})`);
+  }
+  const rel = resp.json();
+  const tagName = String(rel.tag_name || '').trim();
+  const latestVersion = tagName.replace(/^v/i, '') || curVer;
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const apkAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk')) || null;
+  const shaAsset = assets.find((a) => String(a.name || '').toUpperCase() === 'SHA256SUMS.TXT') || null;
+
+  let expectedSha256 = '';
+  if (apkAsset && shaAsset && shaAsset.browser_download_url) {
+    try {
+      const shaResp = await corsFreeRequest({
+        url: shaAsset.browser_download_url,
+        method: 'GET',
+        timeoutMs: 10000,
+        fetchImpl,
+      });
+      if (shaResp.ok && shaResp.body) {
+        expectedSha256 = parseSha256Sums(shaResp.body, apkAsset.name);
+      }
+    } catch {
+      // Optional SHA256SUMS lookup failure does not block release check
+    }
+  }
+
+  return {
+    ok: true,
+    repo,
+    currentVersion: curVer,
+    latestVersion,
+    tagName: tagName || `v${latestVersion}`,
+    hasUpdate: compareSemver(latestVersion, curVer) > 0,
+    releaseUrl: rel.html_url || `https://github.com/${repo}/releases/latest`,
+    releaseNotes: String(rel.body || '').trim(),
+    publishedAt: rel.published_at || '',
+    apkAsset: apkAsset
+      ? {
+          name: apkAsset.name,
+          size: Number(apkAsset.size) || 0,
+          downloadUrl: apkAsset.browser_download_url,
+          expectedSha256,
+        }
+      : null,
+  };
+}
+
+export function downloadAndInstallApk(apkUrl, filename, expectedSha256 = '', onProgress = null) {
+  const g = typeof window !== 'undefined' ? window : globalThis;
+  g.__trpgUpdateProgress = (rawEvt) => {
+    let evt = rawEvt;
+    if (typeof rawEvt === 'string') {
+      try {
+        evt = JSON.parse(rawEvt);
+      } catch {
+        return;
+      }
+    }
+    if (typeof onProgress === 'function') onProgress(evt);
+  };
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.downloadAndInstallApk === 'function') {
+    try {
+      const raw = bridge.downloadAndInstallApk(String(apkUrl || ''), String(filename || ''), String(expectedSha256 || ''));
+      return JSON.parse(raw || '{"ok":true}');
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
+  openExternalUrl(apkUrl);
+  return { ok: true, mode: 'external-browser' };
+}
+
+export function installDownloadedApk(filename) {
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.installDownloadedApk === 'function') {
+    try {
+      return JSON.parse(bridge.installDownloadedApk(String(filename || '')) || '{"ok":true}');
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
+  return { ok: false, error: 'NATIVE_BRIDGE_UNAVAILABLE' };
 }

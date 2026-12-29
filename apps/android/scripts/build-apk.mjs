@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Builds, signs (v1 + v2 + v3), and verifies the Standalone Android APK:
- *   dist/dsh-trpg-desk-v2.2.0.apk
+ *   dist/dsh-trpg-desk-v2.3.0.apk
  *
  * Uses isolated temporary directories in os.tmpdir() for Gradle project cache,
  * intermediate build outputs, and ephemeral signing keystores so zero binary
@@ -209,17 +209,39 @@ function prepareSigningKeystore(javaHome, tempDir) {
     };
   }
 
-  const generatedPath = path.join(tempDir, 'trpgdesk-release.p12');
-  const password = crypto.randomBytes(12).toString('hex');
+  // Persistent non-Git release signing keystore in ~/.dsh/ so future OTA updates share the exact same signature
+  const persistentDir = path.join(os.homedir(), '.dsh');
+  const persistentKeystore = path.join(persistentDir, 'trpg-android-release.p12');
+  const persistentPassFile = path.join(persistentDir, 'trpg-android-release.keypass');
   const alias = 'trpgdesk';
   const keytoolBin = path.join(javaHome, 'bin', exeName('keytool'));
+
+  if (!process.env.CI && fs.existsSync(persistentKeystore) && fs.existsSync(persistentPassFile)) {
+    const savedPass = fs.readFileSync(persistentPassFile, 'utf8').trim();
+    if (savedPass) {
+      return {
+        storeFile: persistentKeystore,
+        storePassword: savedPass,
+        keyAlias: alias,
+        keyPassword: savedPass,
+      };
+    }
+  }
+
+  const usePersistent = !process.env.CI;
+  const targetPath = usePersistent ? persistentKeystore : path.join(tempDir, 'trpgdesk-release.p12');
+  const password = crypto.randomBytes(16).toString('hex');
+  if (usePersistent) {
+    fs.mkdirSync(persistentDir, { recursive: true });
+    if (fs.existsSync(targetPath)) fs.rmSync(targetPath, { force: true });
+  }
 
   execFileSync(
     keytoolBin,
     [
       '-genkeypair',
       '-keystore',
-      generatedPath,
+      targetPath,
       '-storetype',
       'PKCS12',
       '-keyalg',
@@ -240,8 +262,12 @@ function prepareSigningKeystore(javaHome, tempDir) {
     { stdio: 'pipe' },
   );
 
+  if (usePersistent) {
+    fs.writeFileSync(persistentPassFile, `${password}\n`, { encoding: 'utf8', mode: 0o600 });
+  }
+
   return {
-    storeFile: generatedPath,
+    storeFile: targetPath,
     storePassword: password,
     keyAlias: alias,
     keyPassword: password,
@@ -301,7 +327,7 @@ export function buildSignedApk(options = {}) {
     env.ANDROID_SDK_ROOT = sdkRoot;
 
     console.log(
-      `[build-apk] Compiling io.github.zekonxu.trpgdesk v2.2.0 (compileSdk=${compileSdk}, buildTools=${buildToolsVersion})...`,
+      `[build-apk] Compiling io.github.zekonxu.trpgdesk v2.3.0 (compileSdk=${compileSdk}, buildTools=${buildToolsVersion})...`,
     );
 
     const run = spawnCmd(gradleBin, gradleArgs, {
@@ -328,7 +354,7 @@ export function buildSignedApk(options = {}) {
 
     const distDir = path.join(REPO_ROOT, 'dist');
     fs.mkdirSync(distDir, { recursive: true });
-    const outputApk = options.outputPath || path.join(distDir, 'dsh-trpg-desk-v2.2.0.apk');
+    const outputApk = options.outputPath || path.join(distDir, 'dsh-trpg-desk-v2.3.0.apk');
     fs.copyFileSync(builtApk, outputApk);
 
     // Verify APK signature via apksigner

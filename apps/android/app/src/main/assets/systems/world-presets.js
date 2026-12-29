@@ -17,7 +17,7 @@
 
 import { ensureWorldMap } from './world-map.js';
 
-export const WORLD_PRESETS_VERSION = '2.2.0';
+export const WORLD_PRESETS_VERSION = '2.3.0';
 
 export const DEFAULT_PRESET_ID = 'yunjin-wenjian';
 
@@ -10855,6 +10855,501 @@ const PRESET_SOCIAL_DEDUCTION_TUNING = {
   },
 };
 
+/* -------------------------------------------------------------------------- */
+/* 活态世界 NPC 与非主线支线/交易看板种子库（全 28 套内置剧本专属配置）          */
+/* -------------------------------------------------------------------------- */
+
+function npcDef(spec) {
+  return {
+    id: spec.id,
+    name: spec.name,
+    title: spec.title || '世界人物',
+    locationId: spec.locationId || '',
+    zoneHint: spec.zoneHint || 'daily',
+    bio: spec.bio || '',
+    functions: Array.isArray(spec.functions) && spec.functions.length > 0 ? spec.functions.slice() : ['chat', 'intel'],
+    knownInfo: Array.isArray(spec.knownInfo) ? spec.knownInfo.slice() : [],
+    trueAttributes: spec.trueAttributes && typeof spec.trueAttributes === 'object' ? { ...spec.trueAttributes } : { 洞察: 12, 交涉: 12, 技艺: 12 },
+    trueAbilities: Array.isArray(spec.trueAbilities) ? spec.trueAbilities.slice() : [],
+    barterOffers: Array.isArray(spec.barterOffers) ? deepClone(spec.barterOffers) : [],
+    sideQuests: Array.isArray(spec.sideQuests)
+      ? spec.sideQuests.map((q) => ({ status: 'available', ...deepClone(q) }))
+      : [],
+    relationship: {
+      affinity: Number.isFinite(Number(spec.affinity)) ? Math.trunc(Number(spec.affinity)) : 15,
+      trust: Number.isFinite(Number(spec.trust)) ? Math.trunc(Number(spec.trust)) : 20,
+    },
+    perceivedOverrides: spec.perceivedOverrides && typeof spec.perceivedOverrides === 'object' ? deepClone(spec.perceivedOverrides) : {},
+  };
+}
+
+function quickNpc(id, name, title, zoneHint, bio, functions, barterLabel, barterCost, barterReward, questTitle, questDesc, questReward, abilities = []) {
+  return npcDef({
+    id,
+    name,
+    title,
+    zoneHint,
+    bio,
+    functions,
+    knownInfo: [`常驻于本世界的重要联络人：${title}`],
+    trueAttributes: { 实力: 13, 情报: 14, 交涉: 13 },
+    trueAbilities: abilities.length > 0 ? abilities : [`${title}专长`, '风声打听'],
+    barterOffers: barterLabel
+      ? [
+          {
+            id: `${id}-offer-1`,
+            label: barterLabel,
+            costGold: barterCost,
+            rewardText: barterReward,
+            rewardItem: barterLabel,
+          },
+        ]
+      : [],
+    sideQuests: questTitle
+      ? [
+          {
+            id: `${id}-sq-1`,
+            title: questTitle,
+            desc: questDesc,
+            status: 'available',
+            reward: questReward,
+          },
+        ]
+      : [],
+    perceivedOverrides: { knownRole: title },
+  });
+}
+
+const PRESET_NPCS_CATALOG = {
+  'yunjin-wenjian': [
+    npcDef({
+      id: 'npc-zhou-bo',
+      name: '周伯',
+      title: '失物招领处守窗老门卫',
+      locationId: 'yj-lost-window',
+      zoneHint: 'daily',
+      bio: '戴着老花镜、总捧着「先进工作者」搪瓷茶缸的失物招领处老门卫。看似按规矩办事、慢条斯理，实则看管云津大学里侧失物深库几十年，连会叹气的旧剑都服他三分。',
+      functions: ['chat', 'barter', 'intel', 'side_quest'],
+      knownInfo: ['熟悉云津大学旧图书馆后门与失物深库的三年清库规矩', '手里握着 2023-09-01 听雨剑原始入库登记底册'],
+      trueAttributes: { 根骨: 3, 身法: 2, 悟性: 4, 心性: 5 },
+      trueAbilities: ['守窗定规（令躁动旧物安静三息）', '失物总册检索', '门卫室酽茶安神'],
+      barterOffers: [
+        {
+          id: 'zhou-tea-barter',
+          label: '门卫室酽茶＋旧收条查档',
+          costGold: 12,
+          rewardText: '获赠热搪瓷茶（回复气血与灵息）并附带一条 2023 年失物入库细节线索',
+          rewardItem: '门卫室搪瓷热茶',
+          rewardClue: '周伯翻出旧登记册：听雨剑入库那晚剑穗还沾着旧钟楼的青苔。',
+        },
+        {
+          id: 'zhou-key-barter',
+          label: '仓库借光老式手电筒',
+          costGold: 22,
+          rewardText: '失物深库照明老手电，驱散阴冷迷雾并降低仓库迷路风险',
+          rewardItem: '周伯的铁壳老手电',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-zhou-ledger',
+          title: '整理 2020–2023 无人认领旧物清册',
+          desc: '帮周伯核对窗口积压的十三张泛黄失物收条，把还能联系到主人的小物件归类装箱（轻松校园支线，不催主线）。',
+          status: 'available',
+          reward: '社团经费 +45 元 & 周伯额外信任 +15 & 「旧仓库安全暗门标记」',
+        },
+      ],
+      affinity: 22,
+      trust: 30,
+      perceivedOverrides: { knownRole: '守规矩的失物招领处老门卫', hp: 16, maxHp: 16 },
+    }),
+    npcDef({
+      id: 'npc-bai-ting',
+      name: '白汀',
+      title: '藏锋社前任社长（外地律所加班中）',
+      locationId: 'yj-b1-13',
+      zoneHint: 'hub',
+      bio: '三年前带队闯进青岚杯高校剑道联赛的温柔前社长，如今毕业在外地律所熬夜改合同，微信回复常隔半小时，却始终牵挂着温见夏与那柄留在学校的听雨剑。',
+      functions: ['chat', 'intel', 'side_quest'],
+      knownInfo: ['三年前 9 月 1 日将听雨剑暂寄失物招领处的经手人', '在 B1-13 活动室储物柜底层留下了未拆封的青岚杯旧木盒'],
+      trueAttributes: { 根骨: 3, 身法: 4, 悟性: 4, 心性: 4 },
+      trueAbilities: ['听雨剑诀传承', '远程微信点拨', '律所级社团申诉条文草拟'],
+      barterOffers: [
+        {
+          id: 'baiting-note-barter',
+          label: '前社长电子版《年审答辩万能话术模版》',
+          costGold: 0,
+          rewardText: '白汀抽空发来的年审答辩要点文档，社联复核口才检定 +2',
+          rewardItem: '白汀的年审答辩秘笈',
+          rewardClue: '白汀提醒：旧钟楼当年曾和青岚杯一样闹过一次十响异动。',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-baiting-woodbox',
+          title: '替白汀确认青岚杯旧木盒与旧合照',
+          desc: '抽空在 B1-13 活动室翻找白汀毕业前留下的旧木盒与 2023 合照背面题字，拍张照发给她，顺便替她安慰死撑的温见夏。',
+          status: 'available',
+          reward: '前社长赞助社团经费 +60 元 & 温见夏好感 +12 & 「青岚杯旧剑帖」',
+        },
+      ],
+      affinity: 28,
+      trust: 36,
+      perceivedOverrides: { knownRole: '温和可靠、正在外地加班的前任社长' },
+    }),
+    npcDef({
+      id: 'npc-liang-laoshi',
+      name: '梁老师',
+      title: '学生社团联合会年审主考官',
+      locationId: 'yj-union-301',
+      zoneHint: 'hub',
+      bio: '戴黑框眼镜、说话干脆利落的校社联负责老师。表面铁面无私卡着 19:30 年审红线，其实最欣赏真正在认真经营冷门传统社团的年轻人。',
+      functions: ['chat', 'intel', 'side_quest'],
+      knownInfo: ['掌握甲-017 藏锋社复核审批权与 B1-13 活动室续签资格', '知晓校内各灵异/传统社团的历史备案档案'],
+      trueAttributes: { 根骨: 2, 身法: 2, 悟性: 4, 心性: 4 },
+      trueAbilities: ['社联章程全解', '年度经费特批签字权'],
+      barterOffers: [
+        {
+          id: 'liang-form-barter',
+          label: '加急社团活动室维修申报表',
+          costGold: 15,
+          rewardText: '凭此表可修好 B1-13 闪烁的走廊灯并小幅提升社联印象分',
+          rewardItem: '社联加急报修单',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-liang-audit',
+          title: '协助排查老体育楼地下室冷门社团隐患',
+          desc: '顺路帮梁老师巡查旧体育楼地下层其余几间空置社团活动室的门窗水电，写一份简明安全报告（纯校园日常支线）。',
+          status: 'available',
+          reward: '社团特批经费 +80 元 & 年审印象加分 +2 & 剑意签 +1',
+        },
+      ],
+      affinity: 15,
+      trust: 22,
+      perceivedOverrides: { knownRole: '严谨公正的校社联主考老师' },
+    }),
+    npcDef({
+      id: 'npc-qin-lang',
+      name: '秦朗',
+      title: '天枢剑社社长（傲娇剑修宿敌）',
+      locationId: 'yj-tianshu-dojo',
+      zoneHint: 'daily',
+      bio: '天枢剑社的风云社长，家学渊源、剑风凌厉，一直对「全国唯一 S 级太初剑仙」沈行舟好奇得抓心挠肝，嘴上总爱挑衅藏锋社，实则极重剑客公平与切磋风度。',
+      functions: ['chat', 'spar', 'intel', 'side_quest'],
+      knownInfo: ['对全校剑道社团与青岚杯校际大比内情了如指掌', '误以为沈行舟金光 S 级剑谱里藏着失传绝学，极想切磋一试'],
+      trueAttributes: { 根骨: 3, 身法: 4, 悟性: 3, 心性: 3 },
+      trueAbilities: ['天枢七星剑', '青岚杯种子选手威压', '剑道切磋点评'],
+      barterOffers: [
+        {
+          id: 'qin-swordoil-barter',
+          label: '天枢特制松烟剑油',
+          costGold: 30,
+          rewardText: '擦拭练习剑或赤霞剑后锋锐大增，下次剑术检定 +2',
+          rewardItem: '天枢松烟护剑油',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-qin-spar',
+          title: '天枢道场三招点到为止切磋（捂紧 S 级马甲！）',
+          desc: '秦朗在道场公开约你切磋三招——绝不能暴露 S 级剑谱是空白的！用临场抄式或高人演技漂亮接下三招，赢走他的赌注剑帖！',
+          status: 'available',
+          reward: '剑意签 +1 & 「天枢剑意拓片」（技能点+1）& 秦朗好感/敬意大幅提升',
+        },
+      ],
+      affinity: 10,
+      trust: 18,
+      perceivedOverrides: { knownRole: '高傲爱挑衅但讲规矩的天枢剑社社长' },
+    }),
+    npcDef({
+      id: 'npc-lin-yi',
+      name: '二食堂林姨',
+      title: '二食堂三楼糖醋里脊灵魂掌勺阿姨',
+      locationId: 'yj-canteen-3f',
+      zoneHint: 'daily',
+      bio: '笑起来眉眼弯弯、打菜从不手抖的二食堂传奇阿姨。藏锋社三位姑娘是她的常客，她一眼就能看出谁今天熬夜了、谁和谁正在悄悄闹别扭。',
+      functions: ['chat', 'barter', 'side_quest'],
+      knownInfo: ['云津大学校园八卦情报总枢纽，熟知各院系趣闻', '知道温见夏爱吃糖醋里脊、苏青梧偏好清茶、赵可茵嗜三分糖奶茶'],
+      trueAttributes: { 根骨: 3, 身法: 2, 悟性: 3, 心性: 4 },
+      trueAbilities: ['不手抖铁勺大份', '宵夜热汤疗愈', '校园八卦雷达'],
+      barterOffers: [
+        {
+          id: 'linyi-pork-barter',
+          label: '林姨隐藏加量版糖醋里脊双拼',
+          costGold: 20,
+          rewardText: '外酥里嫩酸甜拉满！全队回复气血并提升在场同伴好感',
+          rewardItem: '二食堂糖醋里脊热便当',
+        },
+        {
+          id: 'linyi-milktea-barter',
+          label: '食堂后厨现煮三分糖热奶茶',
+          costGold: 12,
+          rewardText: '恰好合赵可茵胃口的三分糖奶茶，可用于抵消义诊欠条或触发散步互动',
+          rewardItem: '三分糖温热奶茶',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-linyi-vinegar',
+          title: '帮林姨去后街老酱园捎一坛秘制陈醋',
+          desc: '林姨的糖醋里脊秘制老陈醋快见底了，顺路去南后街老酱园帮她拎一坛回来（可顺带邀一位女主同逛后街！）。',
+          status: 'available',
+          reward: '社团经费 +35 元 & 「二食堂永久八折熟客卡」 & 随行同伴好感 +10',
+        },
+      ],
+      affinity: 32,
+      trust: 40,
+      perceivedOverrides: { knownRole: '热情慈祥、手绝不抖的二食堂掌勺阿姨' },
+    }),
+    npcDef({
+      id: 'npc-backstreet-boss',
+      name: '后街奇物老板（老陈）',
+      title: '云津后街灵物坊市古董暗铺掌柜',
+      locationId: 'yj-backstreet-market',
+      zoneHint: 'daily',
+      bio: '摇着蒲扇蹲在旧书与铜铃堆里的神秘中年掌柜，对学生讲价嘴毒心软，手里时常流进云津里侧校规护符、朱砂灵墨与来路古怪的校园旧物。',
+      functions: ['chat', 'barter', 'intel', 'side_quest'],
+      knownInfo: ['熟悉云津里侧黑市行情与旧钟楼百年阵纹流言', '愿意高价回收或以物易物换取失物深库流出的无主旧物'],
+      trueAttributes: { 根骨: 2, 身法: 3, 悟性: 4, 心性: 3 },
+      trueAbilities: ['奇物掌眼鉴定', '里侧暗号黑市调货', '朱砂灵墨精炼'],
+      barterOffers: [
+        {
+          id: 'chen-ink-barter',
+          label: '特调朱砂拓印灵墨（空白剑谱专用）',
+          costGold: 35,
+          rewardText: '助意念召出的金光无字剑谱更顺畅拓印剑式，附赠 +1 技能点体验',
+          rewardItem: '无字剑谱拓印灵墨',
+        },
+        {
+          id: 'chen-rumor-barter',
+          label: '后街茶水钱打听校园秘闻',
+          costGold: 18,
+          rewardText: '老陈压低声音透露一条关于灵鉴塔复测或旧钟楼午夜茶会的隐藏线索',
+          rewardClue: '老陈透露：灵鉴塔复测机器的阈值曾被人为调高，有人想逼新特招生当众出丑。',
+        },
+      ],
+      sideQuests: [
+        {
+          id: 'sq-chen-appraise',
+          title: '帮老陈鉴定三件来路不明的校园里侧旧物',
+          desc: '老陈新收了三件会自己挪位置的老物件（旧怀表、褪色红墨水瓶、断弦古琴），请你和同伴帮忙查清原主避免夜里闹腾。',
+          status: 'available',
+          reward: '社团经费 +70 元 & 「里侧校规护身木牌」 & 灵鉴识微线索',
+        },
+      ],
+      affinity: 18,
+      trust: 24,
+      perceivedOverrides: { knownRole: '精明嘴毒但货真价实的后街奇物铺掌柜' },
+    }),
+  ],
+  'infinite-station': [
+    quickNpc('npc-inf-broker', '七号车厢灰袍军需官', '中枢轮回点兑换师', 'hub', '守在主神大厅光柱旁、眼神冷漠却童叟无欺的资深退隐轮回者，手里总压着几件未上架的稀有血统残片。', ['chat', 'barter', 'intel', 'side_quest'], '高纯度基因稳定针', 120, '压制基因锁过载反噬并恢复 35 点体魄', '回收残缺副本黑匣子', '帮军需官在下一次副本顺手带回一枚损坏的主神观测芯片（不强迫推进主线）。', '轮回点 +260 & 稀有盲盒券'),
+    quickNpc('npc-inf-veteran', '独臂老K', '存活十二场副本的退役老鬼', 'daily', '坐在中枢吧台喝合成烈酒的独臂老兵，最懂如何在恐怖副本里用最小代价保命刷评级。', ['chat', 'intel', 'spar', 'side_quest'], '副本保命速记手札', 80, '揭示当前副本一个隐藏安全点或 Boss 机制提示', '切磋基因锁一阶步法', '在训练场陪老K演练三回合近身闪避，换取老兵私藏实战心得。', '技能点 +1 & 战斗经验大幅提升'),
+    quickNpc('npc-inf-doctor', '林博士（中枢医官）', '中枢克隆修复站主治医官', 'daily', '负责主神空间全身修复与人格备份的白大褂医官，对无限列车的真实建造者抱有强烈怀疑。', ['chat', 'barter', 'side_quest'], '应急便携纳米止血剂', 75, '立即恢复生命状态并解除流血/毒素状态', '采集异常维度样本', '顺路帮林博士收集一份裂隙尘埃，换取一次半价复活备份额度。', '轮回点 +180 & 医官专属折扣'),
+  ],
+  'eerie-revival': [
+    quickNpc('npc-eer-archivist', '陈老馆长', '守夜司禁忌档案室管理员', 'hub', '守着满屋红线封存纸扎与怪谈卷宗的盲眼老人，靠听脚步声就能辨出谁身上沾了诡异污染。', ['chat', 'intel', 'barter', 'side_quest'], '镇魂朱砂红线束', 55, '在危机时阻挡一次规则怪谈侵蚀并稳住 20 点理智SAN', '校对三份失踪案红月笔录', '帮老馆长核对三份自相矛盾的夜间笔录，找出被诡异篡改的那一行规则。', '功勋点 +150 & 禁忌线索 1 条'),
+    quickNpc('npc-eer-chef', '深夜面摊老周', '红月街口阳火面摊老板', 'daily', '只在雾夜亮起昏黄灯泡的神秘面摊老板，一碗滚烫阳春面能把人从精神污染边缘拉回人间。', ['chat', 'barter', 'side_quest'], '驱寒阳火清汤面', 28, '恢复体力并安抚 25 点理智SAN', '替面摊寻回失窃的铜汤勺', '有只调皮的无害小诡偷走了老周的镇摊铜勺，帮他礼貌要回来吧。', '永久免费吃面券 & 功勋点 +90'),
+    quickNpc('npc-eer-dealer', '红伞婆婆', '阴市古董遗物中间人', 'daily', '打着旧油纸伞穿行于街角雾气中的怪婆婆，只收功勋或稀奇旧物，绝不欠人因果。', ['chat', 'barter', 'intel'], '阴市避祟铜铃', 95, '佩戴后预警暗处规则陷阱并提升验真洞察', '', '', ''),
+  ],
+  'doomsday-train': [
+    quickNpc('npc-doom-engineer', '老马车长', '零号列车蒸汽锅炉总工程师', 'hub', '满脸煤灰却脾气火爆的老工程师，把零号列车当亲儿子一样护着，缺零件时肯拿珍藏弹药换。', ['chat', 'barter', 'side_quest'], '高热防冻暖炉芯', 60, '立即大幅回升体温与体力，抵御极寒暴雪夜', '抢修七号车厢备用暖气管', '收集两块废土铜阀帮老马修好车尾暖气，全车幸存者都会感激你。', '废土工分 +180 & 列车声望大涨'),
+    quickNpc('npc-doom-medic', '白大褂阿晴', '列车医疗舱紧缺药师', 'daily', '整天与抗感染血清和过期绷带打交道的温柔女医学生，正焦急寻找一批冷冻抗生素。', ['chat', 'barter', 'intel', 'side_quest'], '极寒抗感染抑制剂', 85, '大幅压低感染度并恢复生命状态', '搜寻旧站台医务室冷藏箱', '若顺路停靠废弃车站，帮她带回一盒未失效的青霉素。', '工分 +160 & 免费治疗额度'),
+    quickNpc('npc-doom-scavenger', '黑市鼠爷', '尾车改装黑市倒爷', 'daily', '戴着防风镜的狡黠废土倒爷，只要有罐头和工分，连军用霰弹改件都能从床板底下掏出来。', ['chat', 'barter', 'intel'], '军用高热量牛肉罐头', 40, '瞬间补满饱食度与 25 点体力', '', '', ''),
+  ],
+  'xianxia-farming': [
+    quickNpc('npc-xx-steward', '青云坊市墨掌柜', '仙家灵植种子铺掌柜', 'hub', '留着山羊胡、爱喝灵茶的和气老修士，收灵谷给价公道，偶尔私下放出变异灵种。', ['chat', 'barter', 'intel', 'side_quest'], '百年紫露催熟灵液', 75, '加速一亩灵田成熟并提升丹药炼制品质', '代寻三株野生月华草', '去灵谷外围山崖采摘三株沾露月华草，换取一袋珍稀上阶灵稻种。', '灵石 +220 & 稀有灵种盲袋'),
+    quickNpc('npc-xx-elder', '药庐白眉长老', '外门丹堂闲散长老', 'daily', '爱打瞌睡的炼丹高人，最喜欢拿灵酒换自己随手炼出来的筑基护心丹。', ['chat', 'barter', 'spar', 'side_quest'], '清心养寿丹', 110, '稳固道心并延长寿元、回复大量灵气', '协助照看三刻文武丹火', '替长老看守半个时辰丹炉控温，可偷师一门独家控火诀窍。', '技能点 +1 & 灵石 +150'),
+    quickNpc('npc-xx-tamer', '百兽园阿蛮', '山谷灵宠饲育少女', 'daily', '肩头蹲着赤尾灵狐的爽朗少女，熟知青云山所有野生灵兽的脾性与爱吃的灵果。', ['chat', 'barter', 'side_quest'], '驯兽蜜香灵果串', 45, '大幅提升收服或安抚山谷灵兽的成功率', '寻回贪睡跑丢的寻宝灵鼠', '帮阿蛮在灵田竹林找回贪吃灵谷的小灵鼠。', '灵石 +120 & 隐藏灵泉坐标'),
+  ],
+  'cozy-retirement': [
+    quickNpc('npc-cozy-fisher', '阿海大叔', '海岛码头老渔夫', 'hub', '晒得黝黑、笑声像海浪一样爽朗的老船长，每天清晨带着刚上岸的鲜活海味停靠防波堤。', ['chat', 'barter', 'side_quest'], '清晨现捞海鲜大拼盘', 35, '用于海岛厨艺烹饪，大幅提升全员惬意值与邻里人情', '陪阿海修补旧渔网听老航海故事', '在阳光暖洋洋的码头帮大叔补半小时渔网，听他讲海岛沉船宝藏传闻。', '海岛贝币 +120 & 隐藏钓鱼点'),
+    quickNpc('npc-cozy-baker', '梅姨烘焙屋', '慢邮局街角面包师', 'daily', '每天下午三点飘出黄油可颂香气的热心阿姨，熟知岛上每位居民的小小心愿。', ['chat', 'barter', 'intel', 'side_quest'], '刚出炉海盐黄油面包篮', 25, '送礼或自享皆佳，恢复精力并提升同伴好感', '派送三封迟到的手写明信片', '顺路把邮局积压的三张手写明信片送到海岛居民手里，收获满满治愈人情。', '贝币 +100 & 惬意值满格'),
+    quickNpc('npc-cozy-cat', '旧灯塔画家林风', '海风灯塔写生青年', 'daily', '总带着橘猫在灯塔画海景的随性青年，愿意用风景速写交换岛上稀奇贝壳与故事。', ['chat', 'barter', 'intel'], '手绘海岛秘密赶海潮汐图', 40, '标出退潮时最易捡到稀有珍珠与古铜币的沙滩', '', '', ''),
+  ],
+  'urban-romance': [
+    quickNpc('npc-urb-barista', '猫咖店长陆川', '星光街转角手冲咖啡师', 'hub', '声音温柔、擅长拉花与情感开导的咖啡馆老板，是合租屋大家失意时最爱窝着聊天的树洞。', ['chat', 'barter', 'intel', 'side_quest'], '限定海盐焦糖双人下午茶券', 55, '邀约任意一位女主共度轻松下午茶时光，大幅拉近心动距离', '帮咖啡馆试吃秋季新品甜点', '带一位合租伙伴来试吃新款抹茶千层并给点建议，顺便刷满二人独处气氛。', '恋爱经费 +150 & 随行女主好感 +10'),
+    quickNpc('npc-urb-florist', '花店姐姐苏梨', '星光合租屋楼下花艺师', 'daily', '懂得每一种花语的优雅花店老板娘，总能精准挑出最戳中三位女主心窝的惊喜小礼物。', ['chat', 'barter', 'side_quest'], '手工永生花束礼盒', 75, '赠送给心仪对象触发专属心动反应与珍藏记忆', '代送一束道歉向日葵', '帮忙不开身的苏梨把花送到街区画廊，顺便结识都市艺术圈人脉。', '资金 +120 & 穿搭灵感提升'),
+    quickNpc('npc-urb-landlord', '房东陈阿姨', '星光小洋楼热心房东', 'daily', '表面催租凶巴巴、实则中秋春节总拎着大闸蟹和炖汤上门的刀子嘴豆腐心阿姨。', ['chat', 'intel', 'side_quest'], '免水电杂费优惠条', 40, '省下本月合租屋杂费并获得全屋好评', '修好阳台坏掉的星光串灯', '找人搭把手把天台灯串修亮，今晚就能办一场超浪漫的天台烧烤夜谈！', '经费 +100 & 全员好感微升'),
+  ],
+  'cyberpunk-edge': [
+    quickNpc('npc-cyb-ripper', '老维克（义体医生）', '第九街区地下诊所金牌义体师', 'hub', '手稳心善的老派义体医生，哪怕你暂时手头紧也肯先帮你调试散热芯、压住赛博精神病风险。', ['chat', 'barter', 'side_quest'], '军用神经镇静稳定剂', 120, '迅速恢复赛博人性值与躯体耐久，降低义体过载风险', '帮诊所拦截一批被劫的合法义体冷却液', '帮老维克把黑帮截走的医疗箱拿回来，换取永久义体安装八折。', '欧金 +320 & 免费义体保养一次'),
+    quickNpc('npc-cyb-bartender', '克莱尔（来生调酒师）', '来生酒吧传奇女调酒师', 'daily', '擦着酒杯就能听遍夜城所有雇佣兵生死八卦，手里永远攥着最新地下委托风声。', ['chat', 'intel', 'barter', 'side_quest'], '来生特调「霓虹回响」', 65, '回复算力 RAM 并套出一条巨企安保换班密报', '寻找失踪老车手的改装芯片', '在旧汽修厂找回她故友遗留的飙车数据芯片。', '欧金 +250 & 来生酒吧中立庇护'),
+    quickNpc('npc-cyb-netrunner', '幽灵猫（深网黑客）', '电子废料市场隐匿情报贩', 'daily', '戴着全息猫耳面罩的匿名黑客，专卖破解魔偶与巨企员工临时权限卡。', ['chat', 'barter', 'intel'], '一次性ICE绕过密钥', 150, '下次黑客入侵检定直接获得优势', '', '', ''),
+  ],
+  'cthulhu-1928': [
+    quickNpc('npc-coc-librarian', '亨利老馆员', '雾港市政旧档案室管理员', 'hub', '戴着厚底眼镜、总在煤气灯下修补百年航运剪报的老人，对雾港失踪船员旧案如数家珍。', ['chat', 'intel', 'barter', 'side_quest'], '1892年黑礁灯塔建筑蓝图抄件', 35, '标出灯塔下方海蚀洞暗道与退潮窗口', '整理发霉的港口失踪者名录', '花一小时帮老馆员归档旧剪报，顺便挖出达贡船业的早期黑史。', '旧港银元 +65 & 神秘学线索'),
+    quickNpc('npc-coc-fisherman', '独眼老汤姆', '三号码头老派渔夫', 'daily', '在酒馆角落喝廉价朗姆酒的苍老船夫，坚决不敢在朔夜出海，却肯收点小钱划船送你去外海礁石。', ['chat', 'barter', 'intel', 'side_quest'], '防雾油灯与礁石航道图', 30, '夜间码头潜行与出海检定 +2', '替老汤姆寻回被抢走的银质罗盘', '几个商会混混抢走了他儿子的旧罗盘，帮他讨回来吧。', '银元 +50 & 免费深夜渡船接应'),
+    quickNpc('npc-coc-antique', '莫里斯古董商', '煤气灯暗巷旧书古董铺主', 'daily', '自称从密斯卡托尼克大学退学的神秘商人，懂得辨别真假古印与诅咒雕像。', ['chat', 'barter', 'intel'], '摩洛哥星砂粉笔小盒', 55, '布置简易旧印庇护并平复理智动摇', '', '', ''),
+  ],
+  'manor-mystery': [
+    quickNpc('npc-man-butler', '哑巴老管家·巴顿', '白鸦岛钟楼庄园守门管家', 'hub', '神情肃穆、只用手势与手写便条交流的老管家，掌握庄园每一扇暗门钥匙与历年访客登记册。', ['chat', 'barter', 'intel', 'side_quest'], '庄园二层走廊值夜巡更表', 40, '核验某位嫌疑人的不在场时间线，提升清白公信度', '核对书房失窃的银质烛台', '帮老管家找回晚宴前莫名消失的七号银烛台，或许藏着密室机关的秘密。', '白鸦筹码 +65 & 关键机关线索'),
+    quickNpc('npc-man-maid', '小女仆安娜', '钟楼厨房胆小女仆', 'daily', '端着热咖啡总是瑟瑟发抖的年轻女仆，其实在门缝里偷看到不少宾客私下吵架的蛛丝马迹。', ['chat', 'intel', 'side_quest'], '未开封锡罐热咖啡', 18, '绝对安全的提神饮，恢复冷静心防', '护送安娜去地下酒窖取干柴', '停电后的走廊太吓人，陪她跑一趟酒窖顺便勘查门锁刮痕。', '筹码 +45 & 额外目击证词'),
+    quickNpc('npc-man-doctor', '退隐法医格雷', '庄园受邀老绅士', 'daily', '原本只是来避雨休假的老法医，愿意拿几句专业毒理鉴证换一杯好酒和绝对保护。', ['chat', 'barter', 'intel'], '便携毒理试纸包', 45, '检验酒水与茶杯是否含氰化物或镇静剂', '', '', ''),
+  ],
+  'sword-sect': [
+    quickNpc('npc-swd-smith', '铸剑谷铁老怪', '天渊剑冢铸剑大师', 'hub', '脾气古怪的赤膊铸剑宗师，最瞧不上花架子剑修，却肯替有剑心的小辈免费淬炼一次剑锋。', ['chat', 'barter', 'spar', 'side_quest'], '玄铁磨剑寒石', 90, '温养飞剑锋芒，剑意与交锋检定 +2', '采集剑冢外围三块坠星残铁', '帮铁老怪拾取三块寒铁废料，换取亲手打造的护心剑穗。', '剑宗贡献 +220 & 极品剑穗'),
+    quickNpc('npc-swd-elder', '藏经阁扫地长老', '百宗剑典守阁老者', 'daily', '看似普通扫地老人，随口一句点拨往往抵得上闭关苦修半年。', ['chat', 'intel', 'spar', 'side_quest'], '残缺古剑谱拓本', 110, '参悟后获得 +1 技能点与剑意感悟', '代抄三页残破剑宗旧志', '静心替长老誊抄古籍，锤炼道心悟性并听他讲百年前剑冢秘史。', '贡献 +160 & 技能点 +1'),
+    quickNpc('npc-swd-alchemist', '丹霞峰林师姐', '宗门丹药阁值守师姐', 'daily', '爱笑的炼丹师姐，对来打听秘境伤药的师弟师妹格外关照。', ['chat', 'barter', 'intel'], '九转续气回春丹', 65, '快速恢复剑气灵力与重创体魄', '', '', ''),
+  ],
+  'space-opera': [
+    quickNpc('npc-spc-quarter', '机器人大副 B-09', '群星远航号星港后勤官', 'hub', '操着优雅英伦腔的圆球后勤机器人，掌管星舰补给舱与跃迁电池库存。', ['chat', 'barter', 'side_quest'], '高能护盾过载电池', 140, '瞬间回充星舰护盾与个人动力甲能量', '校准三号气闸外溢传感器', '帮 B-09 排查货舱微弱能量泄漏，顺便发现一箱未登记的异星古物。', '星际信用点 +300 & 科研点'),
+    quickNpc('npc-spc-xeno', '泽拉博士（异星语言学者）', '深空科研舱首席学者', 'daily', '着迷于古文明星图与异星碑文的狂热女科学家，急需遗迹拓片样本。', ['chat', 'intel', 'barter', 'side_quest'], '异星频段实时翻译模块', 120, '与未知外星文明交涉检定获得优势', '破译深空漂流瓶加密信号', '协助博士校准接收天线，锁定一座无主古代星舰残骸坐标。', '信用点 +260 & 隐藏星域坐标'),
+    quickNpc('npc-spc-smuggler', '独眼汉克', '星港酒吧走私船长', 'daily', '熟悉各大星域黑市航道的油滑老船长，肯拿星图情报换高纯度跃迁燃料。', ['chat', 'barter', 'intel'], '免检星港通行伪造码', 130, '绕开帝国巡洋舰盘查直入禁区星港', '', '', ''),
+  ],
+  'fantasy-dungeon': [
+    quickNpc('npc-fan-barkeep', '独臂老加尔', '龙骨酒馆老板兼退役屠龙勇士', 'hub', '把巨龙断牙挂在吧台后的豪迈酒馆老板，既是冒险者委托墙管事，也藏着不少地下城秘图。', ['chat', 'barter', 'intel', 'side_quest'], '矮人麦芽烈酒与烤肉排', 32, '全队休整回满体力并打听到地下城暗门传闻', '清理酒馆地下室偷酒哥布林', '轻松热身支线：把钻进地窖偷麦酒的三只调皮哥布林赶走！', '金币 +140 & 酒馆永久免费食宿'),
+    quickNpc('npc-fan-smith', '矮人铁匠铜须', '公会铁匠铺大师', 'daily', '胡子编着铁环的固执矮人，只要给他带回精金矿石，他能把普通铁剑敲出附魔光泽。', ['chat', 'barter', 'side_quest'], '秘银磨刀符石', 75, '武器攻击与破甲检定 +2', '带回三块地下城一层火蜥蜴鳞片', '收集耐火材料帮铜须修好鼓风机，换取免费武器强化一次。', '金币 +180 & 装备强化'),
+    quickNpc('npc-fan-mage', '占星师艾琳娜', '冒险者公会塔楼法师', 'daily', '总被猫头鹰追着跑的迷糊女法师，擅长鉴定诅咒卷轴与出售魔力药水。', ['chat', 'barter', 'intel'], '法术识别真视卷轴', 68, '鉴定神秘魔法物品并识破伪装幻术', '', '', ''),
+  ],
+  'wuxia-inn': [
+    quickNpc('npc-wux-boss', '赛西施老板娘', '塞外夜雨客栈风情女掌柜', 'hub', '手摇团扇、眼波流转的客栈掌柜，黑白两道通吃，三钱碎银买酒、十两纹银买江湖风声。', ['chat', 'barter', 'intel', 'side_quest'], '塞外烧刀子＋酱牛肉', 28, '回复内力体力并套出客栈住客真实来历', '摆平大堂喝醉闹事的马匪', '帮老板娘不动声色赶走调戏店小二的莽汉，换取上房暗道钥匙。', '纹银 +120 & 客栈暗道通行权'),
+    quickNpc('npc-wux-beggar', '醉丐洪七叔', '客栈檐下老叫花', 'daily', '怀抱破酒葫芦的老乞丐，看似疯癫讨酒，实则轻功与听风辨位江湖罕见。', ['chat', 'barter', 'spar', 'side_quest'], '鬼市暗门通行竹签', 45, '凭此签可进入午夜塞外鬼市淘换奇门兵刃', '请老叫花喝一坛十年女儿红', '买坛好酒陪老乞丐切磋两招轻功身法，受益匪浅。', '技能点 +1 & 江湖侠名大涨'),
+    quickNpc('npc-wux-doctor', '鬼手医仙胡青', '云游塞外怪医', 'daily', '脾气古怪但医术通神的白发郎中，专治暗器奇毒与内力反噬。', ['chat', 'barter', 'intel'], '九花玉露金创药', 58, '瞬间解毒并大幅回复气血内力', '', '', ''),
+  ],
+  'campus-occult': [
+    quickNpc('npc-cam-shop', '神秘小卖部阿婆', '旧教学楼楼梯间神秘店主', 'hub', '总卖着包装奇特怀旧汽水与护身贴纸的和蔼阿婆，据说在学校建校那年就在这儿开店了。', ['chat', 'barter', 'intel', 'side_quest'], '弹珠汽水·灵视清醒限定版', 20, '回复灵视与精力，看穿校园怪谈幻觉', '帮阿婆整理储藏室旧社团相册', '翻出十年前第六异常调查部留下的合影与秘密笔记。', '社团经费 +90 & 隐藏怪谈线索'),
+    quickNpc('npc-cam-guard', '夜班保安大刘', '教学楼巡夜保安', 'daily', '揣着保温杯与手电筒的胆大退伍兵，对半夜琴房自动响起的钢琴声已经见怪不怪。', ['chat', 'intel', 'side_quest'], '教学楼全层备用钥匙借条', 30, '放学后合法进出旧楼顶层与音乐教室调查', '陪大刘夜巡一次天台锁门', '顺路陪大刘走一趟夜班巡逻，听他讲七大不可思议的真实源头。', '经费 +70 & 夜间行动免盘查'),
+    quickNpc('npc-cam-senpai', '前部长林学长', '已毕业的异常部老顾问', 'daily', '总在校园咖啡角蹭网画漫画的神秘学长，留着整套都市传说破解备忘录。', ['chat', 'intel', 'barter'], '都市传说避坑小册子', 35, '遭遇里世界规则怪谈时降低理智损耗并获提示', '', '', ''),
+  ],
+  'palace-intrigue': [
+    quickNpc('npc-pal-teahouse', '朱雀茶楼白掌柜', '朱雀长街暗桩情报行主', 'hub', '貌似寻常茶商，实则掌控半座京城达官显贵密报的暗桩老狐狸。', ['chat', 'barter', 'intel', 'side_quest'], '京城派系密档抄本', 95, '揭露一名朝堂大员或潜伏暗桩的真实靠山', '代送一封无名密函至城南当铺', '不拆封将密信平安送达，换取情报行半价特权与密道地图。', '宫廷银票 +220 & 权势提升'),
+    quickNpc('npc-pal-eunuch', '司礼监小安子', '消息灵通的宫廷内侍', 'daily', '机灵嘴甜的年轻小太监，爱攒稀罕玩意儿，只要投其所好就能套出御书房风向。', ['chat', 'barter', 'intel', 'side_quest'], '宫禁夜行腰牌副本', 110, '夜探内廷与听墙角检定获得优势', '帮小安子寻回走失的御猫', '皇贵妃最宠爱的波斯猫钻进假山了，悄悄抱回来绝对是大功一件！', '银票 +180 & 宫廷人脉 +15'),
+    quickNpc('npc-pal-smith', '绣衣坊冷师傅', '皇家暗卫暗器匠人', 'daily', '隐居深巷的绝世巧匠，专制袖箭、验毒银针与易容人皮面具。', ['chat', 'barter', 'spar'], '七窍玲珑验毒银针', 80, '试探宴席毒酒与辨识假面伪装', '', '', ''),
+  ],
+  'steampunk-airship': [
+    quickNpc('npc-stm-clock', '齿轮大师阿基米德', '发条雾都皇家工坊首席技师', 'hub', '戴着六层黄铜放大镜的疯癫发明家，一见到稀有以太核心就两眼放光。', ['chat', 'barter', 'side_quest'], '超压以太气阀组件', 115, '提升飞艇机动与机械学检定 +2', '试飞新型单人发条滑翔翼', '帮大师在雾都码头测试三分钟滑翔翼数据，刺激又多金！', '以太镑 +240 & 机械奇物'),
+    quickNpc('npc-stm-captain', '独腿老船长哈克', '浮空码头酒馆传奇空贼', 'daily', '曾经驾艇穿越雷暴云墙的老空贼，最清楚哪条云海航道藏着皇家沉船宝库。', ['chat', 'intel', 'barter', 'side_quest'], '雷暴云层避风海图', 85, '开辟隐藏高空浮岛捷径并避开空贼伏击', '与老船长拼酒赌一局齿轮骰', '赢下老船长珍藏的空贼通行徽章，从此低空黑市畅通无阻。', '以太镑 +180 & 空贼声望'),
+    quickNpc('npc-stm-alch', '炼金女爵维拉', '雾都蒸汽炼金沙龙主人', 'daily', '优雅神秘的炼金术士，专售修复蒸汽核心与稳定以太压力的秘药。', ['chat', 'barter', 'intel'], '高纯度液态以太瓶', 70, '迅速补满以太压并修复机械战损', '', '', ''),
+  ],
+  'monster-tamer': [
+    quickNpc('npc-mon-breeder', '饲育屋芽衣姐姐', '苍穹群岛幻兽饲育屋馆主', 'hub', '能听懂所有幼年幻兽撒娇声的温柔饲育家，免费替旅人照料灵宠并出售秘制进化能量方块。', ['chat', 'barter', 'side_quest'], '彩虹羁绊进化能量方块', 60, '大幅提升幻兽羁绊与战斗体力，加速进化突破', '帮芽衣安抚刚破壳的暴躁小雷龙', '用耐心和零食安抚刚孵化的电系幻兽宝宝，顺便收获训练师好感。', '联盟币 +180 & 稀有扭蛋券'),
+    quickNpc('npc-mon-prof', '苍穹博士（图鉴学者）', '群岛幻兽生态研究所长', 'daily', '头发像鸟窝的慈祥老博士，只要带回野生稀有幻兽观察记录就大方发科研奖金。', ['chat', 'intel', 'side_quest'], '高级捕获契约晶球', 85, '大幅提升收服高星野生幻兽的成功率', '记录三处海岛野生幻兽习性', '在旅行途中顺便记录几种罕见幻兽的栖息行为交差。', '联盟币 +220 & 技能点 +1'),
+    quickNpc('npc-mon-rival', '冠军候补阿澈', '群岛联赛人气天才训练师', 'daily', '背着吉他盒的潇洒劲敌，总爱随时随地邀请你来一场友谊双打切磋。', ['chat', 'spar', 'intel'], '联赛战术对战录像带', 50, '洞察下位道馆馆主王牌阵容弱点', '', '', ''),
+  ],
+  'ark-royale': [
+    quickNpc('npc-ark-terminal', '黑市空投终端 AI「鸦羽」', '方舟中立加密交易无人机', 'hub', '盘旋于安全区边缘的匿名加密交易终端，只认筹码不认阵营，绝不泄密客户坐标。', ['chat', 'barter', 'intel', 'side_quest'], '热成像反潜伏侦察镜', 110, '识破草丛埋伏与队友暗藏违禁武器（验真优势）', '回收坠落观测浮标黑匣', '在缩圈前顺路提取一枚无主无人机芯片，换取独家空投落点预报。', '方舟筹码 +200 & 提前获知安全区'),
+    quickNpc('npc-ark-medic', '白旗军医莫林', '中立休战医疗帐篷医生', 'daily', '在方舟规则庇护下经营中立救护点的冷面医生，只要付够筹码，谁的枪伤他都救。', ['chat', 'barter', 'side_quest'], '战地快速止血凝血贴', 65, '紧急回复体能生命并清除重伤减益', '寻回被掠夺的急救绷带箱', '替医生找回遗落在仓库区的急救箱，换取一次免费保命包扎。', '筹码 +150 & 医疗特权'),
+    quickNpc('npc-ark-broker', '面具下注员零号', '方舟观众席赔率传声筒', 'daily', '负责播报十二人生存赔率与突发悬赏的诡异传声使，偶尔泄露谁身上背着暗杀加赏。', ['chat', 'intel', 'barter'], '匿名真假阵营试探密函', 75, '强制揭露一条关于某位竞争者的随机秘密提示', '', '', ''),
+  ],
+  'tang-detective': [
+    quickNpc('npc-tng-merchant', '波斯胡商阿里', '长安西市胡商奇珍铺主', 'hub', '碧眼络腮胡、操着流利长安官话的西域大商，熟知香料毒物与西域机关秘术。', ['chat', 'barter', 'intel', 'side_quest'], '西域真视琉璃放大镜', 75, '勘验细微血迹、假印与暗格机关（验真检定 +2）', '查明失窃的波斯琉璃夜光杯', '西市昨夜失窃一只贡品琉璃杯，顺手破案既赚赏银又涨长安官威！', '开元通宝 +180 & 西市人脉'),
+    quickNpc('npc-tng-coroner', '京兆府老仵作宋公', '长安大理寺资深夜验师', 'daily', '验尸四十载的沉稳老吏，一眼就能从指甲青紫与伤口角度看出凶器来历。', ['chat', 'intel', 'barter', 'side_quest'], '洗冤验毒银簪盒', 55, '查验酒食剧毒与还原案发时辰', '协助复勘三年前悬案旧卷', '帮宋公比对一桩陈年旧案的笔迹与印泥，牵出意想不到的盛唐暗线。', '通宝 +150 & 关键线索'),
+    quickNpc('npc-tng-poet', '曲江醉诗人李白衣', '长安酒肆风流才子', 'daily', '斗酒诗百篇的洒脱剑客诗人，在达官贵人与教坊乐伎之间人脉广得离谱。', ['chat', 'intel', 'spar'], '教坊司雅间贵宾贴', 45, '凭此贴自由出入平康坊打听权贵秘闻', '', '', ''),
+  ],
+  'villain-rewrite': [
+    quickNpc('npc-vil-butler', '塞巴斯蒂安老管家', '公爵府忠心耿耿总管', 'hub', '永远戴着白手套、无论少爷做出多离谱的反派逆袭操作都一脸「不愧是公爵继承人」的完美管家。', ['chat', 'barter', 'intel', 'side_quest'], '公爵家秘密金库零花支票', 90, '兑换稀有商会奇珍并强化贵族反派魅力气场', '整顿城郊亏损的公爵魔晶矿场', '用现代商业头脑给老管家提三条改革建议，立刻扭亏为盈疯狂爆金币！', '帝国金克朗 +300 & 破灭度大幅下降'),
+    quickNpc('npc-vil-merchant', '商会会长梅丽莎', '帝国奇珍阁精明女会长', 'daily', '看中你超前投资眼光的绝美商界女强人，最爱和你合资抢占原著男主的发财机缘。', ['chat', 'barter', 'side_quest'], '留影水晶球（高清取证版）', 100, '当众录下栽赃陷害铁证，反手打脸幕后黑手！', '截胡原著即将涨价十倍的古魔石', '陪梅丽莎去拍卖行低价扫货，一举截断二皇子的黑心资金链。', '金克朗 +280 & 商会VIP折扣'),
+    quickNpc('npc-vil-knight', '学院剑术教官雷恩', '皇家魔法剑术学院总教官', 'daily', '不畏权贵、只看真本事的铁面教官，惊讶地发现曾经纨绔的公爵少爷竟深藏不露。', ['chat', 'spar', 'intel'], '原著隐藏剑技入门手札', 80, '研读后 +1 技能点并提升暗藏修为', '', '', ''),
+  ],
+  'blood-moon-werewolf': [
+    quickNpc('npc-bmw-keeper', '渡鸦守夜人·老克洛', '古堡地下酒窖暗阁守门人', 'hub', '提着银灯守在地下酒窖阴影里的沉默老仆，不参与白昼投票，却肯用银弹、窥镜与加密密信做买卖。', ['chat', 'barter', 'intel', 'side_quest'], '赤蜡加密暗夜密信', 48, '入夜前秘密传递身份暗号且绝不被第三者察觉', '清点十二间客房缺失的银烛台', '顺路核对古堡走廊哪间客房门前缺少驱狼银烛，或许能反推出昨夜谁曾外出！', '血月银币 +95 & 关键足迹线索'),
+    quickNpc('npc-bmw-chef', '古堡厨娘玛莎', '红厅后厨惊魂未定的厨娘', 'daily', '负责准备晚宴红酒与附子草汤的善良厨娘，总忍不住偷听走廊上的低语。', ['chat', 'barter', 'intel', 'side_quest'], '修道院百年真言红酒（小瓶）', 58, '对饮测谎令对手微表情破绽放大，技能验真优势', '检验酒窖被调包的银杯', '帮玛莎查清是谁偷偷换走了晚宴三号座位的银杯。', '血月银币 +75 & 下毒/伪装线索'),
+    quickNpc('npc-bmw-chaplain', '钟楼老牧师亚伯', '圣咏堂中立见证人', 'daily', '手捧银十字架记录每一夜钟声与出局遗言的中立神父，愿意为诚实者提供一次安神庇护。', ['chat', 'intel', 'barter'], '附子草安神圣水', 35, '平复血月恐慌并恢复血月镇定值与生命血脉', '', '', ''),
+  ],
+  'clocktower-cathedral': [
+    quickNpc('npc-ctw-storyteller', '说书人学徒·西蒙', '钟楼广场魔典誊抄员', 'hub', '捧着厚重魔典副本记录广场提名与亡灵蜡烛数目的年轻学徒，嘴严但肯出售解毒滴剂与规则提示。', ['chat', 'barter', 'intel', 'side_quest'], '清醒苦艾解毒滴剂', 52, '校验自身是否受醉酒/中毒干扰并恢复毒酒抗性', '核对广场十二盏亡灵蓝烛', '清点石碑前每盏蜡烛的火焰颜色，顺带确认场内可能存在的外乡人数量。', '钟楼黑银镑 +85 & 魔典配比线索'),
+    quickNpc('npc-ctw-apothecary', '暗巷药剂师莉莉', '雾都老药铺女店主', 'daily', '戴着鸟嘴面具熬煮解毒药草的古怪女药师，对苦杏仁毒粉的味道极其敏感。', ['chat', 'barter', 'side_quest'], '圣堂纯银验毒试纸', 45, '一秒检测酒杯与水壶是否遭下毒者污染', '采集钟楼背面三株夜露解毒草', '趁白昼浓雾未深去圣堂墙根采三株药草，换取一瓶特效排毒剂。', '黑银镑 +75 & 特效排毒剂'),
+    quickNpc('npc-ctw-gravedigger', '守墓老人格鲁', '圣犹大公墓掘墓人', 'daily', '能隐约听懂亡灵低语的沧桑老人，常帮已故镇民向生者带话。', ['chat', 'intel', 'barter'], '幽蓝亡灵誓约蜡烛', 60, '与已故镇民密谈一次并凝聚亡灵遗票', '', '', ''),
+  ],
+  'avalon-roundtable': [
+    quickNpc('npc-avl-smith', '卡美洛皇家铸剑师埃克托', '圣剑长廊军械官', 'hub', '侍奉亚瑟王多年的忠厚老铸剑师，负责维护圆桌骑士铠甲与发放圣杯出征补给。', ['chat', 'barter', 'side_quest'], '圣杯晨露愈伤圣水', 35, '恢复骑士生命与誓约信念', '查验远征车队受损的铁轴马车', '帮埃克托检查出征车队是否有红方提前动过手脚的暗槽。', '卡美洛金币 +110 & 车队防破坏提示'),
+    quickNpc('npc-avl-herald', '宫廷传令官罗兰', '圆桌大殿首席书记', 'daily', '记录每一场出征投票赞成与反对历史的严谨书记官，对圆桌旧闻了如指掌。', ['chat', 'intel', 'barter', 'side_quest'], '历轮圆桌举牌记录抄卷', 45, '一眼看清谁一直在暗中互保，圣杯洞察检定 +2', '送达边疆城堡的卡坦粮草调令', '顺路把亚瑟王的粮草文书交给边疆信使，增强蓝方版图支援。', '金币 +95 & 圣杯声望 +12'),
+    quickNpc('npc-avl-priestess', '湖畔白衣祭司', '湖中仙女祭坛守望者', 'daily', '居住于阿瓦隆薄雾湖畔的神秘祭司，出售阿瓦隆真言白檀香与鉴阵护符。', ['chat', 'barter', 'intel'], '阿瓦隆真言白檀香', 68, '点于圆桌中央使潜伏红方露出破绽（验真优势）', '', '', ''),
+  ],
+  'sanguo-stratagem': [
+    quickNpc('npc-sgk-quarter', '柴桑粮草官鲁敬', '江东水寨军需主簿', 'hub', '算盘打得噼啪响的忠厚军需官，专管三江水师粮草、桃囊与连弩配件。', ['chat', 'barter', 'side_quest'], '【桃】建安百草回春桃囊', 36, '危急关头回血救命或一桃试心验明忠奸', '清点江口三艘火船桐油储备', '帮鲁主簿核查火船物资防备反贼纵火破坏，顺便赢得水师敬重。', '江东军饷银 +130 & 军心虎符 +12'),
+    quickNpc('npc-sgk-scout', '芦苇荡细作阿七', '江面打探北军动向的水探', 'daily', '常年潜伏三江芦苇荡的机灵小斥候，手里总攥着北岸密信与江风气象。', ['chat', 'intel', 'barter', 'side_quest'], '江面密探风向竹简', 50, '提前获知东南风起时辰与反贼夜袭暗线', '拦截北岸潜渡江心的小木舟', '陪阿七在芦苇荡设伏截获一封曹营密诏，立下奇功！', '军饷银 +150 & 关键身份线索'),
+    quickNpc('npc-sgk-artisan', '巧匠马钧弟子', '水寨机括兵甲坊匠师', 'daily', '痴迷诸葛连弩与八卦机关甲的年轻巧匠，欢迎豪杰前来切磋试箭。', ['chat', 'barter', 'spar'], '【无懈可击】卧龙锦囊卷', 68, '关键时刻化解对手致命锦囊暗算', '', '', ''),
+  ],
+  'vegas-gambit': [
+    quickNpc('npc-veg-sommelier', '顶级侍酒师皮埃尔', '海王星号甲板酒吧主理', 'hub', '永远微笑举着托盘的法国侍酒师，熟知全船富豪赌客的脾气、弱点与欠债底线。', ['chat', 'barter', 'intel', 'side_quest'], '1982冰镇香槟醒神杯', 45, '迅速恢复心理定力并套出同桌对手习惯', '寻找失窃的船长珍藏年份拉菲', '帮皮埃尔查出哪个搞怪派对客偷喝了船长珍藏红酒，赢取VIP酒廊特权。', '黑金筹码 +220 & 船员内部情报'),
+    quickNpc('npc-veg-auctioneer', '霓虹拍卖师维拉', '地下奇物拍卖行美女主持', 'daily', '语速惊人、魅力四射的地下拍卖师，对真假奇物与老千道具如数家珍。', ['chat', 'barter', 'intel', 'side_quest'], '【UNO反转】霓虹王牌', 75, '关键互坑时刻反弹对手+4惩罚或加注施压', '帮拍卖行鉴伪一件神秘黑桃筹码', '用你的牌手眼力替她分辨一件待拍古董筹码的真伪。', '筹码 +240 & 拍卖八折绿牌'),
+    quickNpc('npc-veg-security', '退休拳王泰森叔', '顶层赌厅中立安保顾问', 'daily', '厌恶出老千的硬汉保安主管，只要你拿出真凭实据抓千，他立刻帮你把老千扔出赌桌！', ['chat', 'spar', 'intel'], '偏振反光测千备用镜片', 95, '抓千与洞察荧光记号检定获得优势', '', '', ''),
+  ],
+  'tycoon-archipelago': [
+    quickNpc('npc-tyc-harbor', '翡翠港总督秘书艾伦', '翡翠港黄金交易所特许官', 'hub', '掌管全群岛特许地契登记、免税航线审批与命运机会转盘的彬彬有礼官员。', ['chat', 'barter', 'intel', 'side_quest'], '黄金命运机会转盘券', 75, '额外抽取一次高收益机会/命运商业奇遇', '护送新印制的港口海图至东湾灯塔', '顺路帮总督府送一份最新海图，换取一张免过路税通行证！', '翡翠金杜卡特 +260 & 商盟信用 +12'),
+    quickNpc('npc-tyc-shipwright', '老船匠巴博萨', '翡翠港干船坞首席造船师', 'daily', '造出过七海最快三桅商船的老木匠，只要给他捎来优质红木就能帮你升级货舱容量。', ['chat', 'barter', 'side_quest'], '快船顺风帆缆改装包', 110, '航道开拓检定 +2 并增加舰队补给上限', '收集两批外岛赤红硬木', '顺便带回两船优质红木，老船匠免费给「晨星号」加装双倍货舱！', '金杜卡特 +220 & 舰队升级'),
+    quickNpc('npc-tyc-banker', '珊瑚银行女行长克拉拉', '七海商业银行翡翠分行长', 'daily', '冷静优雅的金融女神，为高信用大亨提供低息杠杆并购额度与财团情报。', ['chat', 'barter', 'intel'], '【双倍收租令】商展繁荣券', 95, '举办海岛商展令据点租金收益翻倍', '', '', ''),
+  ],
+  'spire-labyrinth': [
+    quickNpc('npc-spr-merchant', '蓝地毯地精大商人', '无尽高塔蓝地毯神秘摊主', 'hub', '盘腿坐在蓝色飞毯上搓手的经典神秘地精商人，最爱推销删卡净化卷轴与闪亮圣遗物（绝不卖地毯！）。', ['chat', 'barter', 'intel', 'side_quest'], '【删卡净化卷轴】精简牌组', 75, '剔除冗余废牌，令后续战技构筑连击更加丝滑', '替地精商寻回被史莱姆吞掉的钱袋', '把旁边房间贪吃史莱姆肚子里的金袋子抢回来，地精商给你全场大减价！', '尖塔魂晶 +180 & 商店永久九折'),
+    quickNpc('npc-spr-neow', '星界古鲸使者', '高塔一层篝火守护灵', 'daily', '在蓝色星火旁低声吟唱的古老灵魂，负责向每一位攀塔者发放初生祝福与三选一构筑契机。', ['chat', 'intel', 'side_quest'], '便携星火短休打火石', 65, '随时就地触发一次小队短休回复生命与法力槽', '收集三枚高塔失落星纹石片', '在攀塔问号房顺手收集三枚星纹残片，唤醒一次额外三选一圣遗物赐福！', '魂晶 +160 & 无尽篝火圣灰 +1'),
+    quickNpc('npc-spr-blacksmith', '篝火铁匠老锻', '高塔中转站符文锻造师', 'daily', '背着铁砧攀塔的狂热锻造老矮人，愿意帮冒险者把普通战技或装备敲成闪亮【+】强化版。', ['chat', 'barter', 'spar'], '高塔炼金火焰爆破药水', 40, '无需耗费法位瞬发烈焰轰击重创精英怪', '', '', ''),
+  ],
+};
+
+function resolveNpcLocationId(npc, state) {
+  const locs = state?.worldMap && Array.isArray(state.worldMap.locations) ? state.worldMap.locations : [];
+  if (locs.length === 0) return npc.locationId || 'loc-hub';
+  if (npc.locationId && locs.some((l) => l && l.id === npc.locationId)) {
+    return npc.locationId;
+  }
+  const preferredZone = npc.zoneHint || 'daily';
+  const zoneMatch = locs.find((l) => l && l.zoneType === preferredZone);
+  if (zoneMatch) return zoneMatch.id;
+  const hubOrDaily = locs.find((l) => l && (l.zoneType === 'hub' || l.zoneType === 'daily'));
+  return (hubOrDaily || locs[0]).id;
+}
+
+function hydrateNpcsForWorld(state, rawNpcs, fw, options = {}) {
+  const existing = Array.isArray(state.npcs) ? state.npcs : [];
+  const seeds = Array.isArray(rawNpcs) && rawNpcs.length > 0
+    ? rawNpcs
+    : (PRESET_NPCS_CATALOG[fw.worldId] || [
+        quickNpc(
+          `${fw.worldId}-npc-guide`,
+          `${fw.worldTitle.slice(0, 6)}向导掌柜`,
+          '当地百事通与物资中介',
+          'hub',
+          `熟悉《${fw.worldTitle}》风土人情与秘闻的热心联络人，可随时闲聊、交易物资或接取不催主线的自由支线。`,
+          ['chat', 'barter', 'intel', 'side_quest'],
+          '当地应急补给包',
+          Math.max(20, Math.round((fw.economyPreset?.startingBalance || 150) * 0.15)),
+          '恢复状态并附带一条本地风声线索',
+          '打听街区传闻并帮忙递送一封私信',
+          '轻松的自由世界支线，探索周边场景并赢取额外资金与人情。',
+          `${fw.economyPreset?.currencyName || '金币'} +120 & 本地声望提升`,
+        ),
+        quickNpc(
+          `${fw.worldId}-npc-craft`,
+          '坊市老匠师',
+          '装备调校与奇物鉴定师',
+          'daily',
+          '手艺精湛的隐世巧匠，乐意用奇物情报或特制道具与旅人以物易物。',
+          ['chat', 'barter', 'spar'],
+          '精工保养润滑油',
+          Math.max(25, Math.round((fw.economyPreset?.startingBalance || 150) * 0.2)),
+          '强化随身兵器装备检定表现',
+          '',
+          '',
+          '',
+        ),
+      ]);
+
+  const overwrite = options.overwriteNpcs === true || existing.length === 0;
+  const out = overwrite ? [] : deepClone(existing);
+  const seenIds = new Set(out.map((n) => n && n.id).filter(Boolean));
+  const seenNames = new Set(out.map((n) => n && n.name).filter(Boolean));
+
+  for (const raw of seeds) {
+    if (!raw || typeof raw !== 'object' || !raw.name) continue;
+    const id = safeSlug(raw.id || `npc-${raw.name}`, `npc-${out.length + 1}`);
+    if (seenIds.has(id) || seenNames.has(raw.name)) continue;
+    seenIds.add(id);
+    seenNames.add(raw.name);
+    const cloned = deepClone(raw);
+    cloned.id = id;
+    cloned.locationId = resolveNpcLocationId(cloned, state);
+    delete cloned.zoneHint;
+    out.push(cloned);
+  }
+  state.npcs = out;
+  return state.npcs;
+}
+
 export const BUILT_IN_CAMPAIGNS = RAW_BUILT_IN_CAMPAIGNS_LIST.map((preset, idx) => {
   const dur = PRESET_DURATION_CONFIG[preset.id] || {
     mode: 'feature-4h',
@@ -10928,6 +11423,7 @@ export const BUILT_IN_CAMPAIGNS = RAW_BUILT_IN_CAMPAIGNS_LIST.map((preset, idx) 
     durationLabel: dur.label,
     worldFramework: clonedFw,
     startingParty: tunedParty,
+    startingNpcs: deepClone(PRESET_NPCS_CATALOG[preset.id] || []),
   };
 });
 
@@ -11000,6 +11496,7 @@ export function listPresetSummaries() {
           }
         : null,
       partyCount: Array.isArray(preset.startingParty) ? preset.startingParty.length : 0,
+      npcCount: Array.isArray(preset.startingNpcs) ? preset.startingNpcs.length : 0,
       partyPreview: (preset.startingParty || []).map((m) => ({
         id: m.id,
         name: m.name,
@@ -12489,6 +12986,14 @@ export function applyWorldFramework(state, rawFramework, options = {}) {
   // 10b. 非线性文本大世界地图（迷雾探索大世界 / 无限流多位面穿梭 + 居住地 + 多星副本 + 同伴实时坐标）
   ensureWorldMap(state, rawFramework.worldMapLocations || options.worldMapLocations || null);
 
+  // 10c. 活态世界 NPC 与支线/以物易物看板 + 视角隔离认知账本（perceivedBy）
+  hydrateNpcsForWorld(state, rawFramework.startingNpcs || options.startingNpcs || null, fw, {
+    overwriteNpcs: options.overwriteParty === true,
+  });
+  if (!state.perceivedBy || typeof state.perceivedBy !== 'object') {
+    state.perceivedBy = { [state.player?.id || 'pc']: {} };
+  }
+
   // 11. 标记世界观元数据
   if (!state.flags || typeof state.flags !== 'object') state.flags = {};
   state.flags.rulesTemplate = 'custom-bars';
@@ -12648,6 +13153,7 @@ export function instantiatePresetCampaign(presetId = DEFAULT_PRESET_ID, userOver
     now,
     startingPlayer: mergedPlayer,
     startingParty: deepClone(preset.startingParty),
+    startingNpcs: deepClone(preset.startingNpcs || []),
     startingClues: deepClone(preset.startingClues),
     openingScene: deepClone(preset.openingScene),
     overwritePlayer: true,
@@ -12719,7 +13225,7 @@ export function buildAiWorldForgePrompt(input = {}) {
     '   - `customCards`：该世界专属的 `identity`（身份卡）、`ability`（能力助推卡）、`item`（奇物卡）；',
     '   - `directorOverrides`：匹配该世界的 `revealStyle`、`pacingSpeed`、`partyEcology`、`resurrectionLaw`、`romanceAndParty` 以及终局危机 `boss`（含 `doomClock`）；',
     '   - `blueprint`：`corePremise`、`centralConflict`、4 条中期路线 `routeBranches`，以及完整的 6 大主题结局 `endings`（`true`、`heroic`、`bittersweet`、`twist`、`bond`、`doom`，含防剧透 `hint`）；',
-    '   - `startingPlayer`（默认主角卡）与 `startingParty`（2~3 位鲜活在场同伴，每人必须包含表象身份 `publicRole`、战争迷雾下的 `hiddenSecrets: [{ category, hint, truth }]` 以及初始 `relationship`）。',
+    '   - `startingPlayer`（默认主角卡）与 `startingParty`（2~3 位鲜活在场同伴，每人必须包含表象身份 `publicRole`、底牌档案下的 `hiddenSecrets: [{ category, hint, truth }]` 以及初始 `relationship`），另可附带 `startingNpcs`（活态世界 NPC、交易与自由支线）。',
     '2. 第二步：调用 `trpg_update`（设置 `action: "scene"`）正式拉开第一幕第一场可玩互动场景：',
     '   - `context` 必须采用正式跑团剧场发言分镜格式（`【GM 场面】...` + `【同伴名 · 动作/神态】「台词」`）；',
     '   - 附上 `partyBeats`（`[{ actorId, name, mood, action, line, relationHint }]`）展现本拍在场同伴的自主微行动与主张；',
@@ -13196,6 +13702,13 @@ export function upgradeExistingYunjinSave(state) {
   );
   // 无损注入云津大学 14+ 节点非线性文本大世界地图（宿舍、活动室、失物仓库、旧钟楼、云津医院等），不改写任何历史记录
   ensureWorldMap(state);
+  // 无损补充活态世界 NPC 看板（周伯、白汀、梁老师、秦朗、二食堂林姨、后街奇物老板）与视角认知账本
+  hydrateNpcsForWorld(state, deepClone(PRESET_NPCS_CATALOG['yunjin-wenjian'] || []), state.worldFramework, {
+    overwriteNpcs: false,
+  });
+  if (!state.perceivedBy || typeof state.perceivedBy !== 'object') {
+    state.perceivedBy = { [state.player?.id || 'pc']: {} };
+  }
   if (preservedRevision !== undefined) state.revision = preservedRevision;
   if (preservedUpdatedAt !== undefined) state.updatedAt = preservedUpdatedAt;
 

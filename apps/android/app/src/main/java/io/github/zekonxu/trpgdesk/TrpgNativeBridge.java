@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
@@ -22,6 +23,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -191,15 +193,15 @@ public final class TrpgNativeBridge {
         try {
             JSONObject info = new JSONObject();
             info.put("packageName", activity.getPackageName());
-            info.put("versionName", "2.2.0");
-            info.put("versionCode", 20200);
+            info.put("versionName", "2.3.0");
+            info.put("versionCode", 20300);
             info.put("platform", "android");
             info.put("sdkInt", Build.VERSION.SDK_INT);
             info.put("manufacturer", Build.MANUFACTURER);
             info.put("model", Build.MODEL);
             return info.toString();
         } catch (Exception e) {
-            return "{\"platform\":\"android\",\"versionName\":\"2.2.0\"}";
+            return "{\"platform\":\"android\",\"versionName\":\"2.3.0\"}";
         }
     }
 
@@ -551,5 +553,218 @@ public final class TrpgNativeBridge {
                 }
             }
         });
+    }
+
+    private File getUpdatesDir() {
+        File dir = new File(activity.getFilesDir(), "updates");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private String sanitizeApkFilename(String rawFilename) {
+        String base = rawFilename == null ? "" : rawFilename.trim();
+        base = base.replaceAll("[^a-zA-Z0-9._\\-]", "_");
+        while (base.startsWith(".")) {
+            base = base.substring(1);
+        }
+        if (base.isEmpty()) {
+            base = "dsh-trpg-desk-update.apk";
+        }
+        if (!base.toLowerCase().endsWith(".apk")) {
+            base = base + ".apk";
+        }
+        return base;
+    }
+
+    private void emitUpdateProgress(String phase, int percent, long receivedBytes, long totalBytes, String message, String filename) {
+        try {
+            JSONObject evt = new JSONObject();
+            evt.put("phase", phase);
+            evt.put("percent", percent);
+            evt.put("receivedBytes", receivedBytes);
+            evt.put("totalBytes", totalBytes);
+            evt.put("message", message == null ? "" : message);
+            if (filename != null) evt.put("filename", filename);
+            evalJs("window.__trpgUpdateProgress && window.__trpgUpdateProgress(" + jsQuote(evt.toString()) + ");");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private HttpURLConnection openFollowingRedirects(String rawUrl) throws Exception {
+        String currentUrl = rawUrl;
+        for (int hops = 0; hops < 8; hops++) {
+            URL url = new URL(currentUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(120000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", "TRPG-Desk-Android-Updater/2.3.0");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.trim().isEmpty()) {
+                    throw new IOException("Redirect without Location header");
+                }
+                currentUrl = new URL(url, loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects while downloading APK");
+    }
+
+    private String triggerNativeApkInstaller(File apkFile, String safeName) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !activity.getPackageManager().canRequestPackageInstalls()) {
+                emitUpdateProgress(
+                        "permission_required",
+                        100,
+                        apkFile.length(),
+                        apkFile.length(),
+                        "请先在系统设置中允许本应用安装未知来源更新包，返回后点击「重新拉起安装」即可。",
+                        safeName
+                );
+                activity.runOnUiThread(() -> {
+                    try {
+                        Intent permIntent = new Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + activity.getPackageName())
+                        );
+                        permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        activity.startActivity(permIntent);
+                    } catch (Exception ignored) {
+                    }
+                });
+                return "{\"ok\":true,\"status\":\"permission_required\",\"filename\":" + jsQuote(safeName) + "}";
+            }
+
+            Uri apkUri = Uri.parse("content://" + TrpgExportProvider.AUTHORITY + "/updates/" + Uri.encode(safeName));
+            emitUpdateProgress(
+                    "installing",
+                    100,
+                    apkFile.length(),
+                    apkFile.length(),
+                    "正在拉起系统安装界面…",
+                    safeName
+            );
+            activity.runOnUiThread(() -> {
+                try {
+                    Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                    installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(installIntent);
+                } catch (Exception e) {
+                    emitUpdateProgress("error", 0, 0, 0, "无法拉起系统安装器：" + e.getMessage(), safeName);
+                }
+            });
+            return "{\"ok\":true,\"status\":\"installing\",\"filename\":" + jsQuote(safeName) + "}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":" + jsQuote(e.getMessage() == null ? "INSTALL_FAILED" : e.getMessage()) + "}";
+        }
+    }
+
+    @JavascriptInterface
+    public String installDownloadedApk(String filename) {
+        String safeName = sanitizeApkFilename(filename);
+        File apkFile = new File(getUpdatesDir(), safeName);
+        if (!apkFile.exists() || apkFile.length() <= 0) {
+            return "{\"ok\":false,\"error\":\"UPDATE_APK_NOT_FOUND\"}";
+        }
+        return triggerNativeApkInstaller(apkFile, safeName);
+    }
+
+    @JavascriptInterface
+    public String downloadAndInstallApk(String apkUrl, String filename) {
+        return downloadAndInstallApk(apkUrl, filename, "");
+    }
+
+    @JavascriptInterface
+    public String downloadAndInstallApk(final String apkUrl, final String filename, final String expectedSha256) {
+        final String trimmedUrl = apkUrl == null ? "" : apkUrl.trim();
+        if (!(trimmedUrl.startsWith("https://") || trimmedUrl.startsWith("http://"))) {
+            return "{\"ok\":false,\"error\":\"INVALID_APK_URL\"}";
+        }
+        final String safeName = sanitizeApkFilename(filename);
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            File tmpFile = new File(getUpdatesDir(), "." + safeName + ".tmp");
+            File targetFile = new File(getUpdatesDir(), safeName);
+            try {
+                emitUpdateProgress("downloading", 0, 0, 0, "正在连接 GitHub Releases 下载更新包…", safeName);
+                conn = openFollowingRedirects(trimmedUrl);
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    emitUpdateProgress("error", 0, 0, 0, "下载失败 (HTTP " + status + ")", safeName);
+                    return;
+                }
+                long total = conn.getContentLengthLong();
+                long received = 0;
+                long lastEmitMs = 0;
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(tmpFile)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        md.update(buf, 0, n);
+                        received += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmitMs >= 160) {
+                            lastEmitMs = now;
+                            int pct = total > 0 ? (int) Math.min(99, (received * 100L) / total) : 50;
+                            emitUpdateProgress("downloading", pct, received, total, "正在下载安装包… " + pct + "%", safeName);
+                        }
+                    }
+                    out.flush();
+                }
+
+                String expected = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase();
+                if (!expected.isEmpty()) {
+                    emitUpdateProgress("verifying", 99, received, total, "正在校验 SHA-256 完整性…", safeName);
+                    byte[] digest = md.digest();
+                    StringBuilder hex = new StringBuilder();
+                    for (byte b : digest) {
+                        hex.append(String.format("%02x", b & 0xff));
+                    }
+                    String actual = hex.toString();
+                    if (!expected.equals(actual)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpFile.delete();
+                        emitUpdateProgress("error", 0, 0, 0, "SHA-256 校验不匹配，已中止安装！", safeName);
+                        return;
+                    }
+                }
+
+                if (targetFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetFile.delete();
+                }
+                if (!tmpFile.renameTo(targetFile)) {
+                    throw new IOException("无法落盘更新包文件");
+                }
+
+                triggerNativeApkInstaller(targetFile, safeName);
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                emitUpdateProgress("error", 0, 0, 0, "下载或安装更新出错：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), safeName);
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+        return "{\"ok\":true,\"started\":true,\"filename\":" + jsQuote(safeName) + "}";
     }
 }

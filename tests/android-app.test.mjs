@@ -63,7 +63,7 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     getAppInfo() {
       return JSON.stringify({
         packageName: 'io.github.zekonxu.trpgdesk',
-        versionName: '2.2.0',
+        versionName: '2.3.0',
         versionCode: 20100,
         platform: 'android',
       });
@@ -154,20 +154,26 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     assert.equal(bridgeMod.isNativeAndroid(), true);
     assert.equal(bridgeMod.getAppInfo().packageName, 'io.github.zekonxu.trpgdesk');
 
-    // Verify default LLM config uses late-2026 DeepSeek-V4.1-Flash-1214 & `disableThinking: true`
+    // Verify default LLM config uses valid official DeepSeek endpoint model `deepseek-chat` & `disableThinking: true`
     const defaultCfg = runnerMod.loadLlmConfig();
     assert.equal(defaultCfg.disableThinking, true, 'Thinking must be OFF by default for fast TRPG turns');
     assert.equal(defaultCfg.providerId, 'deepseek');
-    assert.equal(defaultCfg.model, 'deepseek-v4.1-flash-1214');
+    assert.equal(defaultCfg.model, 'deepseek-chat');
+
+    // Verify per-provider `savedKeysByPreset` preservation when switching providers (#111)
+    runnerMod.saveLlmConfig({ providerId: 'deepseek', apiKey: 'mock-official-key-abc' });
+    runnerMod.saveLlmConfig({ providerId: 'siliconflow', apiKey: 'mock-sf-key-xyz' });
+    const restoredDs = runnerMod.saveLlmConfig({ providerId: 'deepseek' });
+    assert.equal(restoredDs.apiKey, 'mock-official-key-abc', 'Switching back to deepseek must restore saved key');
 
     // Verify `thinking: { type: "disabled" }` wire resolution when disableThinking is ON
     const resolved = runnerMod.resolveEffectiveModelAndThinking({
       providerId: 'deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-v4.1-flash-1214',
+      model: 'deepseek-reasoner',
       disableThinking: true,
     });
-    assert.equal(resolved.effectiveModel, 'deepseek-v4.1-flash-1214');
+    assert.equal(resolved.effectiveModel, 'deepseek-chat');
     assert.deepEqual(resolved.extraBody, { thinking: { type: 'disabled' } });
 
     // Verify `[ ... ]`-wrapped DSH `cordis.patch.yml` importer + `llm-deepseek: { models: [] }` suppression
@@ -804,6 +810,7 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
   let pushedByMobileHost = false;
   let serverOnline = true;
   let backupCreated = '';
+  const vaultSlots = new Map();
 
   const mockHub = http.createServer((req, res) => {
     if (!serverOnline) {
@@ -816,7 +823,42 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       if (req.url === '/api/health') {
-        res.end(JSON.stringify({ ok: true, service: 'dsh-trpg-server', version: '2.1.0' }));
+        res.end(JSON.stringify({ ok: true, service: 'dsh-trpg-server', version: '2.3.0' }));
+        return;
+      }
+      if (req.url?.startsWith('/api/vault') && req.method === 'GET') {
+        const slotMatch = req.url.match(/^\/api\/vault\/([^/?]+)$/);
+        if (slotMatch) {
+          const slot = vaultSlots.get(decodeURIComponent(slotMatch[1]));
+          if (!slot) { res.statusCode = 404; res.end(JSON.stringify({ ok: false, error: 'NOT_FOUND' })); return; }
+          res.end(JSON.stringify({ ok: true, slot: slot.meta, state: slot.state }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true, slots: Array.from(vaultSlots.values()).map((v) => v.meta) }));
+        return;
+      }
+      if (req.url === '/api/vault/save' && req.method === 'POST') {
+        const parsed = JSON.parse(body || '{}');
+        const slotId = `slot-${vaultSlots.size + 1}`;
+        const meta = {
+          slotId,
+          campaignId: parsed.campaignId || 'mp-1',
+          label: parsed.label || slotId,
+          branchName: parsed.branchName || '',
+          parentSlotId: parsed.parentSlotId || '',
+          slotKind: parsed.mode === 'branch' ? 'parallel-branch' : (parsed.slotKind || 'manual-save'),
+          title: parsed.state?.campaign?.title || '跑团',
+          revision: parsed.state?.revision || 0,
+          sourceDevice: parsed.sourceDevice || 'android-apk',
+        };
+        vaultSlots.set(slotId, { meta, state: parsed.state });
+        res.end(JSON.stringify({ ok: true, slot: meta }));
+        return;
+      }
+      if (req.url?.startsWith('/api/vault/') && req.method === 'DELETE') {
+        const sid = decodeURIComponent(req.url.slice('/api/vault/'.length));
+        vaultSlots.delete(sid);
+        res.end(JSON.stringify({ ok: true, deleted: sid }));
         return;
       }
       if (req.method === 'POST' && req.url === '/api/sync/handshake') {
@@ -915,8 +957,29 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
       },
     });
     const health = await client.testAndConnect(`127.0.0.1:${port}`, '手机房主');
-    assert.equal(health.version, '2.1.0');
+    assert.equal(health.version, '2.3.0');
     assert.equal(client.getSnapshot().hybridMode, 'cloud-hosted');
+
+    // Test #112 Cloud Save Vault: snapshot -> list -> download -> branch with parentSlotId -> delete
+    const snapSaved = await client.saveVaultSlot({ state: storedState, label: '主线检查点', mode: 'snapshot' });
+    assert.equal(snapSaved.ok, true);
+    const listed1 = await client.listVaultSlots();
+    assert.equal(listed1.length, 1);
+    const dlSlot = await client.downloadVaultSlot(snapSaved.slot.slotId);
+    assert.equal(dlSlot.ok, true);
+    assert.equal(dlSlot.state.campaign.id, 'mp-1');
+    const brSaved = await client.saveVaultSlot({
+      state: { ...dlSlot.state, revision: 9, scene: { title: '平行时空分支场景' } },
+      label: '平行时空分支',
+      branchName: '分支A',
+      parentSlotId: snapSaved.slot.slotId,
+      mode: 'branch',
+    });
+    assert.equal(brSaved.slot.slotKind, 'parallel-branch');
+    assert.equal(brSaved.slot.parentSlotId, snapSaved.slot.slotId);
+    assert.equal((await client.listVaultSlots()).length, 2);
+    await client.deleteVaultSlot(brSaved.slot.slotId);
+    assert.equal((await client.listVaultSlots()).length, 1);
 
     // Simulate network drop -> client automatically enters offline-detached mode!
     serverOnline = false;
@@ -959,8 +1022,136 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
   }
 });
 
+test('4b. v2.3.0 Perspective Isolation, Director PIN, Perceived Ledger, Living NPC Board, Mid-Game Trait Draft, Autopilot/AwayDigest, SOLO-only Sync & GitHub OTA Updater', async () => {
+  const engineMod = await import('../apps/android/app/src/main/assets/standalone-engine.js');
+  const bridgeMod = await import('../apps/android/app/src/main/assets/bridge.js');
+  const mpMod = await import('../apps/android/app/src/main/assets/mp-client.js');
+
+  const st = engineMod.launchPresetCampaign('yunjin-wenjian');
+
+  // 1. Director Mode PIN Auth (default `trpg2026` + change PIN)
+  assert.equal(engineMod.verifyDirectorPinInApp(st, 'wrong-pin').ok, false);
+  assert.equal(engineMod.verifyDirectorPinInApp(st, 'trpg2026').ok, true);
+  engineMod.setDirectorPinInApp(st, 'gm2027', 'trpg2026');
+  assert.equal(engineMod.verifyDirectorPinInApp(st, 'gm2027').ok, true);
+
+  // 2. Dual-Layer Perceived Ledger + Strict Play Mode Isolation vs Director Mode
+  const ally = st.party[0];
+  engineMod.assignCharacterTraits(st, ally.id, ['poker-shark']);
+  engineMod.executeStandaloneGmTool(st, 'trpg_update', {
+    action: 'update_perceived',
+    viewerId: 'pc',
+    targetActorId: ally.id,
+    items: ['她自称只带了学生证'],
+    note: '口头自称身手普通',
+  });
+  const playView = engineMod.maskStateForPlayer(st, { viewerId: 'pc', viewMode: 'player' });
+  const dirView = engineMod.maskStateForPlayer(st, { viewerId: 'pc', viewMode: 'director' });
+
+  // Shop isolation: Play Mode only sees pc's shop; Director Mode sees all shops
+  assert.deepEqual(Object.keys(playView.characterShops || {}), ['pc']);
+  assert.ok(Object.keys(dirView.characterShops || {}).length >= 2);
+  // Trait isolation: Play Mode strips other actor's traits unless trust >= 95 or 生死相依
+  assert.equal((playView.party[0].traits || []).length, 0);
+  assert.ok((dirView.party[0].traits || []).length >= 1);
+  // Zero spoiler labels / zero 战争迷雾
+  const playJson = JSON.stringify(playView);
+  assert.ok(!playJson.includes('战争迷雾'), 'Must not contain 战争迷雾');
+
+  // 3. Living World NPC Board (6 showcase NPCs in #1 Yunjin + non-main-plot interaction)
+  const npcs = engineMod.listNpcsInApp(st);
+  assert.ok(npcs.length >= 6, 'Yunjin flagship must hydrate all 6 showcase NPCs');
+  const npcRes = engineMod.interactWithNpcInApp(st, { npcId: npcs[0].id, actionType: 'chat' });
+  assert.equal(npcRes.ok, true);
+  assert.equal(npcRes.advancesMainPlot, false, 'NPC side interaction must not railroad main plot');
+
+  // 4. Opening Core Traits + Mid-Game 3-Choice Trait Awakening Draft
+  const openingDraw = engineMod.rollOpeningTraitsInApp(3);
+  assert.equal(openingDraw.length, 3);
+  const draft = engineMod.drawMidGameTraitChoicesInApp(st, 'pc', { count: 3, triggerReason: '里程碑觉醒' });
+  assert.equal(draft.choices.length, 3);
+  const rerolled = engineMod.rerollTraitDraftInApp(st, 'pc');
+  assert.equal(rerolled.choices.length, 3);
+  const pickId = rerolled.choices[0].id;
+  const claimed = engineMod.claimTraitDraftChoiceInApp(st, 'pc', pickId);
+  assert.equal(claimed.ok, true);
+  assert.equal(engineMod.getPendingTraitDraftInApp(st, 'pc'), null);
+
+  // 5. Conservative AI Autopilot & Away Digest
+  engineMod.setActorAutopilotInApp(st, 'pc', { enabled: true, style: 'conservative', reason: '玩家暂离' });
+  const autoAct = engineMod.generateConservativeAutopilotActionInApp(st, 'pc');
+  assert.ok(autoAct && (autoAct.actionText || autoAct.summary));
+  engineMod.recordAwayDigestEntryInApp(st, {
+    actorId: 'pc',
+    sceneTitle: '失物仓库',
+    summary: '队友先查了门牌登记簿',
+    actorAction: autoAct.actionText || '稳健警戒掩护队友',
+  });
+  const digest = engineMod.consumeAwayDigestInApp(st, 'pc');
+  assert.ok(digest.entries.length >= 1);
+
+  // 6. GitHub Online Self-Updater check + SHA-256 parsing + native downloadAndInstallApk bridge call
+  assert.equal(bridgeMod.compareSemver('2.4.0', '2.3.0'), 1);
+  assert.equal(bridgeMod.compareSemver('2.3.0', '2.3.0'), 0);
+  const sampleSha = 'a'.repeat(64);
+  assert.equal(
+    bridgeMod.parseSha256Sums(`${sampleSha}  dsh-trpg-desk-v2.4.0.apk\n`, 'dsh-trpg-desk-v2.4.0.apk'),
+    sampleSha,
+  );
+  const mockFetch = async (url) => {
+    if (String(url).endsWith('/releases/latest')) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => JSON.stringify({
+          tag_name: 'v2.4.0',
+          html_url: 'https://github.com/Zekon-Xu/dsh-trpg-desk/releases/tag/v2.4.0',
+          body: 'v2.4.0 release notes',
+          assets: [
+            { name: 'dsh-trpg-desk-v2.4.0.apk', size: 800000, browser_download_url: 'https://example.invalid/dsh-trpg-desk-v2.4.0.apk' },
+            { name: 'SHA256SUMS.txt', size: 128, browser_download_url: 'https://example.invalid/SHA256SUMS.txt' },
+          ],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => `${sampleSha}  dsh-trpg-desk-v2.4.0.apk\n`,
+    };
+  };
+  const prevBridge = globalThis.TrpgAndroidBridge;
+  let capturedInstallArgs = null;
+  globalThis.TrpgAndroidBridge = null;
+  try {
+    const upd = await bridgeMod.checkGithubReleaseUpdate({ currentVersion: '2.3.0', fetchImpl: mockFetch });
+    assert.equal(upd.hasUpdate, true);
+    assert.equal(upd.latestVersion, '2.4.0');
+    assert.equal(upd.apkAsset.expectedSha256, sampleSha);
+
+    globalThis.TrpgAndroidBridge = {
+      downloadAndInstallApk(u, f, sha) {
+        capturedInstallArgs = { u, f, sha };
+        return JSON.stringify({ ok: true, started: true, filename: f });
+      },
+    };
+    const dlRes = bridgeMod.downloadAndInstallApk(upd.apkAsset.downloadUrl, upd.apkAsset.name, upd.apkAsset.expectedSha256);
+    assert.equal(dlRes.ok, true);
+    assert.equal(capturedInstallArgs.sha, sampleSha);
+  } finally {
+    globalThis.TrpgAndroidBridge = prevBridge;
+  }
+
+  // 7. SOLO-Only Handshake Isolation when in a Multiplayer Room
+  const mpClient = mpMod.createMultiplayerClient();
+  const soloCheck = mpClient.getSnapshot();
+  assert.equal(soloCheck.soloCloudSyncAllowed, true);
+});
+
 test('5. Signed Release APK artifact & clean repository hygiene check', () => {
-  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.2.0.apk');
+  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.3.0.apk');
   assert.ok(fs.existsSync(apkPath), `Signed APK must exist at ${apkPath}`);
   const apkBuf = fs.readFileSync(apkPath);
   assert.ok(apkBuf.length > 50_000, `APK size (${apkBuf.length}) must be substantial`);
@@ -970,6 +1161,12 @@ test('5. Signed Release APK artifact & clean repository hygiene check', () => {
     apkBuf.includes(Buffer.from('APK Sig Block 42', 'ascii')),
     'APK must contain valid v2/v3 APK Signing Block ("APK Sig Block 42")',
   );
+
+  // Verify manifest has REQUEST_INSTALL_PACKAGES & zero 战争迷雾 in Android web-src
+  const manifestXml = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+  assert.ok(manifestXml.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest must declare REQUEST_INSTALL_PACKAGES for OTA update');
+  const appJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'web-src', 'app.js'), 'utf8');
+  assert.ok(!appJsSrc.includes('战争迷雾'), 'Android UI must use 底牌档案 instead of 战争迷雾');
 
   // Verify required entries inside the APK if jar is available
   const javaHome = process.env.JAVA_HOME || 'C:\\Program Files\\Microsoft\\jdk-17.0.19.10-hotspot';

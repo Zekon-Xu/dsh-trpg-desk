@@ -126,10 +126,10 @@ export const RESURRECTION_LAWS = {
 };
 
 export const LIFE_STATUS_BADGES = {
-  active: { label: '在队活跃', color: 'emerald' },
+  active: { label: '在场', color: 'slate' },
   incapacitated: { label: '重伤濒危', color: 'amber' },
   mia_exited: { label: '失踪暂离 · 可召回', color: 'cyan' },
-  turned_hostile: { label: '已叛离敌对', color: 'rose' },
+  turned_hostile: { label: '已敌对', color: 'rose' },
   dead_permanent: { label: '已阵亡 · 永久逝去', color: 'slate' },
   dead_revivable: { label: '已陨落 · 残魂待召', color: 'purple' },
 };
@@ -440,6 +440,12 @@ export function hydrateCampaignState(rawState) {
   }
   ensureBlueprintAndDossiers(state);
   ensureStandaloneCharacterShops(state);
+  if (typeof DirectorMod.ensurePerceivedLedger === 'function') {
+    DirectorMod.ensurePerceivedLedger(state);
+  }
+  if (typeof DirectorMod.ensureNpcBoard === 'function') {
+    DirectorMod.ensureNpcBoard(state);
+  }
   if (typeof WorldMapMod.ensureWorldMap === 'function') {
     WorldMapMod.ensureWorldMap(state);
   }
@@ -484,50 +490,16 @@ function applyWorldFrameworkCatalogOverrides(state) {
 }
 
 /**
- * Strips unrevealed Fog-of-War truths before rendering in Player UI!
+ * Enforces strict v2.3 perspective isolation (`viewMode: "player" | "director"`, `viewerId`).
+ * In Play Mode: only viewer's own shop & traits, perceived-only stats/items for others, zero spoiler labels!
  */
-export function maskStateForPlayer(state) {
+export function maskStateForPlayer(state, options = {}) {
+  const viewerId = options.viewerId || state?.player?.id || 'pc';
+  const viewMode = options.viewMode === 'director' || options.gmView === true ? 'director' : 'player';
   if (typeof DirectorMod.maskStateForPlayer === 'function') {
-    return DirectorMod.maskStateForPlayer(state);
+    return DirectorMod.maskStateForPlayer(state, { viewerId, viewMode });
   }
   const copy = deepClone(state);
-  const fog = copy.directorConfig?.fogOfWar || { maskHiddenSecrets: true, maskExactAffinity: true };
-
-  const maskCharacterList = (list) => {
-    if (!Array.isArray(list)) return;
-    for (const ch of list) {
-      if (!ch || typeof ch !== 'object') continue;
-      ch.attitudeTag = describeObservedAttitude(ch);
-      if (fog.maskHiddenSecrets !== false) {
-        if (Array.isArray(ch.hiddenSecrets)) {
-          ch.hiddenSecrets = ch.hiddenSecrets.map((s) => (s.revealed
-            ? s
-            : {
-                id: s.id,
-                category: s.category || 'identity',
-                hint: s.hint || '存在未解疑点',
-                revealed: false,
-                maskedLabel: '🔒 未知底牌 · 需互动/试探/检定揭开',
-              }));
-        }
-        if (copy.directorConfig?.partyEcology !== 'pure-coop' && ch.faction && ch.faction !== 'ally' && !ch.factionRevealed) {
-          ch.apparentFaction = '立场待甄别（迷雾中）';
-          delete ch.faction;
-        }
-      }
-      if (fog.maskExactAffinity && ch.relationship) {
-        ch.relationship = {
-          stage: ch.relationship.stage,
-          assistBonus: ch.relationship.assistBonus,
-          memories: ch.relationship.memories || [],
-          masked: true,
-        };
-      }
-    }
-  };
-
-  maskCharacterList(copy.party);
-  maskCharacterList(copy.npcs);
   return copy;
 }
 
@@ -1495,8 +1467,16 @@ export const TRPG_GM_TOOLS = [
         properties: {
           action: {
             type: 'string',
-            enum: ['scene', 'character', 'clue', 'clock', 'flag', 'log', 'blueprint', 'reveal', 'forge_world', 'squad_split', 'deception', 'register_event', 'social_skill', 'map_action', 'ending'],
+            enum: ['scene', 'character', 'clue', 'clock', 'flag', 'log', 'blueprint', 'reveal', 'forge_world', 'squad_split', 'deception', 'register_event', 'social_skill', 'map_action', 'update_perceived', 'npc_upsert', 'trait_draft', 'ending'],
           },
+          viewerId: { type: 'string' },
+          npcId: { type: 'string' },
+          triggerReason: { type: 'string' },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          knownRole: { type: 'string' },
+          items: { type: 'array', items: { type: 'string' } },
+          abilities: { type: 'array', items: { type: 'object' } },
           destinationId: { type: 'string' },
           locationId: { type: 'string' },
           realmId: { type: 'string' },
@@ -2257,6 +2237,46 @@ export function executeStandaloneGmTool(state, toolName, rawArgs = {}) {
       return { mutated: false, pausedForManualRoll: false, outputText: '世界地图引擎模块尚未就绪。' };
     }
 
+    if (action === 'update_perceived') {
+      if (typeof DirectorMod.updatePerceivedSheet === 'function') {
+        const res = DirectorMod.updatePerceivedSheet(state, {
+          viewerId: args.viewerId || state.player?.id || 'pc',
+          targetActorId: args.targetActorId || args.actor || args.id,
+          knownRole: args.knownRole || args.role,
+          attributes: args.attributes,
+          hp: args.hp,
+          maxHp: args.maxHp,
+          qi: args.qi,
+          maxQi: args.maxQi,
+          items: args.items,
+          abilities: args.abilities,
+          note: args.note || args.text,
+          source: args.source || 'dialogue',
+        });
+        return { mutated: true, pausedForManualRoll: false, outputText: JSON.stringify(res) };
+      }
+      return { mutated: false, pausedForManualRoll: false, outputText: '认知账本模块尚未就绪。' };
+    }
+
+    if (action === 'npc_upsert') {
+      if (typeof DirectorMod.upsertNpc === 'function') {
+        const npc = DirectorMod.upsertNpc(state, args);
+        return { mutated: true, pausedForManualRoll: false, outputText: `已登记/更新世界 NPC「${npc?.name || args.name || 'NPC'}」。` };
+      }
+      return { mutated: false, pausedForManualRoll: false, outputText: 'NPC 看板模块尚未就绪。' };
+    }
+
+    if (action === 'trait_draft') {
+      if (typeof TraitsMod.drawMidGameTraitChoices === 'function') {
+        const draft = TraitsMod.drawMidGameTraitChoices(state, args.actor || args.targetActorId || 'pc', {
+          count: 3,
+          triggerReason: args.triggerReason || args.reason || '局中词条觉醒',
+        });
+        return { mutated: true, pausedForManualRoll: false, outputText: JSON.stringify(draft) };
+      }
+      return { mutated: false, pausedForManualRoll: false, outputText: '局中词条抽卡模块尚未就绪。' };
+    }
+
     if (action === 'ending') {
       ensureBlueprintAndDossiers(state);
       const endingId = args.endingId || 'heroic';
@@ -2634,6 +2654,92 @@ export function simulateOffscreenCompanionsInApp(state, rng = undefined) {
     state.scene.offscreenNarratives = items;
   }
   return items;
+}
+
+export function verifyDirectorPinInApp(state, pin) {
+  hydrateCampaignState(state);
+  if (typeof DirectorMod.verifyDirectorPin === 'function') {
+    return DirectorMod.verifyDirectorPin(state, pin);
+  }
+  return { ok: String(pin || '').trim() === 'trpg2026', viewMode: 'director' };
+}
+
+export function setDirectorPinInApp(state, newPin, currentPin) {
+  hydrateCampaignState(state);
+  if (typeof DirectorMod.setDirectorPin === 'function') {
+    return DirectorMod.setDirectorPin(state, newPin, currentPin);
+  }
+  return { ok: true };
+}
+
+export function updatePerceivedSheetInApp(state, spec = {}) {
+  hydrateCampaignState(state);
+  return DirectorMod.updatePerceivedSheet(state, spec);
+}
+
+export function adjustPerceivedVitalInApp(state, spec = {}) {
+  hydrateCampaignState(state);
+  return DirectorMod.adjustPerceivedVital(state, spec);
+}
+
+export function listNpcsInApp(state) {
+  hydrateCampaignState(state);
+  return Array.isArray(state.npcs) ? state.npcs : [];
+}
+
+export function interactWithNpcInApp(state, spec = {}, rng = undefined) {
+  hydrateCampaignState(state);
+  return DirectorMod.interactWithNpc(state, spec, rng);
+}
+
+export function rollOpeningTraitsInApp(count = 3, opts = {}, rng = undefined) {
+  if (typeof TraitsMod.rollOpeningTraits === 'function') {
+    return TraitsMod.rollOpeningTraits(count, opts, rng);
+  }
+  return rollCharacterTraits(count, opts, rng);
+}
+
+export function drawMidGameTraitChoicesInApp(state, actorId = 'pc', opts = {}, rng = undefined) {
+  hydrateCampaignState(state);
+  return TraitsMod.drawMidGameTraitChoices(state, actorId, opts, rng);
+}
+
+export function rerollTraitDraftInApp(state, actorId = 'pc', opts = {}, rng = undefined) {
+  hydrateCampaignState(state);
+  return TraitsMod.rerollTraitDraft(state, actorId, opts, rng);
+}
+
+export function claimTraitDraftChoiceInApp(state, actorId = 'pc', traitId) {
+  hydrateCampaignState(state);
+  return TraitsMod.claimTraitDraftChoice(state, actorId, traitId);
+}
+
+export function getPendingTraitDraftInApp(state, actorId = 'pc') {
+  hydrateCampaignState(state);
+  if (typeof TraitsMod.getPendingTraitDraft === 'function') {
+    return TraitsMod.getPendingTraitDraft(state, actorId);
+  }
+  return state.traitDrafts?.[actorId] || null;
+}
+
+export function setActorAutopilotInApp(state, actorId, spec = {}) {
+  hydrateCampaignState(state);
+  return DirectorMod.setActorAutopilot(state, actorId, spec);
+}
+
+export function generateConservativeAutopilotActionInApp(state, actorId) {
+  hydrateCampaignState(state);
+  return DirectorMod.generateConservativeAutopilotAction(state, actorId);
+}
+
+export function recordAwayDigestEntryInApp(state, spec = {}) {
+  hydrateCampaignState(state);
+  return DirectorMod.recordAwayDigestEntry(state, spec);
+}
+
+export function consumeAwayDigestInApp(state, actorId, opts = {}) {
+  hydrateCampaignState(state);
+  return DirectorMod.consumeAwayDigest(state, actorId, opts);
 }
 
 export { DirectorMod, EconomyMod, PresetsMod, TraitsMod, WorldMapMod };

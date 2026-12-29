@@ -1,5 +1,5 @@
 /**
- * TRPG Desk Desktop v2.2.0 — Top Dual-Backend Connection Bar, Hybrid Offline Continuity & Appearance Tuner
+ * TRPG Desk Desktop v2.3.0 — Top Dual-Backend Connection Bar, Solo Hybrid Continuity & Appearance Tuner
  *
  * Mounted automatically inside the Standalone Desktop Application window.
  * Supports:
@@ -58,11 +58,16 @@
 
   let shellState = {
     status: null,
-    drawerMode: null, // null | 'local' | 'remote' | 'appearance'
+    drawerMode: null, // null | 'local' | 'remote' | 'appearance' | 'update' | 'vault'
     selectedProviderId: 'deepseek',
+    selectedDshProviderId: '',
     feedbackText: '',
     lastBannerTimestamp: '',
     dismissedBannerAt: '',
+    updateInfo: null,
+    updateBusy: false,
+    vaultSlots: [],
+    vaultTarget: '',
     appearance: loadSavedAppearance(),
   };
 
@@ -179,7 +184,7 @@
       root.innerHTML = `
         <div class="trpg-desktop-bar__inner">
           <div class="trpg-desktop-brand">
-            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.2.0</span>
+            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.3.0</span>
             <span>正在连接桌面双模宿主引擎…</span>
           </div>
         </div>
@@ -242,14 +247,23 @@
       drawerBodyHtml = renderRemoteDrawerHtml(st);
     } else if (shellState.drawerMode === 'appearance') {
       drawerBodyHtml = renderAppearanceDrawerHtml();
+    } else if (shellState.drawerMode === 'update') {
+      drawerBodyHtml = renderUpdateDrawerHtml(st);
+    } else if (shellState.drawerMode === 'vault') {
+      drawerBodyHtml = renderVaultDrawerHtml();
     } else if (shellState.drawerMode === 'local') {
       drawerBodyHtml = renderLocalDrawerHtml(st);
     }
 
+    const upd = shellState.updateInfo;
+    const hasNewVer = Boolean(upd && upd.hasUpdate && upd.latestVersion);
+    const updateBtnLabel = hasNewVer ? `🔄 发现新版 v${escapeHtml(upd.latestVersion)}` : '🔄 检查更新';
+    const updateBtnClass = hasNewVer ? 'trpg-desktop-btn trpg-desktop-btn--amber' : 'trpg-desktop-btn';
+
     root.innerHTML = `
       <div class="trpg-desktop-bar__inner">
         <div class="trpg-desktop-brand">
-          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.2.0')}</span>
+          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.3.0')}</span>
         </div>
 
         <div class="trpg-desktop-seg" role="tablist" aria-label="引擎后端运行模式切换">
@@ -267,6 +281,12 @@
 
         <div class="trpg-desktop-tools">
           ${statusPillHtml}
+          <button type="button" class="trpg-desktop-btn" data-desktop-act="toggle-vault-drawer" title="多槽位云端存档库与平行时空分支">
+            💾 云端存档库
+          </button>
+          <button type="button" class="${updateBtnClass}" data-desktop-act="toggle-update-drawer" title="从 GitHub Releases 一键在线检查并更新桌面版">
+            ${updateBtnLabel}
+          </button>
           <button type="button" class="trpg-desktop-btn" data-desktop-act="toggle-appearance-drawer" title="字号、字体与星空毛玻璃通透度调节">
             🎨 外观 (${shellState.appearance.fontSize}px)
           </button>
@@ -282,6 +302,96 @@
     `;
 
     bindBarEvents(root);
+  }
+
+  function renderVaultDrawerHtml() {
+    const slots = Array.isArray(shellState.vaultSlots) ? shellState.vaultSlots : [];
+    const target = shellState.vaultTarget || '本机存档库';
+
+    const slotRows = slots.length > 0
+      ? slots.slice(0, 12).map((s) => {
+          const kindBadge = s.slotKind === 'parallel-branch'
+            ? '🌿 平行时空'
+            : (s.slotKind === 'auto-sync' ? '☁ 自动同步' : '💾 手动存档');
+          return `
+            <div class="trpg-desktop-status-msg" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong>${kindBadge}</strong> · ${escapeHtml(s.label || s.title || s.slotId)}
+                <span style="opacity:0.8;">(${escapeHtml(s.sceneTitle || '未命名场景')} · 修订 #${escapeHtml(String(s.revision || 1))}${s.branchName ? ` · ${escapeHtml(s.branchName)}` : ''})</span>
+              </div>
+              <div class="trpg-desktop-row">
+                <button type="button" class="trpg-desktop-btn" data-vault-download="${escapeHtml(s.slotId)}">⬇️ 下载到本地离线玩</button>
+                <button type="button" class="trpg-desktop-btn" data-vault-delete="${escapeHtml(s.slotId)}">🗑 删除</button>
+              </div>
+            </div>
+          `;
+        }).join('')
+      : '<div class="trpg-desktop-note">当前存档库暂无槽位，可点击上方按钮立即备份当前单人进度！</div>';
+
+    return `
+      <div class="trpg-desktop-drawer__grid">
+        <div class="trpg-desktop-card">
+          <h4>
+            <span>💾 云端存档库（多槽位 & 平行时空分支 · ${escapeHtml(target)}）</span>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="close-drawer">收起</button>
+          </h4>
+          <div class="trpg-desktop-row" style="margin-bottom:8px;">
+            <input id="dt-vault-label" class="trpg-desktop-input" type="text" placeholder="可选备注（如：失物仓库分支前）" style="min-width:210px;" />
+            <button type="button" class="trpg-desktop-btn trpg-desktop-btn--primary" data-desktop-act="vault-snapshot">
+              📸 备份当前进度到云端槽位
+            </button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="vault-branch">
+              🌿 上传为新平行时空分支
+            </button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="vault-refresh">
+              🔄 刷新列表
+            </button>
+          </div>
+          ${slotRows}
+          ${shellState.feedbackText ? `<div class="trpg-desktop-status-msg">${escapeHtml(shellState.feedbackText)}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderUpdateDrawerHtml(st) {
+    const upd = shellState.updateInfo;
+    const cur = (st && st.version) || '2.3.0';
+    const hasNew = Boolean(upd && upd.hasUpdate);
+    const notesPreview = upd && upd.releaseNotes
+      ? upd.releaseNotes.slice(0, 600) + (upd.releaseNotes.length > 600 ? '…' : '')
+      : '';
+
+    return `
+      <div class="trpg-desktop-drawer__grid">
+        <div class="trpg-desktop-card">
+          <h4>
+            <span>🔄 在线检查与一键更新（GitHub Releases · 自动 SHA-256 校验）</span>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="close-drawer">收起</button>
+          </h4>
+          <div class="trpg-desktop-note">
+            当前版本：<strong>v${escapeHtml(cur)}</strong>
+            ${upd ? ` · 云端最新版本：<strong>v${escapeHtml(upd.latestVersion || cur)}</strong>（${hasNew ? '🎉 发现新版本可升级' : '✅ 已是最新版本'}）` : ' · 点击下方按钮立即检查 GitHub Releases 最新版本'}
+          </div>
+          ${notesPreview ? `<pre class="trpg-desktop-status-msg" style="white-space:pre-wrap;max-height:140px;overflow:auto;">${escapeHtml(notesPreview)}</pre>` : ''}
+          <div class="trpg-desktop-row" style="margin-top:8px;">
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="check-update-now">
+              🔍 立即检查最新版本
+            </button>
+            ${upd && upd.asset ? `
+              <button type="button" class="trpg-desktop-btn trpg-desktop-btn--primary" data-desktop-act="apply-update-now">
+                ⬇ 下载并弹出 Windows 安装向导（保留全部存档）
+              </button>
+            ` : ''}
+            ${upd && upd.releaseUrl ? `<a class="trpg-desktop-btn" href="${escapeHtml(upd.releaseUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">↗ 查看 GitHub Release 页面</a>` : ''}
+          </div>
+          <div class="trpg-desktop-note">
+            更新包下载至临时目录并通过 <code>SHA256SUMS.txt</code> 校验后自动弹出原生安装确认向导；所有存档与模型配置独立存放于操作系统用户数据目录，升级过程 100% 完整保留。
+          </div>
+          ${shellState.feedbackText ? `<div class="trpg-desktop-status-msg">${escapeHtml(shellState.feedbackText)}</div>` : ''}
+        </div>
+      </div>
+    `;
   }
 
   function renderAppearanceDrawerHtml() {
@@ -337,36 +447,40 @@
     const dataDir = (st.localEngine && st.localEngine.dataDir) || '';
     const presetCount = (st.localEngine && st.localEngine.presetCount) || 28;
 
+    const savedPresetsWithKey = Array.isArray(llm.savedPresetsWithKey) ? llm.savedPresetsWithKey : [];
+    const activePresetHasKey = savedPresetsWithKey.includes(activePresetId) || (llm.hasApiKey && activePresetId === llm.providerPreset);
+
     const providerChips = catalog.map((p) => `
       <button type="button"
-        class="trpg-desktop-chip ${p.id === activePresetId ? 'is-selected' : ''}"
+        class="trpg-desktop-chip ${!shellState.selectedDshProviderId && p.id === activePresetId ? 'is-selected' : ''}"
         data-provider-chip="${escapeHtml(p.id)}">
-        ${escapeHtml(p.label)}
+        ${escapeHtml(p.label)}${savedPresetsWithKey.includes(p.id) ? ' 🔑' : ''}
       </button>
     `).join('');
 
-    const displayBaseUrl = (preset && preset.id !== llm.providerPreset)
+    const displayBaseUrl = (preset && preset.id !== llm.providerPreset && !shellState.selectedDshProviderId)
       ? preset.baseUrl
       : (llm.baseUrl || (preset && preset.baseUrl) || 'https://api.deepseek.com/v1');
-    const displayModel = (preset && preset.id !== llm.providerPreset)
+    const displayModel = (preset && preset.id !== llm.providerPreset && !shellState.selectedDshProviderId)
       ? preset.defaultModel
-      : (llm.model || (preset && preset.defaultModel) || 'deepseek-v4.1-flash-1214');
+      : (llm.model || (preset && preset.defaultModel) || 'deepseek-chat');
     const thinkingOff = llm.thinkingMode !== 'on';
     const discovered = Array.isArray(llm.discoveredProviders) ? llm.discoveredProviders : [];
 
     const discoveredHtml = discovered.length > 0
       ? `<div class="trpg-desktop-note" style="color:#8be0ff;margin-bottom:4px;">
-           🔗 已自动识别本机 DSH <code>cordis.patch.yml</code> 模型列表（点击一键填入）：
+           🔗 <strong>上方 · 本机 DSH 真实配置目录</strong>（自动读取 <code>cordis.patch.yml</code> 与凭证引用，一键切换不丢失下方预设 Key）：
          </div>
          <div class="trpg-desktop-chips">
            ${discovered.flatMap((dp) => (Array.isArray(dp.models) ? dp.models : []).map((m) => {
              const mid = typeof m === 'string' ? m : m.id;
              const mname = (typeof m === 'object' && m && m.name) ? m.name : mid;
-             return `<button type="button" class="trpg-desktop-chip ${llm.model === mid ? 'is-selected' : ''}"
+             const isSelected = (shellState.selectedDshProviderId || llm.dshProviderId) === dp.id && llm.model === mid;
+             return `<button type="button" class="trpg-desktop-chip ${isSelected ? 'is-selected' : ''}"
                data-discovered-provider="${escapeHtml(dp.id || '')}"
                data-discovered-base="${escapeHtml(dp.baseURL || dp.baseUrl || '')}"
                data-discovered-model="${escapeHtml(mid || '')}">
-               ${escapeHtml(dp.displayName || dp.id || 'DSH')} · ${escapeHtml(mname || mid)}
+               ${escapeHtml(dp.displayName || dp.id || 'DSH')} · ${escapeHtml(mname || mid)}${isSelected ? ' ✓ 当前生效' : ''}
              </button>`;
            })).join('')}
          </div>`
@@ -394,8 +508,8 @@
           </div>
 
           <div class="trpg-desktop-field">
-            <label for="dt-llm-key">API Key（本地掩码保存 ${llm.hasApiKey ? escapeHtml(llm.apiKeyMasked) : '未配置'}）</label>
-            <input id="dt-llm-key" class="trpg-desktop-input" type="password" placeholder="${llm.hasApiKey ? `已配置 ${escapeHtml(llm.apiKeyMasked)}（不修改请留空）` : '粘贴 sk-...（Ollama 离线模式可留空）'}" />
+            <label for="dt-llm-key">API Key（按供应商分别安全保存 ${activePresetHasKey ? `· 当前预设已保存 Key ${escapeHtml(llm.apiKeyMasked || '✓')}` : '· 未配置'}）</label>
+            <input id="dt-llm-key" class="trpg-desktop-input" type="password" placeholder="${activePresetHasKey ? '已保存该供应商 Key（不修改请留空）' : '粘贴 sk-...（上方 DSH 目录或 Ollama 模式可留空）'}" />
           </div>
 
           <div class="trpg-desktop-field">
@@ -420,7 +534,7 @@
         <div class="trpg-desktop-card">
           <h4><span>📂 独立桌面版数据隔离与 28 套剧本库</span></h4>
           <div class="trpg-desktop-note">
-            当前内置标准剧本库：<strong>${escapeHtml(String(presetCount))} 套带时长标签与大世界文本地图的动态世界观剧本（#1 默认旗舰《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》+ 20 套跨题材世界 + #22–#28 七大桌游豪华专场）</strong> + 🗺 自由探索与副本邀约判定 + 📡 多视角平行旁白 + 12 大热插拔桌游模块 + 4,010+ 词条 + 改名/删除存档与单幕撤回。<br/>
+            当前内置标准剧本库：<strong>${escapeHtml(String(presetCount))} 套带时长标签、大世界文本地图与鲜活 NPC 看板的动态世界观剧本（#1 默认旗舰《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》+ 20 套跨题材世界 + #22–#28 七大桌游豪华专场）</strong> + 🎭 严格游玩视角隔离与 🔒 密码导演模式 + 🧑‍🤝‍🧑 NPC 支线与交易 + ✨ 局中三选一词条觉醒 + 🗺 自由探索与副本邀约 + 📡 多视角平行旁白。<br/>
             存档独立保存在操作系统用户数据目录（连接远端服务端时自动上云托管，断网自动回退本地续玩）：
           </div>
           <div class="trpg-desktop-field" style="margin-top:8px;">
@@ -479,7 +593,7 @@
             </button>
           </div>
           <div class="trpg-desktop-note">
-            <strong>动态前后端无缝续接机制</strong>：① 连上服务端自动将本地存档同步上云并交由服务端托管运行（本地实时镜像热备）；② 若网络中断，自动无缝切回本机离线续玩不卡顿；③ 重连恢复时，服务端<strong>先自动备份云端旧档</strong>至 <code>backups/</code>，再采用本机离线最新进度无缝接管续跑！
+            <strong>单人动态前后端无缝续接机制（仅限单人存档）</strong>：① 连上服务端自动将<strong>单人</strong>本地存档同步上云并交由服务端托管运行（本地实时镜像热备），多人联机房间保持独立会话绝不覆盖单人云档；② 若网络中断，单人存档自动无缝切回本机离线续玩不卡顿；③ 重连恢复时，服务端<strong>先自动备份云端旧档</strong>至 <code>backups/</code>，再采用本机离线最新进度无缝接管续跑！
           </div>
           ${probe ? `<div class="trpg-desktop-status-msg">✅ 最近测速：${escapeHtml(probe.httpBase)} · 延迟 ${probe.latencyMs}ms · 版本 v${escapeHtml(probe.version)} · 活跃房间 ${probe.roomCount}</div>` : ''}
           ${lastSync ? `<div class="trpg-desktop-status-msg">🔄 最近云同步：已同步 ${lastSync.totalSynced} 个跑团存档（离线续接覆盖 ${lastSync.adoptedOfflineCount || 0} 个）</div>` : ''}
@@ -544,16 +658,19 @@
         const pId = btn.getAttribute('data-discovered-provider') || '';
         const bUrl = btn.getAttribute('data-discovered-base') || '';
         const mId = btn.getAttribute('data-discovered-model') || '';
+        shellState.selectedDshProviderId = pId;
         if (pId) shellState.selectedProviderId = pId;
         const baseInput = root.querySelector('#dt-llm-base');
         const modelInput = root.querySelector('#dt-llm-model');
         if (baseInput && bUrl) baseInput.value = bUrl;
         if (modelInput && mId) modelInput.value = mId;
+        showDesktopToast(`已选中 DSH 目录模型：${mId}（点击保存即刻切换）`, 'info');
       });
     });
 
     root.querySelectorAll('[data-provider-chip]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        shellState.selectedDshProviderId = '';
         shellState.selectedProviderId = btn.getAttribute('data-provider-chip');
         shellState.feedbackText = '';
         renderBar(root);
@@ -564,6 +681,49 @@
       btn.addEventListener('click', () => {
         const input = root.querySelector('#dt-remote-url');
         if (input) input.value = btn.getAttribute('data-saved-remote') || '';
+      });
+    });
+
+    root.querySelectorAll('[data-vault-download]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slotId = btn.getAttribute('data-vault-download') || '';
+        btn.setAttribute('data-busy', 'true');
+        try {
+          const res = await desktopFetchJson('/api/desktop/vault/download', {
+            method: 'POST',
+            body: JSON.stringify({ slotId }),
+          });
+          shellState.feedbackText = res.message || '⬇️ 已下载存档到本地，可离线续玩！';
+          showDesktopToast(shellState.feedbackText, 'ok');
+          renderBar(root);
+          triggerMainAppRefresh();
+        } catch (err) {
+          shellState.feedbackText = `⚠ ${err.message}`;
+          showDesktopToast(shellState.feedbackText, 'err');
+          renderBar(root);
+        } finally {
+          btn.removeAttribute('data-busy');
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-vault-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slotId = btn.getAttribute('data-vault-delete') || '';
+        btn.setAttribute('data-busy', 'true');
+        try {
+          await desktopFetchJson(`/api/desktop/vault/${encodeURIComponent(slotId)}`, {
+            method: 'DELETE',
+          });
+          showDesktopToast('已删除云端存档槽位', 'ok');
+          const list = await desktopFetchJson('/api/desktop/vault', { method: 'GET' });
+          shellState.vaultSlots = list.slots || [];
+          renderBar(root);
+        } catch (err) {
+          showDesktopToast(`删除失败：${err.message}`, 'err');
+        } finally {
+          btn.removeAttribute('data-busy');
+        }
       });
     });
 
@@ -587,6 +747,78 @@
 
           if (act === 'toggle-appearance-drawer') {
             shellState.drawerMode = shellState.drawerMode === 'appearance' ? null : 'appearance';
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'toggle-vault-drawer' || act === 'vault-refresh') {
+            if (act === 'toggle-vault-drawer') {
+              shellState.drawerMode = shellState.drawerMode === 'vault' ? null : 'vault';
+            }
+            shellState.feedbackText = '';
+            renderBar(root);
+            if (shellState.drawerMode === 'vault') {
+              const list = await desktopFetchJson('/api/desktop/vault', { method: 'GET' });
+              shellState.vaultSlots = list.slots || [];
+              shellState.vaultTarget = list.vaultTarget || '';
+              if (act === 'vault-refresh') showDesktopToast(`已刷新存档库（共 ${shellState.vaultSlots.length} 个槽位）`, 'ok');
+              renderBar(root);
+            }
+            return;
+          }
+
+          if (act === 'vault-snapshot' || act === 'vault-branch') {
+            const labelEl = root.querySelector('#dt-vault-label');
+            const label = labelEl ? labelEl.value.trim() : '';
+            const mode = act === 'vault-branch' ? 'branch' : 'snapshot';
+            const res = await desktopFetchJson('/api/desktop/vault/upload', {
+              method: 'POST',
+              body: JSON.stringify({ mode, label, branchName: label || undefined }),
+            });
+            shellState.feedbackText = res.message || '✅ 上传云端存档成功！';
+            showDesktopToast(shellState.feedbackText, 'ok');
+            const list = await desktopFetchJson('/api/desktop/vault', { method: 'GET' });
+            shellState.vaultSlots = list.slots || [];
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'toggle-update-drawer') {
+            shellState.drawerMode = shellState.drawerMode === 'update' ? null : 'update';
+            shellState.feedbackText = '';
+            renderBar(root);
+            if (shellState.drawerMode === 'update' && !shellState.updateInfo) {
+              const info = await desktopFetchJson('/api/desktop/update/check', { method: 'GET' });
+              shellState.updateInfo = info;
+              showDesktopToast(info.hasUpdate ? `发现新版本 v${info.latestVersion}` : `当前已是最新版本 v${info.currentVersion}`, 'ok');
+              renderBar(root);
+            }
+            return;
+          }
+
+          if (act === 'check-update-now') {
+            shellState.feedbackText = '正在连接 GitHub Releases 检查最新版本…';
+            renderBar(root);
+            const info = await desktopFetchJson('/api/desktop/update/check', { method: 'GET' });
+            shellState.updateInfo = info;
+            shellState.feedbackText = info.hasUpdate
+              ? `🎉 发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}），可一键下载安装！`
+              : `✅ 当前 v${info.currentVersion} 已是最新版本。`;
+            showDesktopToast(shellState.feedbackText, 'ok');
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'apply-update-now') {
+            shellState.feedbackText = '正在下载更新包并校验 SHA-256，请稍候…';
+            showDesktopToast('正在下载并校验桌面更新包…', 'info');
+            renderBar(root);
+            const res = await desktopFetchJson('/api/desktop/update/apply', {
+              method: 'POST',
+              body: '{}',
+            });
+            shellState.feedbackText = res.message || `✅ 已下载 v${res.targetVersion} 并启动更新向导！`;
+            showDesktopToast(shellState.feedbackText, 'ok');
             renderBar(root);
             return;
           }
@@ -679,7 +911,8 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                providerPreset: shellState.selectedProviderId || 'deepseek',
+                providerPreset: shellState.selectedDshProviderId ? 'custom' : (shellState.selectedProviderId || 'deepseek'),
+                dshProviderId: shellState.selectedDshProviderId || '',
                 baseUrl: baseUrl.trim(),
                 model: model.trim(),
                 apiKey: apiKey.trim(),
@@ -751,8 +984,13 @@
       const prevSyncStatus = shellState.status && shellState.status.syncStatus;
       const status = await desktopFetchJson('/api/desktop/status', { method: 'GET' });
       shellState.status = status;
-      if (status.localEngine && status.localEngine.llm && status.localEngine.llm.providerPreset) {
-        shellState.selectedProviderId = status.localEngine.llm.providerPreset;
+      if (status.localEngine && status.localEngine.llm) {
+        if (status.localEngine.llm.dshProviderId) {
+          shellState.selectedDshProviderId = status.localEngine.llm.dshProviderId;
+        }
+        if (status.localEngine.llm.providerPreset) {
+          shellState.selectedProviderId = status.localEngine.llm.providerPreset;
+        }
       }
       renderBar(root);
       if (prevSyncStatus && prevSyncStatus !== status.syncStatus) {
@@ -769,10 +1007,34 @@
     renderBar(root);
     refreshDesktopStatus(root);
 
+    // Silent non-blocking GitHub Release update check after initial mount
+    setTimeout(() => {
+      desktopFetchJson('/api/desktop/update/check', { method: 'GET' })
+        .then((info) => {
+          shellState.updateInfo = info;
+          if (info && info.hasUpdate) {
+            renderBar(root);
+          }
+        })
+        .catch(() => {});
+    }, 3500);
+
     // Poll continuity status every 5s when remote mode is active so auto-reconnect & detach banners update live
     setInterval(() => {
       if (shellState.status && shellState.status.mode === 'remote') {
         refreshDesktopStatus(root);
+
+    // Silent non-blocking GitHub Release update check after initial mount
+    setTimeout(() => {
+      desktopFetchJson('/api/desktop/update/check', { method: 'GET' })
+        .then((info) => {
+          shellState.updateInfo = info;
+          if (info && info.hasUpdate) {
+            renderBar(root);
+          }
+        })
+        .catch(() => {});
+    }, 3500);
       }
     }, 5000);
 

@@ -31,15 +31,17 @@ public final class TrpgExportProvider extends ContentProvider {
         if (ctx == null || uri == null) {
             throw new FileNotFoundException("Invalid context or URI");
         }
+        java.util.List<String> segments = uri.getPathSegments();
+        boolean isUpdateApk = segments != null && segments.size() >= 2 && "updates".equals(segments.get(0));
         String rawSegment = uri.getLastPathSegment();
         if (rawSegment == null || rawSegment.trim().isEmpty()) {
             throw new FileNotFoundException("Missing export filename");
         }
         String safeName = rawSegment.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
-        File exportsDir = new File(ctx.getFilesDir(), "exports");
-        File target = new File(exportsDir, safeName);
+        File baseDir = new File(ctx.getFilesDir(), isUpdateApk ? "updates" : "exports");
+        File target = new File(baseDir, safeName);
         try {
-            String dirCanonical = exportsDir.getCanonicalPath();
+            String dirCanonical = baseDir.getCanonicalPath();
             String fileCanonical = target.getCanonicalPath();
             if (!fileCanonical.startsWith(dirCanonical + File.separator)) {
                 throw new FileNotFoundException("Blocked path traversal");
@@ -86,6 +88,12 @@ public final class TrpgExportProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        if (uri != null) {
+            String seg = uri.getLastPathSegment();
+            if (seg != null && seg.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+                return "application/vnd.android.package-archive";
+            }
+        }
         return "application/json";
     }
 

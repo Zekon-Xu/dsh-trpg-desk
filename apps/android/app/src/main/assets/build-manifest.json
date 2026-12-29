@@ -1,14 +1,14 @@
 {
   "appName": "TRPG Desk · 跑团台独立版",
   "packageName": "io.github.zekonxu.trpgdesk",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "usingStubs": false,
   "webFileCount": 7,
   "bundledSystems": [
     {
       "module": "director-config.js",
       "stub": false,
-      "bytes": 221806
+      "bytes": 262845
     },
     {
       "module": "items-economy-skills.js",
@@ -18,12 +18,12 @@
     {
       "module": "world-presets.js",
       "stub": false,
-      "bytes": 875869
+      "bytes": 931357
     },
     {
       "module": "traits-werewolf.js",
       "stub": false,
-      "bytes": 223625
+      "bytes": 234644
     },
     {
       "module": "world-map.js",

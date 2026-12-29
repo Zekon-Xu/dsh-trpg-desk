@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * TRPG Desk Desktop v2.2.0 — Dual-Backend Standalone Desktop Host (local-host.mjs)
+ * TRPG Desk Desktop v2.3.0 — Dual-Backend Standalone Desktop Host (local-host.mjs)
  *
  * Runs 100% independently of DeepSeek Harness:
  *   1. Local Embedded Mega-Engine Mode ("local"):
@@ -27,9 +27,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkDesktopUpdate, applyDesktopUpdate } from './updater.mjs';
 
 export const DESKTOP_APP_NAME = 'trpg-desk-desktop';
-export const DESKTOP_APP_VERSION = '2.2.0';
+export const DESKTOP_APP_VERSION = '2.3.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,12 +40,12 @@ export const DESKTOP_PROVIDER_CATALOG = [
     id: 'deepseek',
     label: 'DeepSeek 官方开放平台',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-v4.1-flash-1214',
-    models: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash'],
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
     requiresApiKey: true,
     supportsBalance: true,
     portalUrl: 'https://platform.deepseek.com/api_keys',
-    hint: '默认推荐 DeepSeek-V4.1-Flash-1214 / DeepSeek-V4.1-Flash + 关闭深度思考（off），点击跑团选项秒出下一拍剧情。',
+    hint: 'DeepSeek 官方接口默认推荐 deepseek-chat（DeepSeek 官方最新对话模型 · 关闭思考极速）；深度思考可选 deepseek-reasoner，切换时不丢失已存 Key。',
   },
   {
     id: 'siliconflow',
@@ -374,7 +375,7 @@ function injectDesktopShellIntoHtml(rawHtml) {
   if (/<title>[\s\S]*?<\/title>/i.test(html)) {
     html = html.replace(
       /<title>[\s\S]*?<\/title>/i,
-      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.2.0</title>',
+      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.3.0</title>',
     );
   }
 
@@ -528,7 +529,26 @@ export async function createDesktopHost(options = {}) {
 
   const rawGatewaySockets = new Set();
   const activeWsTunnelSockets = new Set();
+  // Lightweight per-session read cache for multiplayer rooms (strictly isolated from solo cloud saves!)
+  const multiplayerSessionCache = new Map();
   let reconnectingInFlight = false;
+
+  /**
+   * Determines whether a room belongs to SOLO single-player gameplay.
+   * Per v2.3.0 continuity rules, Cloud<->Local Auto-Sync (/api/sync/handshake) applies
+   * STRICTLY to SOLO rooms ONLY; multiplayer rooms run per-session without overwriting solo saves.
+   */
+  function isSoloRoomRecord(room) {
+    if (!room || typeof room !== 'object') return false;
+    if (room.isMultiplayer === true || room.sessionType === 'multiplayer') return false;
+    if (room.state && (room.state.isMultiplayer === true || (room.state.flags && room.state.flags.multiplayerSession === true))) {
+      return false;
+    }
+    const members = Array.isArray(room.members) ? room.members : [];
+    if (members.length > 1) return false;
+    if (typeof room.memberCount === 'number' && room.memberCount > 1) return false;
+    return true;
+  }
 
   function closeActiveWsTunnels() {
     for (const sock of activeWsTunnelSockets) {
@@ -668,8 +688,10 @@ export async function createDesktopHost(options = {}) {
       ? Array.from(localEngine.store.rooms.values())
       : [];
 
-    const campaignsPayload = localRooms
-      .filter((r) => r && r.state && typeof r.state === 'object')
+    const soloLocalRooms = localRooms.filter((r) => r && r.state && typeof r.state === 'object' && isSoloRoomRecord(r));
+    const skippedMultiplayerCount = localRooms.filter((r) => r && r.state && !isSoloRoomRecord(r)).length;
+
+    const campaignsPayload = soloLocalRooms
       .map((room) => {
         const campaignId = room.originCampaignId
           || (room.state.campaign && room.state.campaign.id)
@@ -679,6 +701,7 @@ export async function createDesktopHost(options = {}) {
           campaignId,
           roomCode: meta.roomCode || room.roomCode,
           gmMode: room.gmMode || 'server-engine',
+          sessionType: 'solo',
           revision: Number(room.state.revision || 1),
           updatedAt: room.state.updatedAt || room.updatedAt || new Date().toISOString(),
           localOfflineDirty: Boolean(meta.localOfflineDirty),
@@ -740,7 +763,9 @@ export async function createDesktopHost(options = {}) {
         const summary = {
           syncedAt: new Date().toISOString(),
           remoteUrl: endpoint.httpBase,
+          syncScope: 'solo-only',
           totalSynced: results.length,
+          skippedMultiplayerCount,
           adoptedOfflineCount: adoptedItems.length,
           results: results.map((r) => ({
             campaignId: r.campaignId,
@@ -930,12 +955,14 @@ export async function createDesktopHost(options = {}) {
         const cfg = resp.json.config || resp.json;
         return {
           providerPreset: cfg.providerPreset || cfg.providerId || 'deepseek',
+          dshProviderId: cfg.dshProviderId || '',
           baseUrl: cfg.baseUrl || cfg.baseURL || 'https://api.deepseek.com/v1',
-          model: cfg.model || 'deepseek-v4.1-flash-1214',
+          model: cfg.model || 'deepseek-chat',
           thinkingMode: cfg.thinkingMode === 'on' ? 'on' : 'off',
           reasoningEffort: cfg.reasoningEffort || 'off',
           hasApiKey: Boolean(cfg.hasApiKey || cfg.apiKeyMasked),
           apiKeyMasked: cfg.apiKeyMasked || '',
+          savedPresetsWithKey: Array.isArray(cfg.savedPresetsWithKey) ? cfg.savedPresetsWithKey : [],
           source: cfg.source || '',
           discoveredProviders: Array.isArray(resp.json.discoveredProviders)
             ? resp.json.discoveredProviders
@@ -979,7 +1006,7 @@ export async function createDesktopHost(options = {}) {
     return { endpoint, probeSummary };
   }
 
-  async function handleDesktopControlApi(req, res, pathname) {
+  async function handleDesktopControlApi(req, res, pathname, urlObj) {
     if (req.method === 'GET' && pathname === '/api/desktop/status') {
       const presetCount = await countAvailablePresets();
       const liveLlm = await queryEffectiveLocalLlmStatus();
@@ -1153,6 +1180,168 @@ export async function createDesktopHost(options = {}) {
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/desktop/vault') {
+      const remoteEp = desktopState.remoteUrl ? normalizeRemoteEndpoint(desktopState.remoteUrl) : null;
+      const targetBase = remoteEp ? remoteEp.httpBase : localInternalOrigin;
+      const qs = urlObj.search || '';
+      const resp = await requestJsonUrl(`${targetBase}/api/vault${qs}`, { timeoutMs: 8000 });
+      if (resp.statusCode !== 200 || !resp.json) {
+        sendJson(res, resp.statusCode || 502, resp.json || { ok: false, message: '无法读取云端存档库列表。' });
+        return;
+      }
+      sendJson(res, 200, {
+        ...resp.json,
+        vaultTarget: remoteEp ? remoteEp.httpBase : 'local',
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/desktop/vault/download') {
+      if (!requireDesktopWriteHeader(req, res)) return;
+      const body = await readJsonBody(req);
+      const slotId = String(body.slotId || '').trim();
+      if (!slotId) {
+        sendJson(res, 400, { ok: false, code: 'SLOT_ID_REQUIRED', message: '请指定要下载的存档槽位 slotId。' });
+        return;
+      }
+      const remoteEp = desktopState.remoteUrl ? normalizeRemoteEndpoint(desktopState.remoteUrl) : null;
+      const targetBase = remoteEp ? remoteEp.httpBase : localInternalOrigin;
+      const resp = await requestJsonUrl(`${targetBase}/api/vault/${encodeURIComponent(slotId)}`, { timeoutMs: 12000 });
+      if (resp.statusCode !== 200 || !resp.json || !resp.json.state) {
+        sendJson(res, resp.statusCode || 502, resp.json || { ok: false, message: '下载云端存档槽位失败。' });
+        return;
+      }
+
+      const slot = resp.json.slot || {};
+      const state = resp.json.state;
+      const campaignId = slot.campaignId || (state.campaign && state.campaign.id) || `vault-${slotId.slice(0, 8)}`;
+      const localRoomCode = (syncMeta.campaigns[campaignId] && syncMeta.campaigns[campaignId].roomCode)
+        || `VL${crypto.randomBytes(2).toString('hex').toUpperCase()}`.slice(0, 6);
+
+      mirrorRemoteRoomLocally({
+        roomCode: localRoomCode,
+        state,
+        clientId: syncMeta.clientId,
+        nickname: desktopState.nickname,
+        originCampaignId: campaignId,
+      });
+
+      syncMeta.campaigns[campaignId] = {
+        ...(syncMeta.campaigns[campaignId] || {}),
+        campaignId,
+        roomCode: localRoomCode,
+        branchedFromSlotId: slotId,
+        localOfflineDirty: false,
+        updatedAt: new Date().toISOString(),
+      };
+      persistSyncMeta();
+
+      sendJson(res, 200, {
+        ok: true,
+        slot,
+        campaignId,
+        roomCode: localRoomCode,
+        branchedFromSlotId: slotId,
+        message: `⬇️ 已下载存档「${slot.label || slot.title || slotId}」(修订 #${state.revision || 1}) 到本机，可离线继续游玩并随时上传为新平行时空分支！`,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/desktop/vault/upload') {
+      if (!requireDesktopWriteHeader(req, res)) return;
+      const body = await readJsonBody(req);
+      const remoteEp = desktopState.remoteUrl ? normalizeRemoteEndpoint(desktopState.remoteUrl) : null;
+      const targetBase = remoteEp ? remoteEp.httpBase : localInternalOrigin;
+
+      const localRooms = localEngine.store && localEngine.store.rooms
+        ? Array.from(localEngine.store.rooms.values()).filter((r) => r && r.state && isSoloRoomRecord(r))
+        : [];
+      const wantedCode = body.roomCode ? String(body.roomCode).trim().toUpperCase() : '';
+      const targetRoom = (wantedCode && localRooms.find((r) => r.roomCode === wantedCode))
+        || localRooms.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+
+      if (!targetRoom || !targetRoom.state) {
+        sendJson(res, 404, { ok: false, code: 'NO_LOCAL_SOLO_SAVE', message: '本机暂无可上传的单人跑团存档。' });
+        return;
+      }
+
+      const campaignId = targetRoom.originCampaignId
+        || (targetRoom.state.campaign && targetRoom.state.campaign.id)
+        || `room-${targetRoom.roomCode}`;
+      const meta = syncMeta.campaigns[campaignId] || {};
+      const uploadMode = body.mode === 'branch' ? 'branch' : 'snapshot';
+      const parentSlotId = body.parentSlotId || meta.branchedFromSlotId || '';
+
+      const resp = await requestJsonUrl(`${targetBase}/api/vault/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: targetRoom.state,
+          campaignId,
+          label: body.label || (uploadMode === 'branch' ? '桌面平行时空分支' : '桌面手动云端备份'),
+          branchName: body.branchName || (uploadMode === 'branch' ? `平行时空-${new Date().toISOString().slice(5, 16).replace('T', ' ')}` : '主时间线'),
+          parentSlotId: parentSlotId || undefined,
+          slotKind: uploadMode === 'branch' ? 'parallel-branch' : 'manual-save',
+          sourceDevice: 'desktop-standalone',
+          mode: uploadMode,
+        }),
+        timeoutMs: 12000,
+      });
+
+      if (resp.statusCode < 200 || resp.statusCode >= 300 || !resp.json || resp.json.ok !== true) {
+        sendJson(res, resp.statusCode || 502, resp.json || { ok: false, message: '上传云端存档槽位失败。' });
+        return;
+      }
+
+      sendJson(res, 200, {
+        ...resp.json,
+        vaultTarget: remoteEp ? remoteEp.httpBase : 'local',
+        message: uploadMode === 'branch'
+          ? '🌿 已将当前进度上传为新的平行时空分支（原主线云档完好保留）！'
+          : '📸 已备份当前进度到云端存档库新槽位！',
+      });
+      return;
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/desktop/vault/')) {
+      if (!requireDesktopWriteHeader(req, res)) return;
+      const slotId = decodeURIComponent(pathname.slice('/api/desktop/vault/'.length));
+      const remoteEp = desktopState.remoteUrl ? normalizeRemoteEndpoint(desktopState.remoteUrl) : null;
+      const targetBase = remoteEp ? remoteEp.httpBase : localInternalOrigin;
+      const resp = await requestJsonUrl(`${targetBase}/api/vault/${encodeURIComponent(slotId)}`, {
+        method: 'DELETE',
+        timeoutMs: 8000,
+      });
+      sendJson(res, resp.statusCode || 200, resp.json || { ok: resp.statusCode === 200 });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/desktop/update/check') {
+      const result = await checkDesktopUpdate({
+        currentVersion: DESKTOP_APP_VERSION,
+        apiUrl: options.updateApiUrl,
+        repo: options.updateRepo,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/desktop/update/apply') {
+      if (!requireDesktopWriteHeader(req, res)) return;
+      const body = await readJsonBody(req);
+      const installDir = options.installDir
+        || path.resolve(bundlePaths.serverDir, '..');
+      const result = await applyDesktopUpdate({
+        currentVersion: DESKTOP_APP_VERSION,
+        apiUrl: body.apiUrl || options.updateApiUrl,
+        repo: body.repo || options.updateRepo,
+        installDir,
+        dryRun: body.dryRun === true || options.dryRunUpdate === true,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/desktop/open-data-dir') {
       if (!requireDesktopWriteHeader(req, res)) return;
       if (allowExplorerOpen) {
@@ -1252,13 +1441,23 @@ export async function createDesktopHost(options = {}) {
               if (modeTag === 'remote' && parsed && parsed.ok === true) {
                 const roomCode = parsed.roomCode || (parsed.room && parsed.room.roomCode);
                 if (roomCode && parsed.state) {
-                  mirrorRemoteRoomLocally({
-                    roomCode,
-                    state: parsed.state,
-                    playerToken: parsed.playerToken || req.headers['x-player-token'] || '',
-                    clientId: syncMeta.clientId,
-                    nickname: desktopState.nickname,
-                  });
+                  const isRemoteSolo = isSoloRoomRecord(parsed.room || { state: parsed.state, memberCount: 1 });
+                  if (isRemoteSolo) {
+                    mirrorRemoteRoomLocally({
+                      roomCode,
+                      state: parsed.state,
+                      playerToken: parsed.playerToken || req.headers['x-player-token'] || '',
+                      clientId: syncMeta.clientId,
+                      nickname: desktopState.nickname,
+                    });
+                  } else {
+                    // Multiplayer session: keep only lightweight per-session cache without overwriting solo saves!
+                    multiplayerSessionCache.set(String(roomCode).toUpperCase(), {
+                      roomCode: String(roomCode).toUpperCase(),
+                      cachedAt: new Date().toISOString(),
+                      revision: Number(parsed.state.revision || 1),
+                    });
+                  }
                 }
               } else if (modeTag === 'offline-local' && req.method !== 'GET' && req.method !== 'HEAD') {
                 const mRoom = pathname.match(/^\/api\/rooms\/([A-Za-z0-9_-]+)/);
@@ -1377,7 +1576,7 @@ export async function createDesktopHost(options = {}) {
     // 2. Serve Desktop Control Plane (/api/desktop/*)
     if (pathname.startsWith('/api/desktop/')) {
       try {
-        await handleDesktopControlApi(req, res, pathname);
+        await handleDesktopControlApi(req, res, pathname, urlObj);
       } catch (err) {
         const status = Number.isInteger(err && err.status) ? err.status : 500;
         sendJson(res, status, {

@@ -12,8 +12,11 @@
  * - Dynamic Hybrid Online/Offline Continuity (`POST /api/sync/handshake`: connect auto-sync -> disconnect auto-fallback to local offline -> reconnect server backup + adopt latest local save)
  */
 import {
+  checkGithubReleaseUpdate,
+  downloadAndInstallApk,
   exportJsonShare,
   getAppInfo,
+  installDownloadedApk,
   openExternalUrl,
   saveJsonToDevice,
   storageGetJson,
@@ -33,17 +36,22 @@ import {
   buyFromCharacterPersonalShop,
   calculateStandaloneScoreboard,
   castSocialVoteInApp,
+  claimTraitDraftChoiceInApp,
   collectLocalCampaignsForHandshake,
+  consumeAwayDigestInApp,
   createCustomWorldCampaign,
   deleteStandaloneCampaign,
   deleteStandaloneEntry,
+  drawMidGameTraitChoicesInApp,
   enterDungeonInApp,
   executeBoardGameModuleActionInApp,
   exploreCurrentLocationInApp,
+  generateConservativeAutopilotActionInApp,
   getActorTraitEffectsInApp,
   getCharacterLifeBadge,
   getCharacterShopEligibility,
   getDefaultPresetId,
+  getPendingTraitDraftInApp,
   getSceneSnapshotCount,
   getStandaloneCampaign,
   getTotalTraitsCount,
@@ -52,34 +60,43 @@ import {
   hubExchangeReviveCharacter,
   hydrateCampaignState,
   importStandaloneCampaignJson,
+  interactWithNpcInApp,
   inviteCompanionToDungeonInApp,
   launchPresetCampaign,
   listBoardGameModulesInApp,
   listBuiltInPresets,
+  listNpcsInApp,
   listShopOwners,
   listStandaloneCampaigns,
   maskStateForPlayer,
   mirrorRemoteStateToLocalStandby,
   performLocationActionInApp,
   performPlayerManualRoll,
+  recordAwayDigestEntryInApp,
   recordPlayerChoice,
   refreshCharacterPersonalShop,
   renameStandaloneCampaign,
+  rerollTraitDraftInApp,
   resetRunKeepEndings,
   resolvePokerDuelCheckInApp,
   restAtHomeInApp,
   returnToBaseInApp,
   rollCharacterTraits,
+  rollOpeningTraitsInApp,
   rollbackStandaloneScene,
   saveStandaloneCampaign,
   searchCharacterTraits,
   setActiveStandaloneCampaign,
+  setActorAutopilotInApp,
+  setDirectorPinInApp,
   simulateOffscreenCompanionsInApp,
   toggleBoardGameModuleInApp,
   travelToLocationInApp,
   travelToRealmInApp,
+  updatePerceivedSheetInApp,
   useWerewolfSkillInApp,
   verifyCompanionSheetInApp,
+  verifyDirectorPinInApp,
 } from './standalone-engine.js';
 import {
   PROVIDER_PRESETS,
@@ -212,6 +229,16 @@ const ui = {
   lastMapFeedback: '',
   lastMapPrompt: '',
   renameTargetCampaignId: '',
+  viewMode: 'player', // 'player' | 'director' (default strictly Play Mode!)
+  viewerId: 'pc',
+  lastNpcFeedback: '',
+  lastNpcPrompt: '',
+  awayDigestData: null,
+  updateInfo: null,
+  updateChecking: false,
+  updateProgress: null,
+  vaultSlots: [],
+  vaultLoading: false,
   selectedMultiChoices: new Set(),
   customChoiceDraft: '',
   chatInputDraft: '',
@@ -539,7 +566,7 @@ function renderHeader(rawState, mpSnap, llmCfg) {
   return `
     <header class="top-header">
       <div class="brand-group">
-        <div class="brand-logo" title="TRPG Desk v2.2.0">🎲</div>
+        <div class="brand-logo" title="TRPG Desk v2.3.0">🎲</div>
         <button class="campaign-picker-btn" data-action="open-campaigns-modal">
           <span class="campaign-picker-title">📚 ${esc(title)} ▾</span>
           <span class="campaign-picker-sub">${esc(sub)}</span>
@@ -547,6 +574,12 @@ function renderHeader(rawState, mpSnap, llmCfg) {
         ${rawState ? `<button class="pill-btn" data-action="open-rename-modal" data-id="${esc(rawState.campaign?.id || '')}" title="重命名当前跑团">✏️</button>` : ''}
       </div>
       <div class="header-actions">
+        <button class="pill-btn ${ui.viewMode === 'director' ? 'remote-on' : ''}" data-action="open-director-auth-modal" title="切换游玩模式 / 密码保护导演模式">
+          ${ui.viewMode === 'director' ? '🎬 导演' : '🎭 游玩'}
+        </button>
+        <button class="pill-btn ${ui.updateInfo?.hasUpdate ? 'remote-on' : ''}" data-action="open-update-modal" title="检查 GitHub Releases 在线更新">
+          🔄${ui.updateInfo?.hasUpdate ? ' 新版' : ' 更新'}
+        </button>
         <button class="pill-btn ${hybridBtnClass}" data-action="${mpSnap.hybridMode === 'offline-detached' ? 'mp-reconnect-now' : 'jump-mp-tab'}">
           ${hybridBtnText}
         </button>
@@ -1111,6 +1144,15 @@ function renderPlayerTab(rawState) {
   }
   const customStats = baseStats;
   const activeId = rawState.randomizers?.activeIdentity;
+  const viewerId = ui.viewerId || p.id || 'pc';
+  const pendingDraft = getPendingTraitDraftInApp(rawState, viewerId);
+  const partyAllies = (rawState.party || []).filter((m) => m && m.id);
+  const effectiveSkills = typeof EconomyMod.getEffectiveSkillCatalog === 'function'
+    ? (EconomyMod.getEffectiveSkillCatalog(rawState)?.skills || [])
+    : (EconomyMod.SKILL_CATALOG || []);
+  const verifySkills = effectiveSkills.filter(
+    (s) => s.canVerifySheet || /侦查|洞察|逻辑|推理|灵视|读心|感知|鉴微|审讯|识微/.test(`${s.name || ''} ${s.desc || ''}`),
+  );
 
   return `
     <div class="hud-card glow-cyan">
@@ -1174,6 +1216,70 @@ function renderPlayerTab(rawState) {
         </div>
       ` : ''}
     </div>
+
+    <div class="hud-card glow-gold">
+      <div class="section-title">
+        <span>✨ 词条觉醒抽卡（我的隐藏词条仅自己可见）</span>
+        <div style="display:flex;gap:5px">
+          <button class="btn sm primary" data-action="draw-midgame-trait">🎲 局中三选一觉醒</button>
+          <button class="btn sm" data-action="open-traits-modal" data-actor="pc">📖 词条库</button>
+        </div>
+      </div>
+      ${pendingDraft && Array.isArray(pendingDraft.choices) && pendingDraft.choices.length > 0 ? `
+        <div style="font-size:0.88em;color:#fde68a;margin-bottom:7px">
+          ⚡ 触发契机：${esc(pendingDraft.reason || '局中词条觉醒')}（剩余重随：${pendingDraft.rerollsLeft ?? 0} 次）
+          ${(pendingDraft.rerollsLeft ?? 0) > 0 ? `<button class="btn sm" style="margin-left:6px" data-action="reroll-midgame-trait">🔄 重随三选一</button>` : ''}
+        </div>
+        <div style="display:grid;gap:6px">
+          ${pendingDraft.choices.map((ch) => `
+            <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid rgba(251,191,36,0.42);display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <div style="font-weight:700;color:#fef08a">✨ ${esc(ch.name || ch.id)} <span class="badge purple">${esc(ch.rarity || ch.category || '觉醒')}</span></div>
+                <div style="font-size:0.86em;color:#cbd5e1;margin-top:2px">${esc(ch.desc || ch.effectText || '')}</div>
+              </div>
+              <button class="btn sm gold" data-action="claim-midgame-trait" data-id="${esc(ch.id)}">觉醒此词条</button>
+            </div>
+          `).join('')}
+        </div>
+      ` : `
+        <div style="font-size:0.88em;color:var(--text-muted)">
+          升级、副本通关或重大里程碑可触发「三选一词条觉醒抽卡」，也可随时点击上方按钮体验一轮局中觉醒。
+        </div>
+      `}
+    </div>
+
+    ${partyAllies.length > 0 ? `
+      <div class="hud-card glow-cyan">
+        <div class="section-title">
+          <span>🔍 技能验真 / 测谎查物（用我的技能检验他人认知档案）</span>
+          <span class="badge cyan">我的主动查验</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
+          <select id="pc-verify-target" class="select">
+            ${partyAllies.map((a) => `<option value="${esc(a.id)}">目标：${esc(a.name)}</option>`).join('')}
+          </select>
+          <select id="pc-verify-aspect" class="select">
+            <option value="items">查验随身道具 (测是否藏私)</option>
+            <option value="stats">查验真实属性战力</option>
+            <option value="allegiance">洞察真实立场动机</option>
+          </select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:6px">
+          <select id="pc-verify-skill" class="select">
+            ${verifySkills.length > 0
+              ? verifySkills.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} Lv.${rawState.skillTree?.[s.id]?.level || 0}</option>`).join('')
+              : '<option value="perception">侦查感知</option>'}
+          </select>
+          <button class="btn sm gold" data-action="verify-sheet-from-pc">🔍 发动技能验真</button>
+        </div>
+        ${Object.entries(ui.lastVerifyResultByActor || {}).slice(-2).map(([aid, vr]) => `
+          <div style="margin-top:7px;padding:7px 9px;border-radius:7px;background:rgba(15,23,42,0.75);border:1px solid ${vr.verdict === 'deception_exposed' ? 'var(--accent-rose)' : 'var(--accent-emerald)'};font-size:0.88em">
+            <div>${esc(vr.message || '')}</div>
+            ${vr.promptForGm ? `<button class="btn sm danger" style="margin-top:5px" data-action="confront-verify" data-actor="${esc(aid)}">💬 当面对质并推进剧情</button>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    ` : ''}
 
     <div class="hud-card">
       <div class="section-title"><span>🔎 线索簿 (${rawState.clues?.length || 0})</span></div>
@@ -1264,34 +1370,35 @@ function renderPartyTab(rawState, maskedState) {
     </div>
 
     ${party.length === 0 ? `
-      <div class="hud-card" style="color:var(--text-muted)">当前尚无同行伙伴登场。推进剧情或通过 AI 世界锻造将自动结识鲜活同伴！</div>
+      <div class="hud-card" style="color:var(--text-muted)">当前尚无同行人物登场。推进剧情或通过 AI 世界锻造将自动结识鲜活人物！</div>
     ` : party.map((m, idx) => {
       const rawMember = rawState.party?.[idx] || m;
-      const life = getCharacterLifeBadge(rawMember, rawState);
+      const isDirector = ui.viewMode === 'director';
+      const life = isDirector ? getCharacterLifeBadge(rawMember, rawState) : { label: m.lifeStatusLabel || '在场', color: 'slate' };
       const rel = m.relationship || {};
-      const showNumbers = !rel.masked && !rel.numericMasked;
-      const attitudeDisplay = m.attitudeTag || rel.attitudeTag || '态度友善';
-      const assistVal = rel.assistBonus ?? (typeof DirectorMod.getCompanionAssistBonus === 'function' ? DirectorMod.getCompanionAssistBonus(rawMember) : 0);
-      const traitEff = getActorTraitEffectsInApp(rawMember);
-      const hasLifeDeathBond = Boolean(traitEff.skipVerificationNeeded || (rawMember.traits || []).some((t) => (t.id || t) === 'life-and-death-bond'));
+      const showNumbers = isDirector || (!rel.masked && !rel.numericMasked);
+      const attitudeDisplay = m.impressionTag || m.attitudeTag || rel.attitudeTag || '印象：同行者（尚在了解）';
+      const assistVal = rel.assistBonus ?? (isDirector && typeof DirectorMod.getCompanionAssistBonus === 'function' ? DirectorMod.getCompanionAssistBonus(rawMember) : 0);
+      const visibleTraits = Array.isArray(m.traits) ? m.traits : [];
+      const hasLifeDeathBond = visibleTraits.some((t) => (t.id || t) === 'life-and-death-bond');
       const canHubRevive = law.allowHubRevive && (rawMember.lifeStatus === 'dead' || rawMember.lifeStatus === 'incapacitated' || rawMember.lifeStatus === 'mia_exited');
 
       return `
         <div class="hud-card glow-pink">
           <div class="section-title">
-            <span>👤 ${esc(m.name)} · <span style="font-weight:500;color:var(--accent-cyan)">${esc(m.publicRole || m.role || '同伴')}</span></span>
+            <span>👤 ${esc(m.name)} · <span style="font-weight:500;color:var(--accent-cyan)">${esc(m.publicRole || m.role || '同行者')}</span></span>
             <div style="display:flex;gap:5px;align-items:center">
-              <button class="btn sm" data-action="open-traits-modal" data-actor="${esc(rawMember.id)}">✨ 词条</button>
+              ${isDirector ? `<button class="btn sm" data-action="open-traits-modal" data-actor="${esc(rawMember.id)}">✨ 词条</button>` : ''}
               <span class="badge ${esc(life.color)}">${esc(life.label)}</span>
             </div>
           </div>
           <div class="tag-row" style="margin-bottom:7px">
             ${hasLifeDeathBond ? '<span class="badge pink">💞 生死相依 · 免验真无保留</span>' : ''}
             <span class="badge pink">💕 阶段：${esc(rel.stage || '初识')}</span>
-            <span class="badge emerald">🎲 默契援护 +${assistVal}</span>
+            ${assistVal > 0 ? `<span class="badge emerald">🎲 默契援护 +${assistVal}</span>` : ''}
             <span class="badge">${esc(attitudeDisplay)}</span>
             ${(m.apparentFaction || m.factionLabel) ? `<span class="badge amber">${esc(m.apparentFaction || m.factionLabel)}</span>` : ''}
-            ${Array.isArray(rawMember.traits) ? rawMember.traits.filter((t) => (t.id || t) !== 'life-and-death-bond').map((t) => `<span class="badge purple">✨ ${esc(t.name || t.id || t)}</span>`).join('') : ''}
+            ${visibleTraits.filter((t) => (t.id || t) !== 'life-and-death-bond').map((t) => `<span class="badge purple">✨ ${esc(t.name || t.id || t)}</span>`).join('')}
           </div>
 
           ${showNumbers ? `
@@ -1307,7 +1414,7 @@ function renderPartyTab(rawState, maskedState) {
 
           ${Array.isArray(m.hiddenSecrets) && m.hiddenSecrets.length > 0 ? `
             <div style="margin-top:8px">
-              <div style="font-size:0.9em;font-weight:600;color:#cbd5e1;margin-bottom:4px">🕵️ 迷雾档案与身份线索</div>
+              <div style="font-size:0.9em;font-weight:600;color:#cbd5e1;margin-bottom:4px">🕵️ 底牌档案与身份线索</div>
               ${m.hiddenSecrets.map((s) => `
                 <div style="padding:6px 8px;border-radius:7px;background:rgba(7,16,32,0.65);border:1px solid rgba(148,163,184,0.16);margin-bottom:4px;font-size:0.9em">
                   ${s.revealed
@@ -1338,41 +1445,20 @@ function renderPartyTab(rawState, maskedState) {
 
           ${Array.isArray(m.items) && m.items.length > 0 ? `
             <div style="margin-top:7px;font-size:0.88em;color:#cbd5e1">
-              🎒 <b>可见随身物品：</b>${esc(m.items.join('、'))}
+              🎒 <b>${isDirector ? '真实随身物品' : '我所认知的随身物品'}：</b>${esc(m.items.join('、'))}
             </div>
-          ` : ''}
+          ` : (!isDirector ? '<div style="margin-top:7px;font-size:0.85em;color:var(--text-muted)">🎒 随身物品与数值：??（可在对话中打听或切到「🛡 我的角色卡」发动技能验真）</div>' : '')}
 
-          <div style="margin-top:9px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16)">
-            <div style="font-size:0.86em;color:var(--accent-gold);font-weight:600;margin-bottom:5px">🔍 主动技能验真 / 🐺 狼人杀身份技能对目标施放</div>
-            <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:5px">
-              <select id="verify-aspect-${esc(rawMember.id)}" class="select">
-                <option value="items">查验随身道具 (看是否藏私)</option>
-                <option value="stats">查验真实属性战力</option>
-                <option value="allegiance">读心查验身份立场</option>
-              </select>
-              <select id="verify-skill-${esc(rawMember.id)}" class="select">
-                ${verifySkills.length > 0
-                  ? verifySkills.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} Lv.${rawState.skillTree?.[s.id]?.level || 0}</option>`).join('')
-                  : '<option value="perception">侦查感知</option>'}
-              </select>
-              <button class="btn sm gold" data-action="verify-sheet" data-actor="${esc(rawMember.id)}">🔍 验真</button>
-            </div>
-            ${werewolfEnabled ? `
-              <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+          ${werewolfEnabled ? `
+            <div style="margin-top:9px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16)">
+              <div style="font-size:0.86em;color:var(--accent-gold);font-weight:600;margin-bottom:5px">🐺 狼人杀身份技能对目标施放</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
                 <button class="btn sm" data-action="cast-werewolf-skill" data-skill="seer_check" data-target="${esc(rawMember.id)}">🔮 预言查验</button>
                 <button class="btn sm danger" data-action="cast-werewolf-skill" data-skill="knight_duel" data-target="${esc(rawMember.id)}">⚔ 骑士当众决斗</button>
                 <button class="btn sm emerald" data-action="cast-werewolf-skill" data-skill="guard_protect" data-target="${esc(rawMember.id)}">🛡 守卫暗夜守护</button>
               </div>
-            ` : ''}
-            ${ui.lastVerifyResultByActor[rawMember.id] ? `
-              <div style="margin-top:6px;padding:7px 9px;border-radius:7px;background:rgba(15,23,42,0.75);border:1px solid ${ui.lastVerifyResultByActor[rawMember.id].verdict === 'deception_exposed' ? 'var(--accent-rose)' : 'var(--accent-emerald)'};font-size:0.88em">
-                <div>${esc(ui.lastVerifyResultByActor[rawMember.id].message || '')}</div>
-                ${ui.lastVerifyResultByActor[rawMember.id].promptForGm ? `
-                  <button class="btn sm danger" style="margin-top:5px" data-action="confront-verify" data-actor="${esc(rawMember.id)}">💬 当面对质并推进剧情</button>
-                ` : ''}
-              </div>
-            ` : ''}
-          </div>
+            </div>
+          ` : ''}
 
           ${canHubRevive ? `
             <button class="btn emerald block" style="margin-top:9px" data-action="hub-revive" data-actor="${esc(rawMember.id)}">
@@ -1385,16 +1471,107 @@ function renderPartyTab(rawState, maskedState) {
   `;
 }
 
-function renderShopTab(rawState) {
+function renderNpcsTab(rawState, maskedState) {
+  const npcs = Array.isArray(maskedState.npcs) ? maskedState.npcs : [];
+  const locsById = new Map((rawState.worldMap?.locations || []).map((l) => [l.id, l.name]));
+  const isDirector = ui.viewMode === 'director';
+
+  return `
+    <div class="hud-card glow-cyan">
+      <div class="section-title">
+        <span>🧑‍🤝‍🧑 活态世界 NPC 与支线看板 (${npcs.length})</span>
+        <span class="badge emerald">自由交互 · 不强推主线</span>
+      </div>
+      <div style="font-size:0.88em;color:var(--text-muted)">
+        随时与各地 NPC 闲聊、打听情报、以物易物、切磋或承接独立支线任务，绝不强制推进主线剧情！
+      </div>
+      ${ui.lastNpcFeedback ? `
+        <div style="margin-top:8px;padding:7px 9px;border-radius:7px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.38);font-size:0.88em;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>${esc(ui.lastNpcFeedback)}</span>
+          ${ui.lastNpcPrompt ? `<button class="btn sm primary" data-action="npc-send-feedback-gm" ${ui.gmRunning ? 'disabled' : ''}>💬 让 AI 主持人接着演</button>` : ''}
+        </div>
+      ` : ''}
+    </div>
+
+    ${npcs.length === 0 ? `
+      <div class="hud-card" style="color:var(--text-muted)">当前剧本暂无已登记的世界 NPC。</div>
+    ` : npcs.map((npc) => {
+      const locName = locsById.get(npc.locationId) || npc.locationId || '各地游走';
+      const fns = Array.isArray(npc.functions) ? npc.functions : ['chat'];
+      const barters = Array.isArray(npc.barterOffers) ? npc.barterOffers : [];
+      const quests = Array.isArray(npc.sideQuests) ? npc.sideQuests : [];
+      return `
+        <div class="hud-card">
+          <div class="section-title">
+            <span>🧑 ${esc(npc.name)} · <span style="font-weight:500;color:var(--accent-gold)">${esc(npc.title || '世界人物')}</span></span>
+            <span class="badge cyan">📍 ${esc(locName)}</span>
+          </div>
+          <div style="font-size:0.9em;color:#cbd5e1;margin-bottom:7px">${esc(npc.bio || '')}</div>
+
+          ${isDirector && npc.trueAttributes ? `
+            <div class="tag-row" style="margin-bottom:6px">
+              <span class="badge gold">🎬 导演真实属性：${esc(Object.entries(npc.trueAttributes).map(([k, v]) => `${k}:${v}`).join(' · '))}</span>
+            </div>
+          ` : ''}
+
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px">
+            <button class="btn sm primary" data-action="npc-interact" data-npc="${esc(npc.id)}" data-kind="chat">💬 闲聊</button>
+            ${fns.includes('intel') ? `<button class="btn sm" data-action="npc-interact" data-npc="${esc(npc.id)}" data-kind="intel">🔎 打听情报</button>` : ''}
+            ${fns.includes('spar') ? `<button class="btn sm gold" data-action="npc-interact" data-npc="${esc(npc.id)}" data-kind="spar">⚔ 点到为止切磋</button>` : ''}
+          </div>
+
+          ${barters.length > 0 ? `
+            <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.14)">
+              <div style="font-size:0.84em;color:var(--accent-gold);margin-bottom:4px">🛒 交换 / 以物易物：</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
+                ${barters.map((bf) => `
+                  <button class="btn sm emerald" data-action="npc-barter" data-npc="${esc(npc.id)}" data-offer="${esc(bf.id || '')}">
+                    🛒 ${esc(bf.label || '交换')}${bf.costGold ? ` (-${bf.costGold}💰)` : ''}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${quests.length > 0 ? `
+            <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.14)">
+              <div style="font-size:0.84em;color:var(--accent-cyan);margin-bottom:4px">📜 独立支线（不推主线）：</div>
+              ${quests.map((q) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;font-size:0.88em">
+                  <div>
+                    <b>${esc(q.title)}</b> <span class="badge ${q.status === 'done' ? 'emerald' : (q.status === 'active' ? 'gold' : 'slate')}">${q.status === 'done' ? '已完成' : (q.status === 'active' ? '进行中' : '可接取')}</span>
+                    <div style="font-size:0.88em;color:var(--text-muted)">${esc(q.desc || '')}</div>
+                  </div>
+                  ${q.status !== 'done' ? `
+                    <button class="btn sm primary" data-action="npc-quest" data-npc="${esc(npc.id)}" data-quest="${esc(q.id || '')}" data-complete="${q.status === 'active' ? '1' : '0'}">
+                      ${q.status === 'active' ? '✅ 交付支线' : '📜 接取支线'}
+                    </button>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('')}
+  `;
+}
+
+function renderShopTab(rawState, maskedState) {
   const eco = rawState.economy || { balance: 0, currencyName: '金币', currencySymbol: 'G', tokens: 0, tokenName: '徽章' };
-  const owners = listShopOwners(rawState);
+  const isDirector = ui.viewMode === 'director';
+  const viewerId = ui.viewerId || rawState.player?.id || 'pc';
+  const allOwners = listShopOwners(rawState);
+  // Strict Play Mode shop isolation: ONLY show viewer's own personal shop!
+  const owners = isDirector ? allOwners : allOwners.filter((o) => o.actorId === viewerId || o.isPc);
   if (!owners.some((o) => o.actorId === ui.activeShopActorId)) {
-    ui.activeShopActorId = owners[0]?.actorId || 'pc';
+    ui.activeShopActorId = owners[0]?.actorId || viewerId;
   }
   const activeActorId = ui.activeShopActorId;
   const perChar = rawState.directorConfig?.shopRules?.perCharacterShops !== false;
-  const activeCharShop = perChar && rawState.characterShops?.[activeActorId]
-    ? rawState.characterShops[activeActorId]
+  const sourceShops = isDirector ? rawState.characterShops : (maskedState?.characterShops || { [viewerId]: rawState.characterShops?.[viewerId] });
+  const activeCharShop = perChar && sourceShops?.[activeActorId]
+    ? sourceShops[activeActorId]
     : rawState.shop;
   const stock = activeCharShop?.stock || rawState.shop?.stock || [];
   const elig = getCharacterShopEligibility(rawState, activeActorId);
@@ -1806,6 +1983,53 @@ function renderMpTab(rawState, mpSnap) {
       </div>
     </div>
 
+    ${(mpSnap.connectedHealth || mpSnap.inRoom) ? `
+      <div class="hud-card glow-gold">
+        <div class="section-title">
+          <span>💾 云端存档库（多槽位 & 平行时空分支）</span>
+          <button class="btn sm" data-action="vault-refresh" ${ui.vaultLoading ? 'disabled' : ''}>${ui.vaultLoading ? '拉取中…' : '🔄 刷新存档库'}</button>
+        </div>
+        <div style="font-size:0.86em;color:var(--text-muted);margin-bottom:7px">
+          可随时从云端下载任意历史槽位到手机离线开玩，玩出不同路线后再以「🌿 平行时空分支」上传回服务端，绝不覆盖主时间线！
+          ${rawState?.syncMeta?.branchedFromSlotId ? `<br/><span style="color:#fde68a">🌿 当前本地存档分岔自云端槽位：<code>${esc(rawState.syncMeta.branchedFromSlotId)}</code></span>` : ''}
+        </div>
+        ${rawState ? `
+          <div style="display:grid;gap:6px;margin-bottom:8px">
+            <input id="vault-label-input" class="input" placeholder="可选备注 / 分支名（例如：失物仓库分支前 / 温见夏独处线）" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn sm primary" data-action="vault-upload-snapshot">📸 备份当前进度到云端槽位</button>
+              <button class="btn sm emerald" data-action="vault-upload-branch">🌿 上传为新平行时空分支</button>
+            </div>
+          </div>
+        ` : ''}
+        ${ui.vaultSlots.length === 0
+          ? '<div style="font-size:0.86em;color:var(--text-muted)">点击「🔄 刷新存档库」查看电脑/服务端上传的全部历史存档槽位与平行时空分支。</div>'
+          : ui.vaultSlots.slice(0, 20).map((slot) => {
+              const kindBadge =
+                slot.slotKind === 'parallel-branch'
+                  ? '<span class="badge emerald">🌿 平行时空</span>'
+                  : slot.slotKind === 'auto-sync'
+                    ? '<span class="badge cyan">☁ 自动同步</span>'
+                    : '<span class="badge gold">💾 手动存档</span>';
+              return `
+                <div style="padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.14);display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                  <div style="min-width:0">
+                    <div style="font-weight:600">${kindBadge} ${esc(slot.label || slot.branchName || slot.title || slot.slotId)}</div>
+                    <div style="font-size:0.84em;color:var(--text-muted);margin-top:2px">
+                      ${esc(slot.title || '')} · ${esc(slot.sceneTitle || slot.episode || '')} · rev #${slot.revision ?? 0} · ${esc(slot.sourceDevice || '')}
+                      ${slot.parentSlotId ? ` · 分岔自 ${esc(String(slot.parentSlotId).slice(0, 12))}` : ''}
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:4px;flex-shrink:0">
+                    <button class="btn sm primary" data-action="vault-download-slot" data-slot="${esc(slot.slotId)}">⬇️ 下载离线玩</button>
+                    <button class="btn sm danger" data-action="vault-delete-slot" data-slot="${esc(slot.slotId)}">🗑</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+      </div>
+    ` : ''}
+
     ${mpSnap.inRoom ? `
       <div class="hud-card glow-gold">
         <div class="section-title">
@@ -1833,7 +2057,15 @@ function renderMpTab(rawState, mpSnap) {
           <button class="btn sm emerald" data-action="mp-create-char">认领/建卡</button>
         </div>
 
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge ${mpSnap.isMultiplayerSession ? 'purple' : 'emerald'}">
+            ${mpSnap.isMultiplayerSession ? '👥 多人联机独立会话（不覆盖单人云端存档）' : '🧑 单人云端自动同步模式'}
+          </span>
+        </div>
+
         <div style="display:flex;gap:7px;flex-wrap:wrap">
+          <button class="btn sm primary" data-action="mp-toggle-autopilot">🤖 开启/关闭离线保守 AI 托管</button>
+          <button class="btn sm gold" data-action="mp-show-away-digest">📋 查看离线托管战报简报</button>
           ${mpSnap.isHost ? `
             <button class="btn sm gold" data-action="mp-force-settle">⚡ 立即结算本拍</button>
             <button class="btn sm" data-action="mp-toggle-mode">切换回合模式</button>
@@ -2115,28 +2347,47 @@ function renderLlmModal(llmCfg, mpSnap) {
             ` : ''}
           </div>
 
-          <div>
+          <div class="hud-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
-              <span style="font-size:0.88em;color:var(--text-muted)">选择模型供应商（含 DSH 导入配置）：</span>
+              <span style="font-size:0.88em;font-weight:600;color:var(--accent-cyan)">📂 上方 · DSH 真实配置目录（cordis.patch.yml 导入）</span>
               <button class="btn sm gold" data-action="toggle-yaml-import">
                 📋 ${ui.yamlImportOpen ? '收起 YAML 导入框' : '粘贴 DSH cordis.patch.yml 一键导入'}
               </button>
             </div>
             ${ui.yamlImportOpen ? `
-              <div class="hud-card" style="margin-bottom:8px">
-                <div style="font-size:0.88em;color:#cbd5e1;margin-bottom:5px">
+              <div style="margin-bottom:8px">
+                <div style="font-size:0.86em;color:#cbd5e1;margin-bottom:5px">
                   将 <code>~/.dsh/profiles/desktop/cordis.patch.yml</code> 内容粘贴到下方（支持 <code>[ ... ]</code> 数组包裹与多模型 <code>llm-pi-ai</code>），一键同步模型列表！
                 </div>
                 <textarea id="llm-yaml-textarea" class="textarea" placeholder="粘贴 cordis.patch.yml 内容…">${esc(ui.yamlImportDraft)}</textarea>
-                <button class="btn sm primary block" style="margin-top:6px" data-action="apply-yaml-import">⚡ 解析并导入模型供应商列表</button>
+                <button class="btn sm primary block" style="margin-top:6px" data-action="apply-yaml-import">⚡ 解析并导入 DSH 配置目录</button>
               </div>
             ` : ''}
+            ${allProviders.some((p) => p.importedFromYaml) ? `
+              <div style="display:flex;flex-wrap:wrap;gap:5px">
+                ${allProviders.filter((p) => p.importedFromYaml).map((p) => `
+                  <button class="btn sm ${llmCfg.providerId === p.id ? 'primary' : ''}" data-action="select-provider" data-provider="${esc(p.id)}">
+                    ${llmCfg.providerId === p.id ? '✓ 当前生效 · ' : '★ '}${esc(p.label)}${llmCfg.savedKeysByPreset?.[p.id] ? ' 🔑' : ''}
+                  </button>
+                `).join('')}
+              </div>
+            ` : '<div style="font-size:0.84em;color:var(--text-muted)">尚未导入 DSH 配置文件，可点击右上角粘贴导入，或直接使用下方标准供应商预设（切换时各自密钥互不覆盖）。</div>'}
+          </div>
+
+          <div class="hud-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+              <span style="font-size:0.88em;font-weight:600;color:var(--accent-gold)">🌐 下方 · 标准模型供应商预设（各供应商密钥独立保存，切换不丢失）</span>
+              ${activePreset.importedFromYaml ? '<span class="badge cyan">自定义 OpenAI 兼容网关（上方 DSH 目录生效中）</span>' : ''}
+            </div>
             <div style="display:flex;flex-wrap:wrap;gap:5px">
-              ${allProviders.map((p) => `
-                <button class="btn sm ${llmCfg.providerId === p.id ? 'primary' : ''}" data-action="select-provider" data-provider="${esc(p.id)}">
-                  ${p.importedFromYaml ? '★ ' : ''}${esc(p.label)}
-                </button>
-              `).join('')}
+              ${allProviders.filter((p) => !p.importedFromYaml).map((p) => {
+                const isSelected = activePreset.importedFromYaml ? p.id === 'custom' : llmCfg.providerId === p.id;
+                return `
+                  <button class="btn sm ${isSelected ? 'primary' : ''}" data-action="select-provider" data-provider="${esc(p.id)}">
+                    ${esc(p.label)}${llmCfg.savedKeysByPreset?.[p.id] ? ' 🔑' : ''}
+                  </button>
+                `;
+              }).join('')}
             </div>
           </div>
 
@@ -2439,6 +2690,126 @@ function renderRenameModal(rawState) {
   `;
 }
 
+function renderDirectorAuthModal(rawState) {
+  const isDirector = ui.viewMode === 'director';
+  const hint = rawState?.directorConfig?.directorAuth?.defaultPinHint || '默认密码 trpg2026（可在导演模式修改）';
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" style="max-width:440px" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.06em">${isDirector ? '🎬 当前：导演上帝视角模式' : '🔒 解锁导演模式（默认游玩视角隔离）'}</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body" style="display:grid;gap:9px">
+          ${isDirector ? `
+            <div style="font-size:0.9em;color:#6ee7b7">
+              ✅ 已进入导演模式：可查看所有角色真实底牌、全部个人商店、隐藏词条与世界后台参数。
+            </div>
+            <button class="btn primary block" data-action="switch-to-play-mode">🎭 切回严格游玩模式（恢复视角隔离）</button>
+            <div style="padding-top:8px;border-top:1px solid var(--border-subtle);display:grid;gap:6px">
+              <div style="font-size:0.86em;color:var(--text-muted)">修改导演密码（至少 4 位）：</div>
+              <input id="director-old-pin" class="input" type="password" placeholder="当前导演密码（默认 trpg2026）" />
+              <input id="director-new-pin" class="input" type="password" placeholder="输入新导演密码…" />
+              <button class="btn sm gold block" data-action="change-director-pin">🔑 更新导演密码</button>
+            </div>
+          ` : `
+            <div style="font-size:0.9em;color:#cbd5e1">
+              当前处于<b>严格游玩模式</b>：仅显示你的个人专属商城与隐藏词条，他人底牌与真实数值严格隔离。输入导演密码可切换至上帝视角：
+            </div>
+            <div style="font-size:0.84em;color:#fde68a">💡 ${esc(hint)}</div>
+            <input id="director-pin-input" class="input" type="password" placeholder="输入导演密码（默认 trpg2026）" />
+            <button class="btn gold block" style="padding:10px" data-action="verify-director-pin">🔓 验证密码并进入导演模式</button>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderUpdateModal() {
+  const info = ui.updateInfo;
+  const prog = ui.updateProgress;
+  const appInfo = getAppInfo();
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" style="max-width:480px" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.06em">🔄 在线检查与一键更新（GitHub Releases）</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body" style="display:grid;gap:9px">
+          <div class="tag-row">
+            <span class="badge cyan">当前版本：v${esc(appInfo.versionName || '2.3.0')}</span>
+            ${info ? `<span class="badge ${info.hasUpdate ? 'gold' : 'emerald'}">最新版本：v${esc(info.latestVersion)}</span>` : ''}
+          </div>
+          <button class="btn primary block" data-action="check-github-update" ${ui.updateChecking ? 'disabled' : ''}>
+            ${ui.updateChecking ? '⏳ 正在连接 GitHub Releases 检查…' : '🔍 立即检查最新版本'}
+          </button>
+
+          ${info ? `
+            <div class="hud-card ${info.hasUpdate ? 'glow-gold' : ''}">
+              <div style="font-weight:700;margin-bottom:4px">
+                ${info.hasUpdate ? `🎉 发现新版本 v${esc(info.latestVersion)}！` : '✅ 当前已是最新版本！'}
+              </div>
+              ${info.apkAsset ? `
+                <div style="font-size:0.86em;color:var(--text-muted);margin-bottom:6px">
+                  安装包：<code>${esc(info.apkAsset.name)}</code> (${Math.round((info.apkAsset.size || 0) / 1024)} KB)
+                  ${info.apkAsset.expectedSha256 ? `<br/>SHA-256：<code>${esc(info.apkAsset.expectedSha256.slice(0, 16))}…</code>` : ''}
+                </div>
+                <button class="btn gold block" data-action="download-install-apk">
+                  ⬇️ 一键下载更新包并拉起安卓系统安装
+                </button>
+              ` : `
+                <button class="btn sm block" data-action="open-release-page">🌐 打开 GitHub Release 下载页</button>
+              `}
+              ${info.releaseNotes ? `<div style="margin-top:8px;max-height:140px;overflow-y:auto;font-size:0.84em;white-space:pre-wrap;color:#cbd5e1">${esc(info.releaseNotes.slice(0, 800))}</div>` : ''}
+            </div>
+          ` : ''}
+
+          ${prog ? `
+            <div class="hud-card glow-cyan">
+              <div style="font-size:0.88em;margin-bottom:5px">${esc(prog.message || prog.phase)}</div>
+              <div class="stat-bar-track"><div class="stat-bar-fill gold" style="width:${Math.min(100, Math.max(0, prog.percent || 0))}%"></div></div>
+              ${(prog.phase === 'permission_required' || prog.phase === 'installing') && prog.filename ? `
+                <button class="btn sm emerald block" style="margin-top:7px" data-action="retrigger-apk-install" data-file="${esc(prog.filename)}">
+                  📦 授权完成后点击：重新拉起系统安装
+                </button>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAwayDigestModal() {
+  const dig = ui.awayDigestData || { entries: [], summary: '你离线期间暂无新动态。' };
+  const entries = Array.isArray(dig.entries) ? dig.entries : [];
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" style="max-width:480px" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.06em">📋 离线保守托管战报简报（Away Digest）</div>
+          <button class="btn sm" data-action="close-modal">✕ 知道了</button>
+        </div>
+        <div class="modal-body" style="display:grid;gap:8px">
+          <div style="font-size:0.9em;color:#fde68a">${esc(dig.summary || '欢迎回到跑团房间！')}</div>
+          ${entries.length === 0
+            ? '<div style="font-size:0.88em;color:var(--text-muted)">离线期间无托管行动记录。</div>'
+            : entries.map((e) => `
+              <div class="hud-card" style="padding:8px">
+                <div style="font-weight:600;color:var(--accent-cyan)">🎬 ${esc(e.sceneTitle || '推进节点')}</div>
+                <div style="font-size:0.88em;color:#e2e8f0;margin-top:3px">${esc(e.summary || '')}</div>
+                ${e.actorAction ? `<div style="font-size:0.85em;color:#6ee7b7;margin-top:2px">🤖 你的角色保守托管行动：${esc(e.actorAction)}</div>` : ''}
+              </div>
+            `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderApp() {
   const root = document.getElementById('app-root');
   if (!root) return;
@@ -2447,7 +2818,9 @@ function renderApp() {
   const mpSnap = mpClient.getSnapshot();
   const llmCfg = loadLlmConfig();
   const rawState = getActiveRawState();
-  const maskedState = rawState ? maskStateForPlayer(rawState) : null;
+  const maskedState = rawState
+    ? maskStateForPlayer(rawState, { viewerId: ui.viewerId || rawState.player?.id || 'pc', viewMode: ui.viewMode })
+    : null;
 
   const pendingBadge = rawState?.pendingRoll ? '<span class="desk-tab-badge">!</span>' : '';
   const spCount = rawState?.progression?.skillPoints || 0;
@@ -2457,9 +2830,9 @@ function renderApp() {
   if (!rawState) {
     deskBodyHtml = `
       <div class="hud-card glow-cyan" style="text-align:center;padding:24px 14px">
-        <div style="font-size:1.25em;font-weight:700;color:var(--accent-cyan)">欢迎来到 TRPG Desk · 跑团台独立版 v2.2</div>
+        <div style="font-size:1.25em;font-weight:700;color:var(--accent-cyan)">欢迎来到 TRPG Desk · 跑团台独立版 v2.3</div>
         <div style="font-size:0.94em;color:var(--text-muted);margin:9px 0 16px">
-          100% 独立运行 · 28 套世界观剧本库（含 #1 旗舰轻小说《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》与七大桌游专场）+ 非线性双模世界地图 + 平行视角旁白 + 离线/云端无缝续接
+          100% 独立运行 · 28 套世界观剧本库 + 严格视角隔离底牌档案 + 活态 NPC 支线看板 + 局中三选一词条觉醒 + GitHub 一键在线更新
         </div>
         <div style="display:grid;gap:9px;max-width:340px;margin:0 auto">
           <button class="btn gold block" style="padding:10px" data-action="launch-preset" data-id="${esc(getDefaultPresetId())}">⚔ 开启 #1 旗舰剧本（S 级空白剑谱）</button>
@@ -2477,8 +2850,10 @@ function renderApp() {
     deskBodyHtml = renderPlayerTab(rawState);
   } else if (ui.deskTab === 'party') {
     deskBodyHtml = renderPartyTab(rawState, maskedState);
+  } else if (ui.deskTab === 'npcs') {
+    deskBodyHtml = renderNpcsTab(rawState, maskedState);
   } else if (ui.deskTab === 'shop') {
-    deskBodyHtml = renderShopTab(rawState);
+    deskBodyHtml = renderShopTab(rawState, maskedState);
   } else if (ui.deskTab === 'cards') {
     deskBodyHtml = renderCardsTab(rawState);
   } else if (ui.deskTab === 'skills') {
@@ -2501,6 +2876,7 @@ function renderApp() {
           <button class="desk-tab-btn ${ui.deskTab === 'map' ? 'active' : ''}" data-action="set-tab" data-tab="map">🗺 地图</button>
           <button class="desk-tab-btn ${ui.deskTab === 'player' ? 'active' : ''}" data-action="set-tab" data-tab="player">🛡 角色</button>
           <button class="desk-tab-btn ${ui.deskTab === 'party' ? 'active' : ''}" data-action="set-tab" data-tab="party">💕 同队 (${rawState?.party?.length || 0})</button>
+          <button class="desk-tab-btn ${ui.deskTab === 'npcs' ? 'active' : ''}" data-action="set-tab" data-tab="npcs">🧑‍🤝‍🧑 NPC (${maskedState?.npcs?.length || 0})</button>
           <button class="desk-tab-btn ${ui.deskTab === 'shop' ? 'active' : ''}" data-action="set-tab" data-tab="shop">🏪 商城</button>
           <button class="desk-tab-btn ${ui.deskTab === 'cards' ? 'active' : ''}" data-action="set-tab" data-tab="cards">🃏 卡牌</button>
           <button class="desk-tab-btn ${ui.deskTab === 'skills' ? 'active' : ''}" data-action="set-tab" data-tab="skills">🌟 技能${skillBadge}</button>
@@ -2525,6 +2901,9 @@ function renderApp() {
     ${ui.modal === 'llm' ? renderLlmModal(llmCfg, mpSnap) : ''}
     ${ui.modal === 'campaigns' ? renderCampaignsModal() : ''}
     ${ui.modal === 'rename' ? renderRenameModal(rawState) : ''}
+    ${ui.modal === 'director-auth' ? renderDirectorAuthModal(rawState) : ''}
+    ${ui.modal === 'update' ? renderUpdateModal() : ''}
+    ${ui.modal === 'away-digest' ? renderAwayDigestModal() : ''}
     ${ui.modal === 'appearance' ? renderAppearanceModal() : ''}
     ${ui.modal === 'traits' && rawState ? renderTraitsModal(rawState) : ''}
     ${ui.modal === 'scoreboard' && rawState ? renderScoreboardModal(rawState, mpSnap) : ''}
@@ -2985,7 +3364,12 @@ async function dispatchUiAction(action, btn) {
     renderApp();
     try {
       const res = await fetchGatewayModels(baseUrl, apiKey);
-      showToast(res.ok ? `✅ 从网关拉取到 ${res.models.length} 个可用模型！` : res.error, 3600);
+      showToast(
+        res.ok
+          ? `✅ 从网关拉取到 ${res.models.length} 个可用模型！`
+          : 'ℹ️ 当前网关未开放 /v1/models 列表接口，不影响正常对话，直接使用上方配置目录里的模型即可',
+        4200,
+      );
     } finally {
       ui.fetchingModels = false;
       renderApp();
@@ -3122,6 +3506,271 @@ async function dispatchUiAction(action, btn) {
     }
     return;
   }
+  if (action === 'open-director-auth-modal') {
+    ui.modal = 'director-auth';
+    renderApp();
+    return;
+  }
+  if (action === 'verify-director-pin' && st) {
+    const pin = document.getElementById('director-pin-input')?.value || '';
+    const res = mpSnap.inRoom
+      ? await mpClient.verifyRemoteDirectorPin(pin)
+      : verifyDirectorPinInApp(st, pin);
+    if (!res?.ok) throw new Error(res?.message || '导演密码错误');
+    ui.viewMode = 'director';
+    ui.modal = null;
+    showToast('🎬 已验证密码，切换至导演模式！');
+    renderApp();
+    return;
+  }
+  if (action === 'switch-to-play-mode') {
+    ui.viewMode = 'player';
+    ui.modal = null;
+    showToast('🎭 已切回严格游玩模式（恢复视角隔离）！');
+    renderApp();
+    return;
+  }
+  if (action === 'change-director-pin' && st) {
+    const oldPin = document.getElementById('director-old-pin')?.value || '';
+    const newPin = document.getElementById('director-new-pin')?.value || '';
+    setDirectorPinInApp(st, newPin, oldPin);
+    await persistActiveStateMutation(st, 'set-director-pin');
+    showToast('🔑 导演模式密码已更新！');
+    ui.modal = null;
+    renderApp();
+    return;
+  }
+
+  // GitHub Online Self-Update actions
+  if (action === 'open-update-modal') {
+    ui.modal = 'update';
+    renderApp();
+    if (!ui.updateInfo && !ui.updateChecking) {
+      ui.updateChecking = true;
+      renderApp();
+      try {
+        ui.updateInfo = await checkGithubReleaseUpdate();
+      } catch (err) {
+        showToast(`⚠️ ${err.message || err}`);
+      } finally {
+        ui.updateChecking = false;
+        renderApp();
+      }
+    }
+    return;
+  }
+  if (action === 'check-github-update') {
+    ui.updateChecking = true;
+    renderApp();
+    try {
+      ui.updateInfo = await checkGithubReleaseUpdate();
+      showToast(ui.updateInfo.hasUpdate ? `🎉 发现新版本 v${ui.updateInfo.latestVersion}！` : '✅ 当前已是最新版本！');
+    } finally {
+      ui.updateChecking = false;
+      renderApp();
+    }
+    return;
+  }
+  if (action === 'download-install-apk' && ui.updateInfo?.apkAsset) {
+    const asset = ui.updateInfo.apkAsset;
+    downloadAndInstallApk(asset.downloadUrl, asset.name, asset.expectedSha256 || '', (evt) => {
+      ui.updateProgress = evt;
+      renderApp();
+    });
+    showToast('⬇️ 已开始下载最新安装包，下载完成后自动拉起系统安装界面！');
+    return;
+  }
+  if (action === 'retrigger-apk-install') {
+    const res = installDownloadedApk(btn.dataset.file || ui.updateInfo?.apkAsset?.name || '');
+    if (!res?.ok) throw new Error(res?.error || '未找到已下载的安装包');
+    showToast('📦 正在重新拉起系统安装界面…');
+    return;
+  }
+  if (action === 'open-release-page' && ui.updateInfo?.releaseUrl) {
+    openExternalUrl(ui.updateInfo.releaseUrl);
+    return;
+  }
+
+  // Mid-Game 3-Choice Trait Awakening Draft & PC-side Skill Verification
+  if (action === 'draw-midgame-trait' && st) {
+    const viewerId = ui.viewerId || st.player?.id || 'pc';
+    if (mpSnap.inRoom) {
+      await mpClient.claimRemoteTraitDraft({ subAction: 'draw', actorId: viewerId });
+    } else {
+      drawMidGameTraitChoicesInApp(st, viewerId, { count: 3, triggerReason: '玩家主动触发觉醒抽卡' });
+      await persistActiveStateMutation(st, 'trait-draft-draw');
+    }
+    showToast('✨ 已生成三选一词条觉醒抽卡！');
+    renderApp();
+    return;
+  }
+  if (action === 'reroll-midgame-trait' && st) {
+    const viewerId = ui.viewerId || st.player?.id || 'pc';
+    if (mpSnap.inRoom) {
+      await mpClient.claimRemoteTraitDraft({ subAction: 'reroll', actorId: viewerId });
+    } else {
+      rerollTraitDraftInApp(st, viewerId);
+      await persistActiveStateMutation(st, 'trait-draft-reroll');
+    }
+    showToast('🎲 已重随三选一词条选项！');
+    renderApp();
+    return;
+  }
+  if (action === 'claim-midgame-trait' && st) {
+    const viewerId = ui.viewerId || st.player?.id || 'pc';
+    const traitId = btn.dataset.id;
+    if (mpSnap.inRoom) {
+      await mpClient.claimRemoteTraitDraft({ subAction: 'claim', actorId: viewerId, traitId });
+    } else {
+      claimTraitDraftChoiceInApp(st, viewerId, traitId);
+      await persistActiveStateMutation(st, 'trait-draft-claim');
+    }
+    showToast('✨ 词条觉醒成功！已记入我的隐藏词条库！');
+    renderApp();
+    return;
+  }
+  if (action === 'verify-sheet-from-pc' && st) {
+    const targetActorId = document.getElementById('pc-verify-target')?.value || st.party?.[0]?.id;
+    const aspect = document.getElementById('pc-verify-aspect')?.value || 'items';
+    const skillId = document.getElementById('pc-verify-skill')?.value || 'perception';
+    const res = verifyCompanionSheetInApp(st, { actorId: targetActorId, aspect, skillId });
+    ui.lastVerifyResultByActor[targetActorId] = res;
+    await persistActiveStateMutation(st, 'verify-sheet');
+    showToast(res.message || '技能验真完成！');
+    renderApp();
+    return;
+  }
+
+  // Living World NPC Interactions (strictly non-main-plot!)
+  if (action === 'npc-interact' && st) {
+    const npcId = btn.dataset.npc;
+    const actionType = btn.dataset.kind || 'chat';
+    const res = mpSnap.inRoom
+      ? await mpClient.interactRemoteNpc({ npcId, actionType })
+      : interactWithNpcInApp(st, { npcId, actionType });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, `npc-${actionType}`);
+    ui.lastNpcFeedback = res?.summary || 'NPC 互动完成（不推进主线）';
+    ui.lastNpcPrompt = res?.followupPrompt || '';
+    showToast(ui.lastNpcFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'npc-barter' && st) {
+    const npcId = btn.dataset.npc;
+    const offerId = btn.dataset.offer;
+    const res = mpSnap.inRoom
+      ? await mpClient.interactRemoteNpc({ npcId, actionType: 'barter', offerId })
+      : interactWithNpcInApp(st, { npcId, actionType: 'barter', offerId });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'npc-barter');
+    ui.lastNpcFeedback = res?.summary || '物品交换完成！';
+    ui.lastNpcPrompt = res?.followupPrompt || '';
+    showToast(ui.lastNpcFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'npc-quest' && st) {
+    const npcId = btn.dataset.npc;
+    const questId = btn.dataset.quest;
+    const complete = btn.dataset.complete === '1';
+    const res = mpSnap.inRoom
+      ? await mpClient.interactRemoteNpc({ npcId, actionType: 'side_quest', questId, complete })
+      : interactWithNpcInApp(st, { npcId, actionType: 'side_quest', questId, complete });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'npc-quest');
+    ui.lastNpcFeedback = res?.summary || (complete ? '支线已交付！' : '已接取支线！');
+    ui.lastNpcPrompt = res?.followupPrompt || '';
+    showToast(ui.lastNpcFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'npc-send-feedback-gm' && ui.lastNpcPrompt) {
+    const prompt = ui.lastNpcPrompt;
+    ui.lastNpcPrompt = '';
+    await triggerLocalAiGmTurn(prompt, { pushToMpRoom: mpSnap.inRoom && mpSnap.isHost });
+    return;
+  }
+
+  // Cloud Save Vault & Parallel-Timeline Branching actions (#112)
+  if (action === 'vault-refresh') {
+    ui.vaultLoading = true;
+    renderApp();
+    try {
+      ui.vaultSlots = await mpClient.listVaultSlots();
+      showToast(`💾 已拉取 ${ui.vaultSlots.length} 个云端存档槽位！`);
+    } finally {
+      ui.vaultLoading = false;
+      renderApp();
+    }
+    return;
+  }
+  if ((action === 'vault-upload-snapshot' || action === 'vault-upload-branch') && st) {
+    const label = document.getElementById('vault-label-input')?.value?.trim() || '';
+    const isBranch = action === 'vault-upload-branch';
+    const res = await mpClient.saveVaultSlot({
+      state: st,
+      campaignId: st.campaign?.id || '',
+      label: label || (isBranch ? `平行时空 · ${st.scene?.title || '分支'}` : `手动快照 · rev #${st.revision || 0}`),
+      branchName: isBranch ? (label || `分支-${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`) : '',
+      parentSlotId: st.syncMeta?.branchedFromSlotId || '',
+      mode: isBranch ? 'branch' : 'snapshot',
+    });
+    ui.vaultSlots = await mpClient.listVaultSlots();
+    showToast(isBranch ? `🌿 已上传为新平行时空分支（${res?.slot?.slotId || '成功'}）！` : '📸 已备份当前进度到云端存档库！');
+    renderApp();
+    return;
+  }
+  if (action === 'vault-download-slot') {
+    const slotId = btn.dataset.slot;
+    if (!slotId) return;
+    const res = await mpClient.downloadVaultSlot(slotId);
+    if (!res?.state) throw new Error('云端存档数据为空');
+    const downloaded = res.state;
+    downloaded.syncMeta = {
+      ...(downloaded.syncMeta || {}),
+      branchedFromSlotId: slotId,
+      localOfflineDirty: false,
+    };
+    if (mpSnap.inRoom) await mpClient.leaveRoom();
+    localState = saveStandaloneCampaign(downloaded, { bumpRevision: false, setActive: true });
+    loadChatForCurrentCampaign(localState.campaign.id);
+    ui.deskTab = 'overview';
+    showToast(`⬇️ 已下载云端槽位《${localState.campaign.title}》(rev #${localState.revision}) 到手机离线开玩！`, 3800);
+    renderApp();
+    return;
+  }
+  if (action === 'vault-delete-slot') {
+    const slotId = btn.dataset.slot;
+    if (!slotId) return;
+    await mpClient.deleteVaultSlot(slotId);
+    ui.vaultSlots = await mpClient.listVaultSlots();
+    showToast('🗑 已删除该云端槽位');
+    renderApp();
+    return;
+  }
+
+  // Multiplayer Conservative AI Autopilot & Away Digest
+  if (action === 'mp-toggle-autopilot' && st) {
+    const actorId = ui.viewerId || st.player?.id || 'pc';
+    const currentlyOn = Boolean(st.autopilot?.[actorId]?.enabled);
+    if (mpSnap.inRoom) {
+      await mpClient.setRemoteAutopilot({ actorId, enabled: !currentlyOn, style: 'conservative' });
+    } else {
+      setActorAutopilotInApp(st, actorId, { enabled: !currentlyOn, style: 'conservative' });
+      await persistActiveStateMutation(st, 'toggle-autopilot');
+    }
+    showToast(!currentlyOn ? '🤖 已开启离线保守 AI 托管（优先防御支援与保命）！' : '✅ 已关闭 AI 托管，恢复手动操控！');
+    renderApp();
+    return;
+  }
+  if (action === 'mp-show-away-digest' && st) {
+    const actorId = ui.viewerId || st.player?.id || 'pc';
+    ui.awayDigestData = mpSnap.inRoom
+      ? await mpClient.consumeRemoteAwayDigest(actorId)
+      : consumeAwayDigestInApp(st, actorId, { peek: true });
+    ui.modal = 'away-digest';
+    renderApp();
+    return;
+  }
+
   if (action === 'open-rename-modal') {
     ui.renameTargetCampaignId = btn.dataset.id || st?.campaign?.id || '';
     ui.modal = 'rename';

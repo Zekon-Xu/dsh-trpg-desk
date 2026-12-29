@@ -37,13 +37,13 @@ jobs:
         include:
           - os: windows-latest
             target: win-x64
-            asset: dsh-trpg-desk-desktop-win-x64-v2.2.0.zip
+            asset: dsh-trpg-desk-desktop-win-x64-v2.3.0.zip
           - os: macos-latest
             target: macos
-            asset: dsh-trpg-desk-desktop-macos-v2.2.0.zip
+            asset: dsh-trpg-desk-desktop-macos-v2.3.0.zip
           - os: ubuntu-latest
             target: linux-x64
-            asset: dsh-trpg-desk-desktop-linux-x64-v2.2.0.zip
+            asset: dsh-trpg-desk-desktop-linux-x64-v2.3.0.zip
 
     steps:
       - name: Checkout repository

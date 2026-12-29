@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -14,6 +16,7 @@ import {
   maskApiKey,
 } from '../apps/desktop/local-host.mjs';
 import { buildDesktopRelease } from '../apps/desktop/scripts/build-desktop.mjs';
+import { compareSemver, parseSha256Sums } from '../apps/desktop/updater.mjs';
 import { auditDirectory } from '../scripts/audit-clean.mjs';
 import { createTrpgServer } from '../server/index.js';
 
@@ -116,12 +119,12 @@ test('Desktop data directory isolation & remote endpoint normalization', () => {
   assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-****cdef');
 });
 
-test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.2.0 release zip cleanly', async () => {
+test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.3.0 release zip cleanly', async () => {
   const results = buildDesktopRelease();
   assert.ok(results.length >= 1, 'Expected at least one built desktop target');
   const built = results[0];
   assert.ok(fs.existsSync(built.zipPath), `Expected zip archive at ${built.zipPath}`);
-  assert.ok(built.zipPath.endsWith('v2.2.0.zip'), `Expected v2.2.0 zip filename, got ${built.zipPath}`);
+  assert.ok(built.zipPath.endsWith('v2.3.0.zip'), `Expected v2.3.0 zip filename, got ${built.zipPath}`);
   assert.ok(built.zipBytes > 20_000, 'Expected non-trivial release zip archive');
 
   // Ensure zero compiled .exe binaries leak into tracked apps/desktop/ directory
@@ -142,6 +145,7 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.2.0 
     const entries = extractZipArchive(built.zipPath, extractDir);
     assert.ok(entries.includes('README-DESKTOP.md'));
     assert.ok(entries.includes('desktop/local-host.mjs'));
+    assert.ok(entries.includes('desktop/updater.mjs'));
     assert.ok(entries.includes('desktop/desktop-shell.js'));
     assert.ok(entries.includes('desktop/desktop-shell.css'));
     assert.ok(entries.includes('engine/engine.js'));
@@ -223,7 +227,13 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.2.0 
         const roomStateJson = await roomStateRes.json();
         assert.equal(roomStateJson.ok, true);
         assert.ok(roomStateJson.state.worldMap && Array.isArray(roomStateJson.state.worldMap.locations) && roomStateJson.state.worldMap.locations.length >= 12, 'Instantiated campaign must include 12+ location text world atlas');
+        assert.ok(Array.isArray(roomStateJson.state.npcs) && roomStateJson.state.npcs.length >= 4, 'Instantiated v2.3.0 campaign must include living world NPC board');
         assert.ok(Array.isArray(roomStateJson.state.party) && roomStateJson.state.party.length >= 3);
+        // Play Mode Shop Isolation: viewer only sees their own personal shop (pc), not companions' shops
+        if (roomStateJson.state.characterShops && typeof roomStateJson.state.characterShops === 'object') {
+          const shopKeys = Object.keys(roomStateJson.state.characterShops);
+          assert.ok(shopKeys.length <= 1, `Play mode must hide other characters' personal shops, got: ${shopKeys.join(', ')}`);
+        }
         for (const member of roomStateJson.state.party) {
           for (const sec of (member.hiddenSecrets || [])) {
             assert.equal(sec.truth, undefined, 'Unrevealed Fog-of-War secret truth must stay masked in player view');
@@ -264,11 +274,11 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     const remotePort = remoteInfo.port;
     const base = `http://127.0.0.1:${desktopInfo.port}`;
 
-    // 1. Verify HTML shell injection & v2.2.0 title
+    // 1. Verify HTML shell injection & v2.3.0 title
     const htmlResp = await fetch(`${base}/?desktop=1`);
     assert.equal(htmlResp.status, 200);
     const htmlText = await htmlResp.text();
-    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.2.0'));
+    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.3.0'));
     assert.ok(htmlText.includes('/desktop-shell.css'));
     assert.ok(htmlText.includes('/desktop-shell.js'));
 
@@ -282,7 +292,7 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(statusResp.status, 200);
     const statusJson = await statusResp.json();
     assert.equal(statusJson.ok, true);
-    assert.equal(statusJson.version, '2.2.0');
+    assert.equal(statusJson.version, '2.3.0');
     assert.equal(statusJson.mode, 'local');
     assert.equal(statusJson.localEngine.dataDir, localDataDir);
     assert.equal(statusJson.localEngine.llm.thinkingMode, 'off', 'Fast Thinking-OFF mode must be ON by default');
@@ -322,12 +332,12 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     const getLlmRaw = await getLlmResp.text();
     assert.ok(!getLlmRaw.includes('sk-testsecretkey9876'), 'Raw API key must never be leaked in GET response');
 
-    // 5. Create a local campaign on Desktop BEFORE connecting to Remote Server
+    // 5. Create BOTH a SOLO local campaign AND a 2-player MULTIPLAYER room locally to verify Solo-Only Cloud Auto-Sync!
     const localCreateResp = await fetch(`${base}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        nickname: '桌面玩家',
+        nickname: '桌面单人玩家',
         clientId: statusJson.continuity.clientId,
         presetId: 'yunjin-wenjian',
       }),
@@ -338,7 +348,26 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     const initialToken = localCreated.playerToken;
     const initialRev = localCreated.state.revision;
 
-    // 6. Connect Desktop to Remote Server (via /trpg-hub subpath) -> Auto-Sync uploads local campaign!
+    // Create a local multiplayer room (2 members) that MUST NOT be auto-uploaded to solo cloud sync
+    const mpCreateResp = await fetch(`${base}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nickname: '联机房主',
+        clientId: 'mp-host-local',
+        presetId: 'urban-romance',
+      }),
+    });
+    assert.equal(mpCreateResp.status, 201);
+    const mpCreated = await mpCreateResp.json();
+    const mpJoinResp = await fetch(`${base}/api/rooms/${mpCreated.roomCode}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: '联机队友2', clientId: 'mp-peer-2' }),
+    });
+    assert.equal(mpJoinResp.status, 200);
+
+    // 6. Connect Desktop to Remote Server (via /trpg-hub subpath) -> Auto-Sync uploads SOLO campaign ONLY!
     const switchRemoteResp = await fetch(`${base}/api/desktop/mode`, {
       method: 'POST',
       headers: {
@@ -353,7 +382,8 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(switchRemoteResp.status, 200);
     const switchRemoteJson = await switchRemoteResp.json();
     assert.equal(switchRemoteJson.syncStatus, 'online-remote');
-    assert.ok(switchRemoteJson.sync && switchRemoteJson.sync.totalSynced >= 1, 'Local save must auto-sync on connect');
+    assert.ok(switchRemoteJson.sync && switchRemoteJson.sync.totalSynced === 1, 'Only SOLO save must auto-sync on connect');
+    assert.equal(switchRemoteJson.sync.skippedMultiplayerCount, 1, 'Multiplayer rooms must be skipped from solo cloud sync');
     const syncedEntry = switchRemoteJson.sync.results[0];
     const syncedRoomCode = syncedEntry.roomCode || roomCode;
 
@@ -463,10 +493,201 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(resumedRoomResp.headers.get('x-trpg-desktop-mode'), 'remote');
     const resumedRoomJson = await resumedRoomResp.json();
     assert.ok(resumedRoomJson.state.revision >= offlineRev);
+
+    // 9. Cloud Save Vault & Parallel-Timeline Branching test (/api/desktop/vault/*)
+    const vaultListResp = await fetch(`${base}/api/desktop/vault`);
+    assert.equal(vaultListResp.status, 200);
+    const vaultListJson = await vaultListResp.json();
+    assert.equal(vaultListJson.ok, true);
+    assert.ok(Array.isArray(vaultListJson.slots) && vaultListJson.slots.length >= 1, 'Expected auto-sync vault slot on server');
+
+    const baseSlotId = vaultListJson.slots[0].slotId;
+    const dlSlotResp = await fetch(`${base}/api/desktop/vault/download`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-vault-download',
+      },
+      body: JSON.stringify({ slotId: baseSlotId }),
+    });
+    assert.equal(dlSlotResp.status, 200);
+    const dlSlotJson = await dlSlotResp.json();
+    assert.equal(dlSlotJson.ok, true);
+    assert.equal(dlSlotJson.branchedFromSlotId, baseSlotId);
+
+    const branchUpResp = await fetch(`${base}/api/desktop/vault/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-vault-branch',
+      },
+      body: JSON.stringify({ mode: 'branch', label: '桌面测试平行时空', branchName: '剑谱分支线' }),
+    });
+    assert.equal(branchUpResp.status, 200);
+    const branchUpJson = await branchUpResp.json();
+    assert.equal(branchUpJson.ok, true);
+    assert.equal(branchUpJson.slot.slotKind, 'parallel-branch');
+    assert.equal(branchUpJson.slot.parentSlotId, baseSlotId);
   } finally {
     await desktopHost.close();
     if (remoteServer) await remoteServer.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('One-click GitHub online self-updater checks releases, verifies SHA-256 (rejecting tampering), extracts zip, and runs TRPGDesk.exe --apply-update cleanly', async () => {
+  assert.equal(compareSemver('2.4.0', '2.3.0'), 1);
+  assert.equal(compareSemver('v2.3.0', '2.3.0'), 0);
+  assert.equal(compareSemver('2.2.9', '2.3.0'), -1);
+
+  const builtZipPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-desktop-win-x64-v2.3.0.zip');
+  assert.ok(fs.existsSync(builtZipPath), 'Expected built v2.3.0 desktop zip before updater test');
+  const zipBuf = fs.readFileSync(builtZipPath);
+  const realSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
+
+  const parsedSums = parseSha256Sums(`${realSha}  dsh-trpg-desk-desktop-win-x64-v2.4.0.zip\n`);
+  assert.equal(parsedSums.get('dsh-trpg-desk-desktop-win-x64-v2.4.0.zip'), realSha);
+
+  let serveBadChecksum = false;
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === '/releases/latest') {
+      const addr = mockServer.address();
+      const origin = `http://127.0.0.1:${addr.port}`;
+      const body = JSON.stringify({
+        tag_name: 'v2.4.0',
+        name: 'TRPG Desk v2.4.0',
+        body: '## Highlights\n- Faster update check\n- New quests',
+        html_url: 'https://github.com/Zekon-Xu/dsh-trpg-desk/releases/tag/v2.4.0',
+        published_at: '2026-12-30T02:00:00Z',
+        assets: [
+          {
+            name: 'dsh-trpg-desk-desktop-win-x64-v2.4.0.zip',
+            size: zipBuf.length,
+            browser_download_url: `${origin}/download/desktop.zip`,
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            size: 120,
+            browser_download_url: `${origin}/download/SHA256SUMS.txt`,
+          },
+        ],
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(body);
+      return;
+    }
+    if (req.url === '/download/desktop.zip') {
+      res.writeHead(302, { Location: '/cdn/desktop-real.zip' });
+      res.end();
+      return;
+    }
+    if (req.url === '/cdn/desktop-real.zip') {
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zipBuf.length });
+      res.end(zipBuf);
+      return;
+    }
+    if (req.url === '/download/SHA256SUMS.txt') {
+      const hashToSend = serveBadChecksum ? '0'.repeat(64) : realSha;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(`${hashToSend}  dsh-trpg-desk-desktop-win-x64-v2.4.0.zip\n`);
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not Found');
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockServer.address().port;
+  const mockApiUrl = `http://127.0.0.1:${mockPort}/releases/latest`;
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trpg-desk-updater-test-'));
+  const desktopHost = await createDesktopHost({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir: path.join(tempDir, 'user-data'),
+    updateApiUrl: mockApiUrl,
+    dryRunUpdate: true,
+    allowQuitEndpoint: false,
+    allowExplorerOpen: false,
+  });
+
+  let stageRootToClean = null;
+  try {
+    const info = await desktopHost.start();
+    const base = `http://127.0.0.1:${info.port}`;
+
+    // 1. Check for update
+    const checkResp = await fetch(`${base}/api/desktop/update/check`);
+    assert.equal(checkResp.status, 200);
+    const checkJson = await checkResp.json();
+    assert.equal(checkJson.ok, true);
+    assert.equal(checkJson.currentVersion, '2.3.0');
+    assert.equal(checkJson.latestVersion, '2.4.0');
+    assert.equal(checkJson.hasUpdate, true);
+    assert.ok(checkJson.asset && checkJson.asset.name.includes('v2.4.0.zip'));
+
+    // 2. Verify SHA-256 mismatch is strictly rejected
+    serveBadChecksum = true;
+    const badApplyResp = await fetch(`${base}/api/desktop/update/apply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-update-bad',
+      },
+      body: JSON.stringify({ dryRun: true }),
+    });
+    assert.equal(badApplyResp.status, 422);
+    const badApplyJson = await badApplyResp.json();
+    assert.equal(badApplyJson.ok, false);
+    assert.equal(badApplyJson.code, 'CHECKSUM_MISMATCH');
+
+    // 3. Valid SHA-256 download + redirect follow + safe extraction
+    serveBadChecksum = false;
+    const applyResp = await fetch(`${base}/api/desktop/update/apply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-update-ok',
+      },
+      body: JSON.stringify({ dryRun: true }),
+    });
+    assert.equal(applyResp.status, 200);
+    const applyJson = await applyResp.json();
+    assert.equal(applyJson.ok, true);
+    assert.equal(applyJson.sha256Verified, true);
+    assert.equal(applyJson.sha256, realSha);
+    assert.ok(applyJson.extractedFileCount >= 30);
+    stageRootToClean = applyJson.stageRoot;
+
+    // 4. On Windows, verify compiled TRPGDesk.exe --apply-update --silent-test overlays files cleanly!
+    if (process.platform === 'win32') {
+      const targetInstallDir = path.join(REPO_ROOT, 'dist', `.updater-smoke-target-${Date.now()}`);
+      fs.mkdirSync(targetInstallDir, { recursive: true });
+      try {
+        const distExe = path.join(REPO_ROOT, 'dist', 'TRPGDesk.exe');
+        execFileSync(
+          distExe,
+          [
+            '--apply-update',
+            '--silent-test',
+            '--source', applyJson.extractedDir,
+            '--target', targetInstallDir,
+            '--version', '2.4.0',
+          ],
+          { timeout: 15000 },
+        );
+        assert.ok(fs.existsSync(path.join(targetInstallDir, 'TRPGDesk.exe')));
+        assert.ok(fs.existsSync(path.join(targetInstallDir, 'desktop', 'updater.mjs')));
+        assert.ok(fs.existsSync(path.join(targetInstallDir, 'server', 'index.js')));
+      } finally {
+        fs.rmSync(targetInstallDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await desktopHost.close();
+    await new Promise((resolve) => mockServer.close(resolve));
+    if (stageRootToClean) fs.rmSync(stageRootToClean, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
