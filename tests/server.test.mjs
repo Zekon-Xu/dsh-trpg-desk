@@ -939,3 +939,163 @@ test('v2.0.0 serves 20 Built-in Standard Campaigns, masks LLM API keys, checks D
     cleanupDir(dataDir);
   }
 });
+
+/* -------------------------------------------------------------------------- */
+/* 7. Cross-Client Payload Compatibility (`@plugin` domain/subAction & APK)   */
+/* -------------------------------------------------------------------------- */
+
+test('Cross-client payload aliases work identically for DSH Plugin ({ domain, subAction }), Android APK ({ type }), and underscore variants', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const presetsRes = await jsonReq(baseUrl, '/api/presets');
+    const created = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: {
+        presetId: presetsRes.data.presets[0].id,
+        nickname: '房主',
+        clientId: 'host-x',
+        gmMode: 'host-dsh',
+      },
+    });
+    const code = created.data.roomCode;
+    const hostToken = created.data.playerToken;
+
+    const joined = await jsonReq(baseUrl, `/api/rooms/${code}/join`, {
+      method: 'POST',
+      body: { nickname: '手机与插件队员', clientId: 'member-y' },
+    });
+    const pToken = joined.data.playerToken;
+
+    // 1. DSH Plugin `{ domain: 'shop', subAction: 'buy' }` & `{ domain: 'cards', subAction: 'coin' }` & `{ domain: 'skills', subAction: 'allocate' | 'stat-boost' }`
+    const firstStock = created.data.state.shop.stock[0];
+    const pluginShopBuy = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { domain: 'shop', subAction: 'buy', stockId: firstStock.stockId },
+    });
+    assert.equal(pluginShopBuy.status, 200);
+    assert.equal(pluginShopBuy.data.action, 'shop-buy');
+    assert.ok(pluginShopBuy.data.summary);
+
+    const pluginCoin = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { domain: 'cards', subAction: 'coin' },
+    });
+    assert.equal(pluginCoin.status, 200);
+    assert.equal(pluginCoin.data.action, 'coin-flip');
+
+    const pluginWheel = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { domain: 'cards', subAction: 'wheel' },
+    });
+    assert.equal(pluginWheel.status, 200);
+    assert.equal(pluginWheel.data.action, 'crisis-wheel');
+
+    const firstSkillId = created.data.state._catalogMeta.skills[0].id;
+    const pluginSkillAlloc = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { domain: 'skills', subAction: 'allocate', skillId: firstSkillId, delta: 1 },
+    });
+    assert.equal(pluginSkillAlloc.status, 200);
+    assert.equal(pluginSkillAlloc.data.action, 'skill-allocate');
+
+    // Host grants extra statPoints via `{ domain: 'skills', subAction: 'grant' }`
+    const hostGrant = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': hostToken },
+      body: { domain: 'skills', subAction: 'grant', statPoints: 2 },
+    });
+    assert.equal(hostGrant.status, 200);
+
+    const attrKeys = Object.keys(created.data.state.player.attributes || {});
+    const targetAttr = attrKeys[0] || '体魄';
+    const pluginStatBoost = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { domain: 'skills', subAction: 'stat-boost', attrKey: targetAttr },
+    });
+    assert.equal(pluginStatBoost.status, 200);
+    assert.equal(pluginStatBoost.data.action, 'stat-allocate');
+
+    // 2. Android APK `{ type: ... }` & underscore aliases
+    const apkStatAlloc = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { type: 'stat-allocate', key: targetAttr },
+    });
+    assert.equal(apkStatAlloc.status, 200);
+
+    const apkStick = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { type: 'tool-stick' },
+    });
+    assert.equal(apkStick.status, 200);
+    assert.equal(apkStick.data.action, 'fortune-stick');
+
+    const apkPoker = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { type: 'poker_draw', count: 2 },
+    });
+    assert.equal(apkPoker.status, 200);
+    assert.equal(apkPoker.data.action, 'poker-draw');
+
+    const invItem = apkPoker.data.state.inventory[0];
+    if (invItem) {
+      const apkSell = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+        method: 'POST',
+        headers: { 'x-player-token': pToken },
+        body: { type: 'inv-sell', itemId: invItem.id },
+      });
+      assert.equal(apkSell.status, 200);
+      assert.equal(apkSell.data.action, 'shop-sell');
+    }
+
+    // 3. `/roll` with `subAction: 'create' | 'roll' | 'reroll' | 'confirm-wakeup'` and `roll` response property
+    const createSub = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { subAction: 'create', label: '交叉端检定测试', dc: 11 },
+    });
+    assert.equal(createSub.status, 200);
+    assert.ok(createSub.data.pendingRoll);
+
+    const resolveSub = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { subAction: 'roll' },
+    });
+    assert.equal(resolveSub.status, 200);
+    assert.ok(resolveSub.data.roll);
+    assert.equal(resolveSub.data.roll.total, resolveSub.data.rollResult.total);
+    assert.equal(resolveSub.data.roll._rollContext, undefined);
+
+    const rerollSub = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { subAction: 'reroll' },
+    });
+    assert.equal(rerollSub.status, 200);
+    assert.equal(rerollSub.data.roll.rerolledWithFate, true);
+
+    const confirmWake = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': pToken },
+      body: { subAction: 'confirm-wakeup' },
+    });
+    assert.equal(confirmWake.status, 200);
+    assert.equal(confirmWake.data.dispatched, true);
+    assert.ok(confirmWake.data.turnBatch);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});

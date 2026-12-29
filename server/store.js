@@ -54,6 +54,7 @@ import {
   drawFortuneStick,
   spinRoulette,
   allocateSkillPoint,
+  grantProgression,
   getEffectiveSkillCatalog,
   getEffectiveItemCatalog,
   CURRENCY_PRESETS,
@@ -522,10 +523,11 @@ export class RoomStore {
   getMaskedState(room, options = {}) {
     if (!room || !room.state) return null;
     const masked = maskStateForPlayer(room.state, { gmView: Boolean(options.gmView) });
-    // Also attach dynamic skill & item catalog metadata for rich browser/desktop UI rendering
+    // Attach dynamic skill & item catalog metadata for rich browser/desktop UI rendering
+    const effSkills = getEffectiveSkillCatalog(room.state);
     masked._catalogMeta = {
-      skills: getEffectiveSkillCatalog(room.state),
-      skillCategories: SKILL_CATEGORIES,
+      skills: Array.isArray(effSkills) ? effSkills : (Array.isArray(effSkills?.skills) ? effSkills.skills : []),
+      skillCategories: Array.isArray(effSkills?.categories) ? effSkills.categories : SKILL_CATEGORIES,
       pokerEvaluation: room.state.randomizers?.poker?.hand
         ? evaluatePokerHand(room.state.randomizers.poker.hand)
         : null,
@@ -1146,8 +1148,8 @@ export class RoomStore {
 
   /**
    * Manual Visual Roll endpoint (`POST /api/rooms/:code/roll`):
-   * Supports creating a pendingRoll, resolving/rerolling with ability cards & companion assist,
-   * and optionally dispatching the roll result to wake the AI GM (`dispatchToGm: true`).
+   * Supports `action` OR `subAction` (`create`, `cancel`, `reroll`, `confirm`, `confirm-wakeup`),
+   * `dispatchToGm` OR `autoWakeGm`, and returns both `roll` and `rollResult` for cross-client compatibility.
    */
   rollManualAction(roomCode, playerToken, body = {}) {
     const room = this.requireRoom(roomCode);
@@ -1162,10 +1164,11 @@ export class RoomStore {
       ? (resolvedActor.actor.name || resolvedActor.canonicalId)
       : (room.state.player?.name || member.nickname || '主角');
 
+    const rawAction = cleanString(body.action || body.subAction, 40).toLowerCase().replace(/_/g, '-');
     let rollResult = null;
     let turnBatch = null;
 
-    if (body.action === 'create' || body.createOnly === true) {
+    if (rawAction === 'create' || body.createOnly === true) {
       const pending = createPendingRoll(room.state, {
         actor: cleanString(body.actor, 60) || defaultActorName,
         label: cleanString(body.label, 80) || '现场检定',
@@ -1173,12 +1176,15 @@ export class RoomStore {
         skillId: cleanString(body.skillId, 60) || undefined,
         mode: body.mode || 'normal',
         expression: cleanString(body.expression, 40) || undefined,
+        stakesSuccess: cleanString(body.stakesSuccess, 200) || undefined,
+        stakesFail: cleanString(body.stakesFail, 200) || undefined,
       });
       this.commitDirectStateMutation(roomCode, { resetRound: false });
       return {
         ok: true,
         action: 'create',
         pendingRoll: pending,
+        roll: null,
         rollResult: null,
         dispatched: false,
         turnBatch: null,
@@ -1187,13 +1193,14 @@ export class RoomStore {
       };
     }
 
-    if (body.action === 'cancel') {
+    if (rawAction === 'cancel') {
       room.state.pendingRoll = null;
       this.commitDirectStateMutation(roomCode, { resetRound: false });
       return {
         ok: true,
         action: 'cancel',
         pendingRoll: null,
+        roll: null,
         rollResult: null,
         dispatched: false,
         turnBatch: null,
@@ -1202,9 +1209,15 @@ export class RoomStore {
       };
     }
 
-    if (body.action === 'confirm') {
-      rollResult = room.state.lastManualRoll || null;
-      if (!rollResult) {
+    const isConfirm = rawAction === 'confirm' || rawAction === 'confirm-wakeup';
+    const isReroll = rawAction === 'reroll' || Boolean(body.reroll);
+
+    if (isConfirm) {
+      rollResult =
+        room.state.lastManualRoll
+        || (Array.isArray(room.state.rolls) && room.state.rolls[room.state.rolls.length - 1])
+        || null;
+      if (!rollResult && !(typeof body.followupPrompt === 'string' && body.followupPrompt.trim())) {
         throw httpError(400, 'NO_ROLL_TO_CONFIRM', '当前没有待确认的手动掷骰结果。');
       }
     } else {
@@ -1219,7 +1232,7 @@ export class RoomStore {
           abilityCardIds: body.abilityCardIds,
           assistActorId: body.assistActorId,
           customModifier: Number.isFinite(Number(body.customModifier)) ? Number(body.customModifier) : 0,
-          reroll: Boolean(body.reroll),
+          reroll: isReroll,
         });
       } catch (err) {
         throw httpError(400, err.code || 'ROLL_ERROR', err.message || '手动掷骰执行失败。');
@@ -1227,34 +1240,51 @@ export class RoomStore {
       this.commitDirectStateMutation(roomCode, { resetRound: false });
     }
 
-    if (body.dispatchToGm === true && rollResult) {
-      const promptText =
-        rollResult.followupPrompt
-        || `【手动检定结果】${rollResult.actor} 进行「${rollResult.label}」检定：${rollResult.formulaText || rollResult.detail}，总值 ${rollResult.total} vs DC ${rollResult.dc} => 【${rollResult.outcomeLabel}】。请根据此检定成败推进下一幕剧情！`;
+    const shouldDispatch = isConfirm
+      ? body.dispatchToGm !== false
+      : (body.dispatchToGm === true || body.autoWakeGm === true);
 
-      room.currentRound = {
-        revision: room.state.revision,
-        submissions: [
-          {
-            clientId: member.clientId,
-            nickname: member.nickname,
-            actorId: member.claimedActorId || null,
-            actorName: defaultActorName,
-            indexes: [],
-            texts: [],
-            custom: promptText,
-            submittedAt: nowIso(),
-          },
-        ],
-        dispatchedAt: null,
-      };
-      turnBatch = this._dispatchCurrentRound(room);
+    if (shouldDispatch) {
+      const promptText =
+        cleanString(body.followupPrompt, 4000)
+        || (rollResult && rollResult.followupPrompt)
+        || (rollResult
+          ? `【手动检定结果】${rollResult.actor} 进行「${rollResult.label}」检定：${rollResult.formulaText || rollResult.detail}，总值 ${rollResult.total} vs DC ${rollResult.dc} => 【${rollResult.outcomeLabel}】。请根据此检定成败推进下一幕剧情！`
+          : '');
+
+      if (promptText) {
+        room.currentRound = {
+          revision: room.state.revision,
+          submissions: [
+            {
+              clientId: member.clientId,
+              nickname: member.nickname,
+              actorId: member.claimedActorId || null,
+              actorName: defaultActorName,
+              indexes: [],
+              texts: [],
+              custom: promptText,
+              submittedAt: nowIso(),
+            },
+          ],
+          dispatchedAt: null,
+        };
+        turnBatch = this._dispatchCurrentRound(room);
+      }
+    }
+
+    let publicRoll = null;
+    if (rollResult && typeof rollResult === 'object') {
+      publicRoll = { ...rollResult };
+      delete publicRoll._rollContext;
     }
 
     return {
       ok: true,
-      action: body.action || (body.reroll ? 'reroll' : 'resolve'),
-      rollResult,
+      action: isConfirm ? 'confirm' : (isReroll ? 'reroll' : 'resolve'),
+      roll: publicRoll,
+      rollResult: publicRoll,
+      wokeGm: Boolean(turnBatch),
       dispatched: Boolean(turnBatch),
       turnBatch,
       room: this.toPublicRoom(room),
@@ -1262,16 +1292,69 @@ export class RoomStore {
     };
   }
 
+  _normalizePlayerActionName(body = {}) {
+    let raw = cleanString(body.action || body.type, 60).toLowerCase().replace(/_/g, '-');
+    if (!raw && body.domain) {
+      const dom = cleanString(body.domain, 40).toLowerCase();
+      const sub = cleanString(body.subAction, 60).toLowerCase().replace(/_/g, '-');
+      if (dom === 'shop') {
+        if (!sub || sub === 'buy') raw = 'shop-buy';
+        else if (sub === 'sell') raw = 'shop-sell';
+        else if (sub === 'equip') raw = 'item-equip';
+        else if (sub === 'use') raw = 'item-use';
+        else if (sub === 'refresh') raw = 'shop-refresh';
+        else if (sub === 'currency') raw = 'currency-preset';
+        else if (sub === 'hub-revive') raw = 'hub-revive';
+        else raw = sub;
+      } else if (dom === 'cards') {
+        if (!sub) raw = 'poker-draw';
+        else if (sub === 'coin') raw = 'coin-flip';
+        else if (sub === 'wheel') raw = 'crisis-wheel';
+        else raw = sub;
+      } else if (dom === 'skills') {
+        if (!sub || sub === 'allocate') raw = 'skill-allocate';
+        else if (sub === 'stat-boost') raw = 'stat-allocate';
+        else if (sub === 'grant') raw = 'skill-grant';
+        else raw = sub;
+      } else if (dom === 'director') {
+        raw = sub || 'director-update';
+      }
+    }
+
+    const aliasMap = {
+      buy: 'shop-buy',
+      sell: 'shop-sell',
+      'inv-sell': 'shop-sell',
+      equip: 'item-equip',
+      'inv-equip': 'item-equip',
+      use: 'item-use',
+      'inv-use': 'item-use',
+      refresh: 'shop-refresh',
+      currency: 'currency-preset',
+      coin: 'coin-flip',
+      'tool-coin': 'coin-flip',
+      stick: 'fortune-stick',
+      'tool-stick': 'fortune-stick',
+      wheel: 'crisis-wheel',
+      'tool-wheel': 'crisis-wheel',
+      allocate: 'skill-allocate',
+      'stat-boost': 'stat-allocate',
+      'alloc-stat': 'stat-allocate',
+      grant: 'skill-grant',
+    };
+    return aliasMap[raw] || raw;
+  }
+
   /**
    * Unified Multiplayer Player & Director Action Handler (`POST /api/rooms/:code/player-action`):
-   * Shop buy/sell/refresh/equip/use, 54-card Poker, 3 TRPG Decks, Coin/Stick/Wheel,
-   * Skill point allocation, Director presets/sliders, 6-Ending NG+ reset, and Resurrection/Recall.
+   * Accepts `{ action }` (Web/Desktop), `{ domain, subAction }` (DSH Plugin), and `{ type }` (Android APK),
+   * plus underscore variants.
    */
   executePlayerAction(roomCode, authContext, body = {}) {
     const room = this.requireRoom(roomCode);
-    const action = cleanString(body.action, 60);
+    const action = this._normalizePlayerActionName(body);
     if (!action) {
-      throw httpError(400, 'ACTION_REQUIRED', '必须指定要执行的 action 类型。');
+      throw httpError(400, 'ACTION_REQUIRED', '必须指定要执行的 action / type / domain+subAction 类型。');
     }
 
     hydrateCampaignSystems(room.state);
@@ -1285,6 +1368,7 @@ export class RoomStore {
       'new-game-plus',
       'currency-preset',
       'forge-framework',
+      'skill-grant',
     ]);
     if (hostOnlyActions.has(action) && !isHostOrAdmin) {
       throw httpError(403, 'FORBIDDEN', `操作「${action}」仅限房间房主或管理员执行。`);
@@ -1296,13 +1380,17 @@ export class RoomStore {
     try {
       switch (action) {
         case 'shop-buy':
-          result = buyShopItem(state, body.stockId || body.itemId || body.tplId, { qty: Number(body.qty) || 1 });
+          result = buyShopItem(state, body.stockId || body.itemId || body.tplId, {
+            qty: Number(body.qty) || 1,
+            autoEquip: body.autoEquip === true,
+            autoOpenPack: body.autoOpenPack !== false,
+          });
           break;
         case 'shop-sell':
           result = sellInventoryItem(state, body.itemId, Number(body.qty) || 1);
           break;
         case 'shop-refresh':
-          result = refreshShop(state, { free: Boolean(body.free && isHostOrAdmin) });
+          result = refreshShop(state, { free: Boolean(body.free && isHostOrAdmin), tier: body.tier });
           break;
         case 'item-equip':
           result = toggleEquipItem(state, body.itemId, body.equipped);
@@ -1317,7 +1405,7 @@ export class RoomStore {
           result = drawPoker(state, Number(body.count) || 1);
           break;
         case 'poker-discard':
-          result = discardPoker(state, body.cardId);
+          result = discardPoker(state, body.cardId || 'all');
           break;
         case 'poker-shuffle':
           result = shufflePoker(state);
@@ -1342,6 +1430,41 @@ export class RoomStore {
           break;
         case 'skill-allocate':
           result = allocateSkillPoint(state, body.skillId, Number(body.delta) || 1);
+          break;
+        case 'stat-allocate': {
+          const attrKey = cleanString(body.attrKey || body.key, 60);
+          if (!attrKey || !state.player) {
+            throw httpError(400, 'ATTR_KEY_REQUIRED', '请指定要提升的主角属性（attrKey / key）。');
+          }
+          if ((state.progression?.statPoints || 0) <= 0) {
+            throw httpError(400, 'INSUFFICIENT_STAT_POINTS', '当前没有剩余可分配属性点。');
+          }
+          if (!state.player.attributes || typeof state.player.attributes !== 'object') {
+            state.player.attributes = {};
+          }
+          const prev = Number(state.player.attributes[attrKey]) || 10;
+          state.player.attributes[attrKey] = prev + 1;
+          state.progression.statPoints -= 1;
+          result = {
+            attrKey,
+            value: state.player.attributes[attrKey],
+            statPoints: state.progression.statPoints,
+            summary: `属性【${attrKey}】提升至 ${state.player.attributes[attrKey]}（剩余属性点 ${state.progression.statPoints}）`,
+          };
+          break;
+        }
+        case 'skill-grant':
+          result = grantProgression(state, {
+            xp: Number(body.xp) || 0,
+            skillPoints: Number(body.skillPoints) || 0,
+            statPoints: Number(body.statPoints) || 0,
+          });
+          break;
+        case 'hub-revive':
+          result = reviveOrRecallCharacter(state, body.actorId || body.actor, {
+            ...body,
+            payHubCost: body.payHubCost !== false,
+          });
           break;
         case 'revive-character':
           result = reviveOrRecallCharacter(state, body.actorId || body.actor, body);
@@ -1386,6 +1509,7 @@ export class RoomStore {
       ok: true,
       action,
       result,
+      summary: (result && typeof result === 'object' && result.summary) ? result.summary : '',
       room: this.toPublicRoom(room),
       state: this.getMaskedState(room),
     };
