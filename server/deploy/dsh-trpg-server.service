@@ -1,0 +1,21 @@
+[Unit]
+Description=DSH TRPG Desk Multiplayer Sync Hub & Web Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dsh-trpg-server
+ExecStart=/usr/bin/env node /opt/dsh-trpg-server/index.js
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=19680
+Environment=DATA_DIR=/opt/dsh-trpg-server/data
+# Optional: set ADMIN_PIN when exposing the Admin Console over the public internet
+# Environment=ADMIN_PIN=change-me-strong-pin
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

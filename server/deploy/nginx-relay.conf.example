@@ -1,0 +1,60 @@
+# DSH TRPG Desk — Optional Nginx Reverse Proxy & WebSocket Relay Template
+#
+# Topology example (using RFC 5737 documentation placeholder IPs):
+#   Public / Jump Host : 203.0.113.10
+#   Backend TRPG Hub   : 192.0.2.10:19680 (LAN or WireGuard tunnel)
+#
+# Supports BOTH:
+#   1) Dedicated port relay : http://203.0.113.10:19680/
+#   2) Subpath fallback     : http://203.0.113.10/trpg-hub/ (useful if cloud firewall blocks custom ports)
+
+map $http_upgrade $trpg_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Option 1: Dedicated port 19680 HTTP + WebSocket relay
+server {
+    listen 0.0.0.0:19680;
+    server_name _;
+
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://192.0.2.10:19680;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $trpg_connection_upgrade;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+}
+
+# Option 2: Add this location block inside an existing port 80 / 443 server {} block
+# so http(s)://203.0.113.10/trpg-hub/ works seamlessly without opening port 19680:
+#
+#   location = /trpg-hub {
+#       return 302 /trpg-hub/$is_args$args;
+#   }
+#
+#   location /trpg-hub/ {
+#       proxy_pass http://192.0.2.10:19680/trpg-hub/;
+#       proxy_http_version 1.1;
+#       proxy_set_header Upgrade $http_upgrade;
+#       proxy_set_header Connection $trpg_connection_upgrade;
+#       proxy_set_header Host $http_host;
+#       proxy_set_header X-Real-IP $remote_addr;
+#       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#       proxy_set_header X-Forwarded-Proto $scheme;
+#       proxy_read_timeout 3600s;
+#       proxy_send_timeout 3600s;
+#       proxy_buffering off;
+#   }

@@ -1,0 +1,986 @@
+/**
+ * DSH TRPG Desk — Standalone Zero-Dependency Multiplayer Sync Hub & Web Console
+ * Built exclusively on Node.js v20/v22+ core modules (node:http, node:fs, node:path, node:url, node:crypto).
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RoomStore, cleanString, safeCompareStrings, verifyHash } from './store.js';
+import { rejectUpgrade, upgradeToWebSocket } from './ws.js';
+
+export const SERVICE_NAME = 'dsh-trpg-server';
+export const SERVICE_VERSION = '1.2.0';
+export const SUBPATH_PREFIX = '/trpg-hub';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024; // 8 MiB
+
+function setCorsHeaders(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, x-player-token, x-admin-pin, x-dsh-trpg-action',
+  );
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  const body = `${JSON.stringify(payload)}\n`;
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        const err = new Error('请求体过大（上限 8MB）。');
+        err.status = 413;
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('JSON 请求体顶层必须是对象。');
+          err.status = 400;
+          err.code = 'INVALID_JSON_OBJECT';
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error('请求体不是合法的 JSON。');
+        err.status = 400;
+        err.code = 'INVALID_JSON';
+        reject(err);
+      }
+    });
+    req.on('error', (err) => reject(err));
+  });
+}
+
+function isLanOrLoopbackAddress(rawAddr) {
+  if (!rawAddr || typeof rawAddr !== 'string') return false;
+  let ip = rawAddr.trim().toLowerCase();
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === '::1' || ip === 'localhost' || ip.startsWith('127.')) return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  const m172 = ip.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function stripSubpath(pathname) {
+  if (pathname === SUBPATH_PREFIX) {
+    return { stripped: '/', needsSlashRedirect: true };
+  }
+  if (pathname.startsWith(`${SUBPATH_PREFIX}/`)) {
+    return { stripped: pathname.slice(SUBPATH_PREFIX.length) || '/', needsSlashRedirect: false };
+  }
+  return { stripped: pathname, needsSlashRedirect: false };
+}
+
+export function createTrpgServer(options = {}) {
+  const port = options.port !== undefined
+    ? Number(options.port)
+    : Number(process.env.PORT || 19680);
+  const host = options.host || process.env.HOST || '0.0.0.0';
+  const dataDir = path.resolve(options.dataDir || process.env.DATA_DIR || './data');
+  const adminPin = cleanString(
+    options.adminPin !== undefined ? options.adminPin : (process.env.ADMIN_PIN || ''),
+    128,
+  );
+  const pingIntervalMs = Number.isInteger(options.pingIntervalMs) && options.pingIntervalMs > 0
+    ? options.pingIntervalMs
+    : 20_000;
+  const disconnectGraceMs = Number.isInteger(options.disconnectGraceMs) && options.disconnectGraceMs >= 0
+    ? options.disconnectGraceMs
+    : 5_000;
+
+  const startedAtMs = Date.now();
+  const store = new RoomStore({ dataDir });
+
+  // Track all raw TCP sockets (including upgraded WS sockets) for clean server shutdown
+  const rawSockets = new Set();
+  // roomCode -> Set<WsConnection>
+  const roomSockets = new Map();
+  // `${roomCode}:${clientId}` -> Timeout
+  const disconnectTimers = new Map();
+
+  function getRoomSocketSet(roomCode, create = false) {
+    const key = roomCode.toUpperCase();
+    let set = roomSockets.get(key);
+    if (!set && create) {
+      set = new Set();
+      roomSockets.set(key, set);
+    }
+    return set || null;
+  }
+
+  function cancelDisconnectTimer(roomCode, clientId) {
+    const key = `${roomCode.toUpperCase()}:${clientId}`;
+    const timer = disconnectTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      disconnectTimers.delete(key);
+    }
+  }
+
+  function cancelAllRoomTimers(roomCode) {
+    const prefix = `${roomCode.toUpperCase()}:`;
+    for (const [key, timer] of disconnectTimers.entries()) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        disconnectTimers.delete(key);
+      }
+    }
+  }
+
+  function hasActiveSocketForMember(roomCode, clientId) {
+    const set = getRoomSocketSet(roomCode, false);
+    if (!set) return false;
+    for (const ws of set) {
+      if (ws.readyState === 1 && ws.meta.isMember && ws.meta.clientId === clientId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function broadcastToRoom(roomCode, message, excludeWs = null) {
+    const set = getRoomSocketSet(roomCode, false);
+    if (!set || set.size === 0) return;
+    const raw = JSON.stringify(message);
+    for (const ws of set) {
+      if (ws !== excludeWs && ws.readyState === 1) {
+        ws.sendText(raw);
+      }
+    }
+  }
+
+  function closeMemberSockets(roomCode, clientId, kickPayload = null) {
+    const set = getRoomSocketSet(roomCode, false);
+    if (!set) return;
+    for (const ws of Array.from(set)) {
+      if (ws.meta.clientId === clientId) {
+        if (kickPayload && ws.readyState === 1) {
+          ws.sendJson(kickPayload);
+        }
+        set.delete(ws);
+        ws.close(1000, 'Member removed');
+      }
+    }
+  }
+
+  function closeAllRoomSockets(roomCode) {
+    const set = getRoomSocketSet(roomCode, false);
+    if (!set) return;
+    for (const ws of Array.from(set)) {
+      set.delete(ws);
+      ws.close(1000, 'Room closed');
+    }
+    roomSockets.delete(roomCode.toUpperCase());
+  }
+
+  function extractPlayerToken(req, urlObj, body = null) {
+    const header = req.headers['x-player-token'];
+    if (typeof header === 'string' && header.trim()) return header.trim();
+    const queryToken = urlObj.searchParams.get('token');
+    if (typeof queryToken === 'string' && queryToken.trim()) return queryToken.trim();
+    if (body && typeof body.playerToken === 'string' && body.playerToken.trim()) {
+      return body.playerToken.trim();
+    }
+    return '';
+  }
+
+  function extractAdminPin(req, urlObj, body = null) {
+    const header = req.headers['x-admin-pin'];
+    if (typeof header === 'string' && header.trim()) return header.trim();
+    const queryPin = urlObj.searchParams.get('adminPin');
+    if (typeof queryPin === 'string' && queryPin.trim()) return queryPin.trim();
+    if (body && typeof body.adminPin === 'string' && body.adminPin.trim()) {
+      return body.adminPin.trim();
+    }
+    return '';
+  }
+
+  function isAdminAuthorized(req, urlObj, body = null) {
+    if (adminPin) {
+      const provided = extractAdminPin(req, urlObj, body);
+      return Boolean(provided) && safeCompareStrings(provided, adminPin);
+    }
+    const remoteAddress = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : '';
+    return isLanOrLoopbackAddress(remoteAddress);
+  }
+
+  function isRoomHost(req, urlObj, body, room) {
+    const token = extractPlayerToken(req, urlObj, body);
+    if (!token) return false;
+    const member = store.findMemberByToken(room, token);
+    if (!member) return false;
+    return member.role === 'host' || member.clientId === room.hostClientId;
+  }
+
+  function requireHostOrAdmin(req, urlObj, body, room) {
+    if (isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body)) {
+      return;
+    }
+    const err = new Error('需要房主凭证（x-player-token）或管理员权限（x-admin-pin）。');
+    err.status = 403;
+    err.code = 'FORBIDDEN';
+    throw err;
+  }
+
+  function serveStaticAsset(req, res, pathname) {
+    let relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    if (!relPath || relPath.endsWith('/')) relPath = `${relPath}index.html`;
+
+    const fullPath = path.resolve(PUBLIC_DIR, relPath);
+    const relFromPublic = path.relative(PUBLIC_DIR, fullPath);
+    if (relFromPublic.startsWith('..') || path.isAbsolute(relFromPublic)) {
+      sendJson(res, 403, { ok: false, code: 'FORBIDDEN', message: 'Forbidden path.' });
+      return;
+    }
+
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      sendJson(res, 404, { ok: false, code: 'NOT_FOUND', message: 'Resource not found.' });
+      return;
+    }
+
+    const ext = path.extname(fullPath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const content = fs.readFileSync(fullPath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-cache',
+      'Content-Length': content.length,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(content);
+    }
+  }
+
+  async function handleApi(req, res, pathname, urlObj) {
+    setCorsHeaders(res);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    // GET /api/health
+    if (req.method === 'GET' && pathname === '/api/health') {
+      const stats = store.getStats();
+      sendJson(res, 200, {
+        ok: true,
+        service: SERVICE_NAME,
+        version: SERVICE_VERSION,
+        uptimeSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+        roomCount: stats.roomCount,
+        onlineCount: stats.onlineCount,
+        adminPinRequired: Boolean(adminPin),
+      });
+      return;
+    }
+
+    // GET /api/rooms
+    if (req.method === 'GET' && pathname === '/api/rooms') {
+      sendJson(res, 200, {
+        ok: true,
+        rooms: store.listRooms(),
+      });
+      return;
+    }
+
+    // POST /api/rooms
+    if (req.method === 'POST' && pathname === '/api/rooms') {
+      const body = await readJsonBody(req);
+      const created = store.createRoom(body);
+      sendJson(res, 201, {
+        ok: true,
+        roomCode: created.roomCode,
+        playerToken: created.playerToken,
+        clientId: created.clientId,
+        role: created.role,
+        member: created.member,
+        room: created.room,
+        state: created.state,
+      });
+      return;
+    }
+
+    // POST /api/rooms/import
+    if (req.method === 'POST' && pathname === '/api/rooms/import') {
+      const body = await readJsonBody(req);
+      const targetCode = cleanString(body.targetRoomCode || body.roomCode || '', 12).toUpperCase();
+      const existingRoom = targetCode ? store.getRoomRaw(targetCode) : null;
+      if (existingRoom) {
+        requireHostOrAdmin(req, urlObj, body, existingRoom);
+      } else if (adminPin && !body.nickname && !isAdminAuthorized(req, urlObj, body)) {
+        const err = new Error('需要管理员口令（x-admin-pin）或提供房主昵称创建新房间。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+
+      const imported = store.importSave(body);
+      if (imported.mode === 'updated') {
+        broadcastToRoom(imported.roomCode, {
+          type: 'state_updated',
+          room: imported.room,
+          state: imported.state,
+          source: 'import',
+        });
+        broadcastToRoom(imported.roomCode, {
+          type: 'room_updated',
+          room: imported.room,
+        });
+        sendJson(res, 200, { ok: true, ...imported });
+      } else {
+        sendJson(res, 201, { ok: true, ...imported });
+      }
+      return;
+    }
+
+    // Match /api/rooms/:code and /api/rooms/:code/:subaction
+    const roomMatch = pathname.match(/^\/api\/rooms\/([A-Za-z0-9_-]{3,16})(?:\/([a-z-]+))?$/);
+    if (roomMatch) {
+      const roomCode = roomMatch[1].toUpperCase();
+      const subaction = roomMatch[2] || '';
+
+      // GET /api/rooms/:code
+      if (req.method === 'GET' && !subaction) {
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const queryPin = urlObj.searchParams.get('pin') || '';
+        const allowed =
+          !room.pinHash
+          || Boolean(member)
+          || isAdminAuthorized(req, urlObj)
+          || (Boolean(queryPin) && verifyHash(queryPin, room.pinHash));
+        if (!allowed) {
+          const err = new Error('该房间已设口令，请先加入房间或提供凭证。');
+          err.status = 403;
+          err.code = 'PIN_REQUIRED';
+          throw err;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          room: store.toPublicRoom(room),
+          state: room.state,
+          pendingDispatch: room.lastTurnBatch || null,
+        });
+        return;
+      }
+
+      // DELETE /api/rooms/:code
+      if (req.method === 'DELETE' && !subaction) {
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, null, room);
+        broadcastToRoom(room.roomCode, {
+          type: 'room_closed',
+          roomCode: room.roomCode,
+        });
+        cancelAllRoomTimers(room.roomCode);
+        closeAllRoomSockets(room.roomCode);
+        const deleted = store.deleteRoom(room.roomCode);
+        sendJson(res, 200, { ok: true, ...deleted });
+        return;
+      }
+
+      // POST /api/rooms/:code/join
+      if (req.method === 'POST' && subaction === 'join') {
+        const body = await readJsonBody(req);
+        const fallbackToken = extractPlayerToken(req, urlObj, body);
+        const joined = store.joinRoom(roomCode, {
+          ...body,
+          playerToken: body.playerToken || fallbackToken || undefined,
+        });
+        cancelDisconnectTimer(joined.roomCode, joined.member.clientId);
+        broadcastToRoom(joined.roomCode, {
+          type: 'room_updated',
+          room: joined.room,
+        });
+        sendJson(res, 200, { ok: true, ...joined });
+        return;
+      }
+
+      // POST /api/rooms/:code/leave
+      if (req.method === 'POST' && subaction === 'leave') {
+        const body = await readJsonBody(req);
+        const token = extractPlayerToken(req, urlObj, body);
+        const left = store.leaveRoom(roomCode, token, body);
+        cancelDisconnectTimer(roomCode, left.leftClientId);
+        closeMemberSockets(roomCode, left.leftClientId);
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: left.room,
+        });
+        sendJson(res, 200, { ok: true, room: left.room });
+        return;
+      }
+
+      // POST /api/rooms/:code/claim
+      if (req.method === 'POST' && subaction === 'claim') {
+        const body = await readJsonBody(req);
+        const token = extractPlayerToken(req, urlObj, body);
+        const claimed = store.claimCharacter(roomCode, token, body);
+        if (claimed.stateModified) {
+          broadcastToRoom(roomCode, {
+            type: 'state_updated',
+            room: claimed.room,
+            state: claimed.state,
+            source: 'claim',
+          });
+        }
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: claimed.room,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          claimedActorId: claimed.claimedActorId,
+          room: claimed.room,
+          state: claimed.state,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/submit
+      if (req.method === 'POST' && subaction === 'submit') {
+        const body = await readJsonBody(req);
+        const token = extractPlayerToken(req, urlObj, body);
+        const submitted = store.submitAction(roomCode, token, body);
+        if (submitted.dispatched) {
+          broadcastToRoom(roomCode, {
+            type: 'turn_dispatched',
+            room: submitted.room,
+            state: submitted.state,
+            turnBatch: submitted.turnBatch,
+          });
+        } else {
+          broadcastToRoom(roomCode, {
+            type: 'submission_updated',
+            room: submitted.room,
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          dispatched: submitted.dispatched,
+          turnBatch: submitted.turnBatch || null,
+          room: submitted.room,
+          state: submitted.state,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/settle
+      if (req.method === 'POST' && subaction === 'settle') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const settled = store.forceSettle(roomCode);
+        broadcastToRoom(roomCode, {
+          type: 'turn_dispatched',
+          room: settled.room,
+          state: settled.state,
+          turnBatch: settled.turnBatch,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          dispatched: true,
+          turnBatch: settled.turnBatch,
+          room: settled.room,
+          state: settled.state,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/mode
+      if (req.method === 'POST' && subaction === 'mode') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const updated = store.setTurnMode(roomCode, body.turnMode);
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: updated.room,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          turnMode: updated.turnMode,
+          room: updated.room,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/state
+      if (req.method === 'POST' && subaction === 'state') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const updated = store.updateAuthoritativeState(roomCode, body.state, body.source || '');
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: updated.room,
+          state: updated.state,
+          source: body.source || 'host',
+        });
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: updated.room,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          revision: updated.state.revision,
+          resetRound: updated.resetRound,
+          room: updated.room,
+          state: updated.state,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/transfer-host
+      if (req.method === 'POST' && subaction === 'transfer-host') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj, body);
+        const caller = token ? store.findMemberByToken(room, token) : null;
+        const currentHost = room.members.find((m) => m.clientId === room.hostClientId)
+          || room.members.find((m) => m.role === 'host')
+          || null;
+        const hostIsOffline = !currentHost || currentHost.online === false;
+        const canTransfer =
+          isAdminAuthorized(req, urlObj, body)
+          || (caller && (caller.role === 'host' || caller.clientId === room.hostClientId))
+          || (caller && hostIsOffline);
+        if (!canTransfer) {
+          const err = new Error('只有当前房主、管理员，或当房主离线时的房间成员可以接管/移交房主。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const transferred = store.transferHost(roomCode, body.targetClientId);
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: transferred.room,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          hostClientId: transferred.hostClientId,
+          room: transferred.room,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/kick
+      if (req.method === 'POST' && subaction === 'kick') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const kicked = store.kickMember(roomCode, body.targetClientId);
+        cancelDisconnectTimer(roomCode, kicked.kickedClientId);
+        closeMemberSockets(roomCode, kicked.kickedClientId, {
+          type: 'kicked',
+          roomCode: room.roomCode,
+        });
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: kicked.room,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          kickedClientId: kicked.kickedClientId,
+          room: kicked.room,
+        });
+        return;
+      }
+
+      // GET /api/rooms/:code/export
+      if (req.method === 'GET' && subaction === 'export') {
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const queryPin = urlObj.searchParams.get('pin') || '';
+        const allowed =
+          !room.pinHash
+          || Boolean(member)
+          || isAdminAuthorized(req, urlObj)
+          || (Boolean(queryPin) && verifyHash(queryPin, room.pinHash));
+        if (!allowed) {
+          const err = new Error('导出该房间存档需要房主/成员凭证或管理员口令。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const bundle = store.exportRoomBundle(roomCode);
+        sendJson(res, 200, bundle, {
+          'Content-Disposition': `attachment; filename="trpg-room-${room.roomCode}.json"`,
+        });
+        return;
+      }
+
+      // POST /api/rooms/:code/backup
+      if (req.method === 'POST' && subaction === 'backup') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+        const backup = store.createBackup(roomCode, body.note || '');
+        sendJson(res, 201, {
+          ok: true,
+          backup,
+        });
+        return;
+      }
+
+      // GET /api/rooms/:code/backups
+      if (req.method === 'GET' && subaction === 'backups') {
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        if (!member && !isAdminAuthorized(req, urlObj)) {
+          const err = new Error('查看房间备份列表需要成员凭证或管理员权限。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const backups = store.listBackups(roomCode);
+        sendJson(res, 200, {
+          ok: true,
+          roomCode: room.roomCode,
+          backups,
+        });
+        return;
+      }
+    }
+
+    sendJson(res, 404, {
+      ok: false,
+      code: 'API_NOT_FOUND',
+      message: `未找到接口：${req.method} ${pathname}`,
+    });
+  }
+
+  const httpServer = http.createServer(async (req, res) => {
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      sendJson(res, 400, { ok: false, code: 'BAD_URL', message: 'Invalid request URL.' });
+      return;
+    }
+
+    const { stripped: pathname, needsSlashRedirect } = stripSubpath(urlObj.pathname);
+    if (needsSlashRedirect && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.writeHead(302, {
+        Location: `${SUBPATH_PREFIX}/${urlObj.search || ''}`,
+      });
+      res.end();
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      try {
+        await handleApi(req, res, pathname, urlObj);
+      } catch (err) {
+        setCorsHeaders(res);
+        const status = Number.isInteger(err && err.status) ? err.status : 500;
+        const code = err && err.code ? err.code : 'INTERNAL_ERROR';
+        const message = err && err.message ? err.message : '服务器内部错误。';
+        const payload = { ok: false, code, message };
+        if (err && err.currentRevision !== undefined) {
+          payload.currentRevision = err.currentRevision;
+        }
+        sendJson(res, status, payload);
+      }
+      return;
+    }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      serveStaticAsset(req, res, pathname);
+      return;
+    }
+
+    sendJson(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed.' });
+  });
+
+  httpServer.on('connection', (socket) => {
+    rawSockets.add(socket);
+    socket.on('close', () => rawSockets.delete(socket));
+  });
+
+  // WebSocket Upgrade handler: GET /ws?room=<CODE>&token=<TOKEN>&clientId=<ID>
+  httpServer.on('upgrade', (req, socket, head) => {
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      rejectUpgrade(socket, 400, 'Bad Request', 'Malformed URL.');
+      return;
+    }
+
+    const { stripped: pathname } = stripSubpath(urlObj.pathname);
+    if (pathname !== '/ws') {
+      rejectUpgrade(socket, 404, 'Not Found', 'WebSocket endpoint is /ws.');
+      return;
+    }
+
+    const roomCode = cleanString(urlObj.searchParams.get('room') || '', 16).toUpperCase();
+    if (!roomCode) {
+      rejectUpgrade(socket, 400, 'Bad Request', 'Missing room query parameter.');
+      return;
+    }
+
+    const room = store.getRoomRaw(roomCode);
+    if (!room) {
+      rejectUpgrade(socket, 404, 'Not Found', 'Room not found.');
+      return;
+    }
+
+    const token = cleanString(urlObj.searchParams.get('token') || '', 128);
+    const clientId = cleanString(urlObj.searchParams.get('clientId') || '', 80);
+    const queryPin = urlObj.searchParams.get('pin') || '';
+    const member = token ? store.findMemberByToken(room, token) : null;
+
+    if (token && !member) {
+      rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid player token.');
+      return;
+    }
+
+    if (!member && room.pinHash) {
+      const spectatorAllowed =
+        isAdminAuthorized(req, urlObj)
+        || (Boolean(queryPin) && verifyHash(queryPin, room.pinHash));
+      if (!spectatorAllowed) {
+        rejectUpgrade(socket, 403, 'Forbidden', 'Room requires PIN or player token.');
+        return;
+      }
+    }
+
+    const ws = upgradeToWebSocket(req, socket, head, {
+      meta: {
+        roomCode: room.roomCode,
+        clientId: member ? member.clientId : (clientId || 'spectator'),
+        isMember: Boolean(member),
+      },
+    });
+    if (!ws) return;
+
+    const socketSet = getRoomSocketSet(room.roomCode, true);
+    socketSet.add(ws);
+
+    if (member) {
+      cancelDisconnectTimer(room.roomCode, member.clientId);
+      store.setMemberOnline(room.roomCode, member.clientId, true);
+    }
+
+    ws.sendJson({
+      type: 'hello',
+      room: store.toPublicRoom(room),
+      state: room.state,
+      turnBatch: room.lastTurnBatch || null,
+    });
+
+    if (member) {
+      broadcastToRoom(
+        room.roomCode,
+        {
+          type: 'room_updated',
+          room: store.toPublicRoom(room),
+        },
+        ws,
+      );
+    }
+
+    ws.on('message', (rawText) => {
+      let msg;
+      try {
+        msg = JSON.parse(rawText);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ping') {
+        ws.sendJson({ type: 'pong', time: Date.now() });
+      }
+    });
+
+    ws.on('close', () => {
+      const set = getRoomSocketSet(room.roomCode, false);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) roomSockets.delete(room.roomCode);
+      }
+
+      if (!ws.meta.isMember) return;
+      const memberClientId = ws.meta.clientId;
+      if (hasActiveSocketForMember(room.roomCode, memberClientId)) return;
+
+      cancelDisconnectTimer(room.roomCode, memberClientId);
+      const timerKey = `${room.roomCode}:${memberClientId}`;
+      const timer = setTimeout(() => {
+        disconnectTimers.delete(timerKey);
+        if (hasActiveSocketForMember(room.roomCode, memberClientId)) return;
+        const result = store.setMemberOnline(room.roomCode, memberClientId, false);
+        if (result && result.changed) {
+          broadcastToRoom(room.roomCode, {
+            type: 'room_updated',
+            room: result.room,
+          });
+        }
+      }, disconnectGraceMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      disconnectTimers.set(timerKey, timer);
+    });
+  });
+
+  // 20s WebSocket Heartbeat Ping loop
+  const heartbeatTimer = setInterval(() => {
+    for (const set of roomSockets.values()) {
+      for (const ws of Array.from(set)) {
+        if (ws.readyState !== 1) {
+          set.delete(ws);
+          continue;
+        }
+        if (!ws.isAlive) {
+          set.delete(ws);
+          ws.terminate();
+          continue;
+        }
+        ws.isAlive = false;
+        ws.ping('hb');
+      }
+    }
+  }, pingIntervalMs);
+  if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+
+  function start() {
+    return new Promise((resolve, reject) => {
+      const onError = (err) => {
+        httpServer.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        httpServer.off('error', onError);
+        const addr = httpServer.address();
+        resolve({
+          host,
+          port: addr && typeof addr === 'object' ? addr.port : port,
+          dataDir,
+        });
+      };
+      httpServer.once('error', onError);
+      httpServer.once('listening', onListening);
+      httpServer.listen(port, host);
+    });
+  }
+
+  function close() {
+    clearInterval(heartbeatTimer);
+    for (const timer of disconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    disconnectTimers.clear();
+    for (const set of roomSockets.values()) {
+      for (const ws of set) {
+        ws.terminate();
+      }
+    }
+    roomSockets.clear();
+    return new Promise((resolve) => {
+      if (!httpServer.listening) {
+        for (const sock of rawSockets) sock.destroy();
+        rawSockets.clear();
+        resolve();
+        return;
+      }
+      httpServer.close(() => resolve());
+      if (typeof httpServer.closeIdleConnections === 'function') {
+        httpServer.closeIdleConnections();
+      }
+      if (typeof httpServer.closeAllConnections === 'function') {
+        httpServer.closeAllConnections();
+      }
+      for (const sock of rawSockets) {
+        sock.destroy();
+      }
+      rawSockets.clear();
+    });
+  }
+
+  return {
+    httpServer,
+    store,
+    config: { port, host, dataDir, adminPin, pingIntervalMs, disconnectGraceMs },
+    start,
+    close,
+  };
+}
+
+// Execute directly when invoked via `node server/index.js` or `node index.js`
+const isDirectEntry = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isDirectEntry) {
+  const instance = createTrpgServer();
+  instance
+    .start()
+    .then((info) => {
+      console.log(
+        `[${SERVICE_NAME} v${SERVICE_VERSION}] Listening on http://${info.host}:${info.port} (data: ${info.dataDir})`,
+      );
+    })
+    .catch((err) => {
+      console.error(`[${SERVICE_NAME}] Failed to start:`, err);
+      process.exit(1);
+    });
+
+  const shutdown = () => {
+    instance.close().finally(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

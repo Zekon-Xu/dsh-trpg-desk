@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>跑团台 · 联机同步中枢与网页跑团台 (DSH TRPG Desk)</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Starfield HUD Ambient Background Layer -->
+  <div class="hud-ambient" aria-hidden="true">
+    <div class="hud-glow hud-glow--one"></div>
+    <div class="hud-glow hud-glow--two"></div>
+    <div class="hud-glow hud-glow--three"></div>
+    <div class="hud-beam"></div>
+    <div class="hud-rail"></div>
+  </div>
+
+  <div class="app-shell" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none">
+            <polygon points="16,3 27,9.5 27,22.5 16,29 5,22.5 5,9.5" stroke="currentColor" stroke-width="1.8" fill="rgba(88,189,230,0.1)"/>
+            <line x1="16" y1="3" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
+            <line x1="27" y1="9.5" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
+            <line x1="5" y1="9.5" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
+            <circle cx="16" cy="16" r="2.6" fill="currentColor"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-eyebrow">DSH TRPG DESK · SYNC HUB v1.2</div>
+          <h1 class="brand-title">跑团台 · 联机中枢与网页桌台</h1>
+        </div>
+      </div>
+
+      <nav class="mode-switch" role="tablist" aria-label="主界面模式">
+        <button type="button" class="mode-btn active" id="nav-console-btn" data-mode="console" role="tab" aria-selected="true">
+          <span class="mode-dot"></span>管理控制台
+        </button>
+        <button type="button" class="mode-btn" id="nav-play-btn" data-mode="play" role="tab" aria-selected="false">
+          <span class="mode-dot"></span>联机跑团台
+          <span class="mode-room-pill hidden" id="nav-active-room-pill"></span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="conn-pill" id="global-health-pill" title="服务端状态">连接检测中…</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-admin-pin" title="设置管理员口令（可选）">
+          管理口令
+        </button>
+      </div>
+    </header>
+
+    <!-- Toast Notification Container -->
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+    <!-- =================================================================== -->
+    <!-- MODE 1: 管理控制台 (Server & Room Admin Console)                      -->
+    <!-- =================================================================== -->
+    <main id="view-console" class="main-view">
+      <section class="stats-grid" aria-label="服务端实时概览">
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">SERVICE STATUS · 服务状态</div>
+          <div class="stat-value" id="stat-status">检测中</div>
+          <div class="stat-sub" id="stat-version">dsh-trpg-server</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">UPTIME · 运行时长</div>
+          <div class="stat-value mono" id="stat-uptime">00:00:00</div>
+          <div class="stat-sub" id="stat-endpoint">—</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">ACTIVE ROOMS · 活跃房间</div>
+          <div class="stat-value mono" id="stat-rooms">0</div>
+          <div class="stat-sub">原子持久化存档已启用</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">ONLINE PLAYERS · 在线玩家</div>
+          <div class="stat-value mono" id="stat-online">0</div>
+          <div class="stat-sub">DSH 客户端 + 网页端实时互通</div>
+        </article>
+      </section>
+
+      <section class="hud-card section-card">
+        <div class="section-header">
+          <div>
+            <div class="kicker">ROOM REGISTRY · 联机房间总表</div>
+            <h2 class="section-title">房间管理与存档调度</h2>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn btn-primary" id="btn-open-create-room">+ 创建联机房间</button>
+            <button type="button" class="btn" id="btn-open-import-save">导入 JSON 存档</button>
+            <button type="button" class="btn btn-ghost" id="btn-refresh-console">刷新列表</button>
+          </div>
+        </div>
+
+        <div id="rooms-table-wrap" class="table-wrap">
+          <div class="empty-box" id="rooms-empty">
+            <p class="empty-title">当前还没有活跃的联机房间</p>
+            <p class="empty-desc">可以点击右上角「+ 创建联机房间」直接开房，或在 DeepSeek Harness 插件「联机」面板中把现有跑团一键开成联机房。</p>
+          </div>
+          <table class="hud-table hidden" id="rooms-table">
+            <thead>
+              <tr>
+                <th>房间码</th>
+                <th>剧本 / 当前场景</th>
+                <th>房主</th>
+                <th>回合模式</th>
+                <th>在线 / 人数</th>
+                <th>修订</th>
+                <th>更新时间</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rooms-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Selected Room Inspector Panel -->
+      <section class="hud-card section-card hidden" id="admin-inspector">
+        <div class="section-header">
+          <div>
+            <div class="kicker">ROOM INSPECTOR · 房间调度详情</div>
+            <h2 class="section-title" id="insp-title">房间详情</h2>
+          </div>
+          <div class="toolbar" id="insp-top-actions"></div>
+        </div>
+        <div id="insp-body" class="inspector-grid"></div>
+      </section>
+    </main>
+
+    <!-- =================================================================== -->
+    <!-- MODE 2: 联机跑团台 (Browser Play & Spectate Table)                    -->
+    <!-- =================================================================== -->
+    <main id="view-play" class="main-view hidden">
+      <!-- Room Join / Connection Bar -->
+      <section class="hud-card join-bar" id="play-join-card">
+        <form id="play-join-form" class="join-form">
+          <div class="field-inline">
+            <label for="input-join-code">房间码</label>
+            <input type="text" id="input-join-code" class="hud-input mono upper" maxlength="12" placeholder="6位房间码" required />
+          </div>
+          <div class="field-inline">
+            <label for="input-join-nick">你的昵称</label>
+            <input type="text" id="input-join-nick" class="hud-input" maxlength="40" placeholder="例如：阿星" required />
+          </div>
+          <div class="field-inline">
+            <label for="input-join-pin">房间口令（若设锁）</label>
+            <input type="password" id="input-join-pin" class="hud-input" maxlength="64" placeholder="公开房留空" />
+          </div>
+          <div class="join-actions">
+            <button type="submit" class="btn btn-primary" id="btn-join-submit">加入 / 重连房间</button>
+            <button type="button" class="btn btn-ghost" id="btn-spectate-room" title="公开房间可直接旁观">仅旁观</button>
+          </div>
+        </form>
+        <div id="play-quick-rooms" class="quick-rooms"></div>
+      </section>
+
+      <!-- Active Play Workspace -->
+      <div id="play-workspace" class="play-workspace hidden">
+        <!-- Campaign & Room Status Header -->
+        <section class="hud-card play-header-card">
+          <div class="play-header-top">
+            <div>
+              <div class="kicker" id="play-campaign-kicker">联机跑团台 · 实时同步</div>
+              <div class="play-title-row">
+                <h2 class="play-campaign-title" id="play-campaign-title">未命名跑团</h2>
+                <span class="hud-badge hud-badge--accent mono" id="play-room-badge">ROOM</span>
+                <span class="hud-badge" id="play-mode-badge">全员表态</span>
+                <span class="hud-badge" id="play-ws-badge">同步中</span>
+              </div>
+              <p class="play-tagline" id="play-campaign-tagline"></p>
+            </div>
+            <div class="play-header-tools">
+              <button type="button" class="btn btn-sm" id="btn-copy-play-link">复制网页邀请链接</button>
+              <button type="button" class="btn btn-sm" id="btn-toggle-claim-panel">角色认领 / 建卡</button>
+              <button type="button" class="btn btn-sm hidden" id="btn-host-settle">立即结算本拍</button>
+              <button type="button" class="btn btn-sm hidden" id="btn-host-mode">切换回合模式</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-leave-room">离开房间</button>
+            </div>
+          </div>
+
+          <!-- Live Teammate Roster & Ready Indicators -->
+          <div class="roster-strip" id="play-roster-strip" aria-label="在线小队成员与表态进度"></div>
+
+          <!-- Collapsible Character Claim & Create Drawer -->
+          <div class="claim-drawer hidden" id="play-claim-drawer"></div>
+        </section>
+
+        <!-- 7 TRPG Views Tab Bar -->
+        <nav class="trpg-tabs" id="trpg-tabs" role="tablist" aria-label="跑团视图">
+          <button type="button" class="trpg-tab active" data-tab="overview" role="tab">总览</button>
+          <button type="button" class="trpg-tab" data-tab="player" role="tab">主角卡</button>
+          <button type="button" class="trpg-tab" data-tab="party" role="tab">同队</button>
+          <button type="button" class="trpg-tab" data-tab="clues" role="tab">线索簿</button>
+          <button type="button" class="trpg-tab" data-tab="choices" role="tab">选择记录</button>
+          <button type="button" class="trpg-tab" data-tab="log" role="tab">战报</button>
+          <button type="button" class="trpg-tab" data-tab="rolls" role="tab">骰点</button>
+        </nav>
+
+        <!-- Dynamic 7-View Content Area -->
+        <section id="trpg-tab-panel" class="trpg-panel"></section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal Overlay (Create Room / Import JSON / Admin PIN / Host Transfer) -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="hud-card modal-card" id="modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title" id="modal-title">操作</h3>
+        <button type="button" class="modal-close" id="modal-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

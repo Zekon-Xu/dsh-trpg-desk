@@ -1,0 +1,1257 @@
+/**
+ * Multiplayer Room & Authoritative Campaign State Store.
+ * Zero external dependencies — atomic JSON persistence + .bak + snapshot backups.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+export function cleanString(value, maxLen = 200) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLen);
+}
+
+export function hashSecret(secret) {
+  const trimmed = typeof secret === 'string' ? secret.trim() : '';
+  if (!trimmed) return '';
+  return createHash('sha256').update(trimmed, 'utf8').digest('hex');
+}
+
+export function verifyHash(plainText, expectedHexHash) {
+  if (!expectedHexHash) return true;
+  const candidate = hashSecret(typeof plainText === 'string' ? plainText : String(plainText ?? ''));
+  if (!candidate || candidate.length !== expectedHexHash.length) return false;
+  try {
+    return timingSafeEqual(Buffer.from(candidate, 'utf8'), Buffer.from(expectedHexHash, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+export function safeCompareStrings(a, b) {
+  const sa = Buffer.from(String(a ?? ''), 'utf8');
+  const sb = Buffer.from(String(b ?? ''), 'utf8');
+  if (sa.length !== sb.length) return false;
+  return timingSafeEqual(sa, sb);
+}
+
+function generateToken() {
+  return randomBytes(24).toString('hex');
+}
+
+function getMaxSeq(list) {
+  let max = 0;
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      const n = Number(item && item.seq);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  return max;
+}
+
+function httpError(status, code, message, extra = {}) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+export function createBlankCampaignState(input = {}) {
+  const now = nowIso();
+  const id = `mp-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  const title = cleanString(input.title, 80) || '新建联机跑团';
+  const episode = cleanString(input.episode, 60) || '第一话';
+  const edition = cleanString(input.edition, 60) || '自由规则';
+  const premise = cleanString(input.premise, 2000) || '';
+  const storyDirection =
+    cleanString(input.storyDirection, 1000)
+    || '多人联机小队跑团。按在场角色与队友本拍提交的行动协同推进剧情。';
+
+  return {
+    schemaVersion: 1,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    campaign: {
+      id,
+      title,
+      episode,
+      edition,
+      status: 'draft',
+      statusLabel: '待开场',
+      tagline: premise || '联机房间已就绪，等待小队集结与开场。',
+      storyDirection,
+    },
+    scene: {
+      id: 'opening',
+      act: '序幕',
+      title: '等待开场',
+      state: '准备中',
+      summary: premise || '联机房间已经建好。队友们可以先认领或新建角色卡，等待房主开启第一幕。',
+      goal: '认领或创建角色卡，确定第一幕行动。',
+      context:
+        '小队正在集结。你可以在角色栏中认领现有角色或直接创建一张新角色卡，也可以在下方输入开场行动，等待房主唤醒 AI GM 推进场景。',
+      choices: [],
+      choiceContexts: [],
+      selectionMode: 'single',
+    },
+    player: null,
+    party: [],
+    clues: [],
+    clock: null,
+    log: [
+      {
+        seq: 1,
+        kind: 'system',
+        title: '联机房间建立',
+        text: `《${title}》联机房间已建立，等待队友加入。`,
+        time: now,
+      },
+    ],
+    rolls: [],
+    flags: {},
+    choiceHistory: [],
+    ending: null,
+  };
+}
+
+function normalizeCampaignState(rawState, fallbackOptions = {}) {
+  if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
+    return createBlankCampaignState(fallbackOptions);
+  }
+  const cloned = structuredClone(rawState);
+  const now = nowIso();
+  if (!Number.isInteger(cloned.schemaVersion)) cloned.schemaVersion = 1;
+  if (!Number.isInteger(cloned.revision) || cloned.revision < 0) cloned.revision = 1;
+  if (!cloned.createdAt) cloned.createdAt = now;
+  if (!cloned.updatedAt) cloned.updatedAt = now;
+
+  if (!cloned.campaign || typeof cloned.campaign !== 'object' || Array.isArray(cloned.campaign)) {
+    cloned.campaign = {
+      id: `mp-${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+      title: cleanString(fallbackOptions.title, 80) || '未命名跑团',
+      episode: '第一话',
+      edition: '自由规则',
+      status: 'playing',
+      statusLabel: '进行中',
+    };
+  } else if (!cloned.campaign.title && fallbackOptions.title) {
+    cloned.campaign.title = cleanString(fallbackOptions.title, 80);
+  }
+
+  if (!cloned.scene || typeof cloned.scene !== 'object' || Array.isArray(cloned.scene)) {
+    cloned.scene = {
+      id: 'scene-1',
+      act: '当前',
+      title: '未命名场景',
+      state: '进行中',
+      summary: '',
+      goal: '',
+      context: '',
+      choices: [],
+      choiceContexts: [],
+      selectionMode: 'single',
+    };
+  } else {
+    if (!Array.isArray(cloned.scene.choices)) cloned.scene.choices = [];
+    if (!Array.isArray(cloned.scene.choiceContexts)) cloned.scene.choiceContexts = [];
+    if (cloned.scene.selectionMode !== 'multiple' && cloned.scene.selectionMode !== 'single') {
+      cloned.scene.selectionMode = 'single';
+    }
+  }
+
+  if (cloned.player !== null && (typeof cloned.player !== 'object' || Array.isArray(cloned.player))) {
+    cloned.player = null;
+  }
+  if (cloned.player && !cloned.player.id) {
+    cloned.player.id = 'pc';
+  }
+  if (!Array.isArray(cloned.party)) cloned.party = [];
+  cloned.party = cloned.party.map((member, index) => {
+    if (!member || typeof member !== 'object') return null;
+    return {
+      ...member,
+      id: cleanString(member.id, 80) || `ally-${index + 1}`,
+    };
+  }).filter(Boolean);
+
+  if (!Array.isArray(cloned.clues)) cloned.clues = [];
+  if (!Array.isArray(cloned.log)) cloned.log = [];
+  if (!Array.isArray(cloned.rolls)) cloned.rolls = [];
+  if (!Array.isArray(cloned.choiceHistory)) cloned.choiceHistory = [];
+  if (!cloned.flags || typeof cloned.flags !== 'object' || Array.isArray(cloned.flags)) {
+    cloned.flags = {};
+  }
+  return cloned;
+}
+
+function buildCharacterCard(id, input = {}) {
+  const name = cleanString(input.name, 60);
+  if (!name) {
+    throw httpError(400, 'CHARACTER_NAME_REQUIRED', '创建角色卡时必须填写角色姓名。');
+  }
+  const hasHp = input.hp !== undefined || input.maxHp !== undefined;
+  const maxHpRaw = Number(input.maxHp ?? input.hp ?? 12);
+  const maxHp = Number.isFinite(maxHpRaw) && maxHpRaw > 0 ? Math.trunc(maxHpRaw) : 12;
+  const hpRaw = Number(input.hp ?? maxHp);
+  const hp = Number.isFinite(hpRaw) ? Math.max(0, Math.min(maxHp, Math.trunc(hpRaw))) : maxHp;
+
+  const card = {
+    id,
+    name,
+    role: cleanString(input.role, 60),
+    path: cleanString(input.path, 60),
+    realm: cleanString(input.realm, 60),
+    school: cleanString(input.school, 60),
+    gender: cleanString(input.gender, 24),
+    hp: hasHp ? hp : 12,
+    maxHp: hasHp ? maxHp : 12,
+    status: '正常',
+    conditions: [],
+    skills: Array.isArray(input.skills)
+      ? input.skills.map((s) => cleanString(String(s), 40)).filter(Boolean)
+      : [],
+    abilities: Array.isArray(input.abilities)
+      ? input.abilities
+          .filter((a) => a && typeof a === 'object' && cleanString(a.name, 60))
+          .map((a) => ({
+            name: cleanString(a.name, 60),
+            ...(a.cost ? { cost: cleanString(String(a.cost), 40) } : {}),
+            ...(a.text ? { text: cleanString(String(a.text), 300) } : {}),
+          }))
+      : [],
+    items: Array.isArray(input.items)
+      ? input.items.map((s) => cleanString(String(s), 60)).filter(Boolean)
+      : [],
+    quote: cleanString(input.quote, 200),
+    note: cleanString(input.note, 500),
+  };
+
+  if (input.age !== undefined && input.age !== null && input.age !== '') {
+    const ageNum = Number(input.age);
+    if (Number.isFinite(ageNum) && ageNum >= 0) {
+      card.age = Math.trunc(ageNum);
+    }
+  }
+
+  if (input.qi !== undefined || input.maxQi !== undefined) {
+    const maxQiRaw = Number(input.maxQi ?? input.qi ?? 6);
+    const maxQi = Number.isFinite(maxQiRaw) && maxQiRaw >= 0 ? Math.trunc(maxQiRaw) : 6;
+    const qiRaw = Number(input.qi ?? maxQi);
+    const qi = Number.isFinite(qiRaw) ? Math.max(0, Math.min(maxQi, Math.trunc(qiRaw))) : maxQi;
+    card.qi = qi;
+    card.maxQi = maxQi;
+  }
+
+  if (Array.isArray(input.customStats)) {
+    card.customStats = input.customStats
+      .filter((item) => item && typeof item === 'object' && cleanString(item.label, 40) && Number.isFinite(Number(item.value)))
+      .map((item) => ({
+        label: cleanString(item.label, 40),
+        value: Number(item.value),
+        ...(Number.isFinite(Number(item.max)) ? { max: Number(item.max) } : {}),
+        ...(item.hp === true ? { hp: true } : {}),
+      }));
+  }
+
+  return card;
+}
+
+function resolveActorInState(state, actorId) {
+  if (!state || !actorId) return null;
+  const wanted = String(actorId).trim();
+  if (!wanted) return null;
+  if (state.player) {
+    const playerId = state.player.id || 'pc';
+    if (wanted === 'pc' || wanted === playerId || wanted === state.player.name) {
+      return { canonicalId: 'pc', actor: state.player };
+    }
+  }
+  if (Array.isArray(state.party)) {
+    const found = state.party.find((p) => p && (p.id === wanted || p.name === wanted));
+    if (found) {
+      return { canonicalId: found.id, actor: found };
+    }
+  }
+  return null;
+}
+
+function atomicWriteJson(filePath, data, keepBak = true) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (keepBak && fs.existsSync(filePath)) {
+    try {
+      fs.copyFileSync(filePath, `${filePath}.bak`);
+    } catch {
+      // Non-fatal backup error
+    }
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomInt(1000, 9999)}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function sceneSignature(scene) {
+  if (!scene || typeof scene !== 'object') return '';
+  return JSON.stringify({
+    id: scene.id || '',
+    act: scene.act || '',
+    title: scene.title || '',
+    summary: scene.summary || '',
+    context: scene.context || '',
+    choices: Array.isArray(scene.choices) ? scene.choices : [],
+    selectionMode: scene.selectionMode || 'single',
+  });
+}
+
+export class RoomStore {
+  constructor(options = {}) {
+    this.dataDir = path.resolve(options.dataDir || './data');
+    this.roomsDir = path.join(this.dataDir, 'rooms');
+    this.backupsDir = path.join(this.dataDir, 'backups');
+    this.rooms = new Map();
+    this._ensureDirs();
+    this._loadPersistedRooms();
+  }
+
+  _ensureDirs() {
+    fs.mkdirSync(this.roomsDir, { recursive: true });
+    fs.mkdirSync(this.backupsDir, { recursive: true });
+  }
+
+  _roomFilePath(roomCode) {
+    return path.join(this.roomsDir, `${roomCode}.json`);
+  }
+
+  _loadPersistedRooms() {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(this.roomsDir);
+    } catch {
+      return;
+    }
+    for (const file of entries) {
+      if (!file.endsWith('.json')) continue;
+      const fullPath = path.join(this.roomsDir, file);
+      try {
+        const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || typeof raw.roomCode !== 'string') continue;
+        const code = raw.roomCode.toUpperCase();
+        raw.roomCode = code;
+        raw.state = normalizeCampaignState(raw.state, { title: raw.title });
+        raw.members = Array.isArray(raw.members)
+          ? raw.members.map((m) => ({
+              ...m,
+              online: false, // Reset transient online state on cold boot until WS/HTTP reconnects
+            }))
+          : [];
+        if (!raw.currentRound || typeof raw.currentRound !== 'object') {
+          raw.currentRound = {
+            revision: raw.state.revision,
+            submissions: [],
+            dispatchedAt: null,
+          };
+        }
+        if (!Array.isArray(raw.currentRound.submissions)) {
+          raw.currentRound.submissions = [];
+        }
+        if (raw.lastTurnBatch === undefined) raw.lastTurnBatch = null;
+        this.rooms.set(code, raw);
+      } catch {
+        // Ignore corrupt files on boot
+      }
+    }
+  }
+
+  _persistRoom(room) {
+    room.updatedAt = nowIso();
+    atomicWriteJson(this._roomFilePath(room.roomCode), room, true);
+  }
+
+  _generateRoomCode(preferredCode = '') {
+    const cleanPreferred = cleanString(preferredCode, 12).toUpperCase();
+    if (/^[A-Z0-9]{6}$/.test(cleanPreferred) && !this.rooms.has(cleanPreferred)) {
+      return cleanPreferred;
+    }
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      let code = '';
+      for (let i = 0; i < 6; i += 1) {
+        code += ROOM_CODE_ALPHABET[randomInt(0, ROOM_CODE_ALPHABET.length)];
+      }
+      if (!this.rooms.has(code)) return code;
+    }
+    throw httpError(500, 'ROOM_CODE_EXHAUSTED', '无法生成唯一房间码，请稍后重试。');
+  }
+
+  getRoomRaw(roomCode) {
+    if (typeof roomCode !== 'string') return null;
+    return this.rooms.get(roomCode.trim().toUpperCase()) || null;
+  }
+
+  requireRoom(roomCode) {
+    const room = this.getRoomRaw(roomCode);
+    if (!room) {
+      throw httpError(404, 'ROOM_NOT_FOUND', `找不到房间 ${cleanString(roomCode, 16).toUpperCase() || ''}。`);
+    }
+    return room;
+  }
+
+  findMemberByToken(room, token) {
+    if (!room || typeof token !== 'string' || !token.trim()) return null;
+    const clean = token.trim();
+    return room.members.find((m) => m.playerToken && safeCompareStrings(m.playerToken, clean)) || null;
+  }
+
+  toPublicMember(room, member) {
+    const submittedIds = new Set((room.currentRound?.submissions || []).map((s) => s.clientId));
+    const resolved = member.claimedActorId ? resolveActorInState(room.state, member.claimedActorId) : null;
+    return {
+      clientId: member.clientId,
+      nickname: member.nickname,
+      role: member.role,
+      claimedActorId: member.claimedActorId || null,
+      claimedActorName: resolved ? (resolved.actor.name || resolved.canonicalId) : '',
+      online: Boolean(member.online),
+      ready: submittedIds.has(member.clientId),
+      joinedAt: member.joinedAt,
+      lastSeenAt: member.lastSeenAt || member.joinedAt,
+    };
+  }
+
+  toPublicRoom(room) {
+    const state = room.state || {};
+    const hostMember = room.members.find((m) => m.clientId === room.hostClientId)
+      || room.members.find((m) => m.role === 'host')
+      || null;
+    const onlineCount = room.members.filter((m) => m.online).length;
+    return {
+      roomCode: room.roomCode,
+      title: state.campaign?.title || room.title || '未命名跑团',
+      episode: state.campaign?.episode || '',
+      edition: state.campaign?.edition || '',
+      hasPin: Boolean(room.pinHash),
+      turnMode: room.turnMode === 'instant' ? 'instant' : 'all-ready',
+      hostClientId: room.hostClientId,
+      hostNickname: hostMember ? hostMember.nickname : '',
+      hostOnline: Boolean(hostMember && hostMember.online),
+      playerCount: room.members.length,
+      onlineCount,
+      revision: Number.isInteger(state.revision) ? state.revision : 0,
+      sceneTitle: state.scene?.title || '',
+      sceneAct: state.scene?.act || '',
+      members: room.members.map((m) => this.toPublicMember(room, m)),
+      currentRound: {
+        revision: room.currentRound?.revision ?? (state.revision || 0),
+        submissions: (room.currentRound?.submissions || []).map((s) => ({
+          clientId: s.clientId,
+          nickname: s.nickname,
+          actorId: s.actorId || null,
+          actorName: s.actorName || '',
+          indexes: Array.isArray(s.indexes) ? s.indexes : [],
+          texts: Array.isArray(s.texts) ? s.texts : [],
+          custom: s.custom || '',
+          submittedAt: s.submittedAt,
+        })),
+        dispatchedAt: room.currentRound?.dispatchedAt || null,
+      },
+      lastTurnBatch: room.lastTurnBatch || null,
+      createdAt: room.createdAt,
+      updatedAt: room.updatedAt,
+    };
+  }
+
+  toRoomSummary(room) {
+    const pub = this.toPublicRoom(room);
+    return {
+      roomCode: pub.roomCode,
+      title: pub.title,
+      episode: pub.episode,
+      edition: pub.edition,
+      hasPin: pub.hasPin,
+      hostNickname: pub.hostNickname,
+      hostOnline: pub.hostOnline,
+      turnMode: pub.turnMode,
+      playerCount: pub.playerCount,
+      onlineCount: pub.onlineCount,
+      revision: pub.revision,
+      sceneTitle: pub.sceneTitle,
+      updatedAt: pub.updatedAt,
+    };
+  }
+
+  getStats() {
+    let onlineCount = 0;
+    for (const room of this.rooms.values()) {
+      for (const m of room.members) {
+        if (m.online) onlineCount += 1;
+      }
+    }
+    return {
+      roomCount: this.rooms.size,
+      onlineCount,
+    };
+  }
+
+  listRooms() {
+    return Array.from(this.rooms.values())
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .map((room) => this.toRoomSummary(room));
+  }
+
+  createRoom(input = {}) {
+    const nickname = cleanString(input.nickname, 40);
+    if (!nickname) {
+      throw httpError(400, 'NICKNAME_REQUIRED', '创建房间必须提供房主昵称（nickname）。');
+    }
+    const clientId = cleanString(input.clientId, 80) || `client-${randomUUID().slice(0, 12)}`;
+    const turnMode = input.turnMode === 'instant' ? 'instant' : 'all-ready';
+    const pinHash = input.pin ? hashSecret(String(input.pin)) : '';
+    const state = normalizeCampaignState(input.state, {
+      title: input.title,
+      episode: input.episode,
+      edition: input.edition,
+      premise: input.premise,
+      storyDirection: input.storyDirection,
+    });
+    const roomCode = this._generateRoomCode(input.preferredRoomCode);
+    const now = nowIso();
+    const playerToken = generateToken();
+
+    const hostMember = {
+      clientId,
+      nickname,
+      role: 'host',
+      playerToken,
+      claimedActorId: null,
+      online: true,
+      joinedAt: now,
+      lastSeenAt: now,
+    };
+
+    const room = {
+      roomCode,
+      title: state.campaign?.title || cleanString(input.title, 80) || '新建联机跑团',
+      pinHash,
+      turnMode,
+      hostClientId: clientId,
+      members: [hostMember],
+      state,
+      currentRound: {
+        revision: state.revision,
+        submissions: [],
+        dispatchedAt: null,
+      },
+      lastTurnBatch: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.rooms.set(roomCode, room);
+    this._persistRoom(room);
+
+    return {
+      roomCode,
+      playerToken,
+      clientId,
+      role: 'host',
+      member: this.toPublicMember(room, hostMember),
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  joinRoom(roomCode, input = {}) {
+    const room = this.requireRoom(roomCode);
+    const tokenCandidate = cleanString(input.playerToken, 128);
+    const clientIdCandidate = cleanString(input.clientId, 80);
+    const nicknameCandidate = cleanString(input.nickname, 40);
+
+    let member = tokenCandidate ? this.findMemberByToken(room, tokenCandidate) : null;
+
+    if (room.pinHash && !member) {
+      const providedPin = input.pin !== undefined && input.pin !== null ? String(input.pin) : '';
+      if (!verifyHash(providedPin, room.pinHash)) {
+        throw httpError(403, 'PIN_INVALID', '房间口令（PIN）不正确。');
+      }
+    }
+
+    if (!member && clientIdCandidate) {
+      member = room.members.find((m) => m.clientId === clientIdCandidate) || null;
+    }
+
+    const now = nowIso();
+    if (member) {
+      if (nicknameCandidate) member.nickname = nicknameCandidate;
+      if (clientIdCandidate && !room.members.some((m) => m !== member && m.clientId === clientIdCandidate)) {
+        const oldId = member.clientId;
+        member.clientId = clientIdCandidate;
+        if (room.hostClientId === oldId) room.hostClientId = clientIdCandidate;
+      }
+      member.online = true;
+      member.lastSeenAt = now;
+    } else {
+      if (!nicknameCandidate) {
+        throw httpError(400, 'NICKNAME_REQUIRED', '加入房间必须填写昵称（nickname）。');
+      }
+      const clientId = clientIdCandidate || `client-${randomUUID().slice(0, 12)}`;
+      member = {
+        clientId,
+        nickname: nicknameCandidate,
+        role: 'player',
+        playerToken: generateToken(),
+        claimedActorId: null,
+        online: true,
+        joinedAt: now,
+        lastSeenAt: now,
+      };
+      room.members.push(member);
+    }
+
+    this._persistRoom(room);
+    return {
+      roomCode: room.roomCode,
+      playerToken: member.playerToken,
+      role: member.role,
+      member: this.toPublicMember(room, member),
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  leaveRoom(roomCode, playerToken, options = {}) {
+    const room = this.requireRoom(roomCode);
+    const member = this.findMemberByToken(room, playerToken);
+    if (!member) {
+      throw httpError(401, 'UNAUTHORIZED', '无效的玩家凭证（x-player-token）。');
+    }
+    const leavingClientId = member.clientId;
+    if (member.role === 'host' || member.clientId === room.hostClientId || options.markOfflineOnly) {
+      member.online = false;
+      member.lastSeenAt = nowIso();
+    } else {
+      room.members = room.members.filter((m) => m.clientId !== leavingClientId);
+      room.currentRound.submissions = (room.currentRound.submissions || []).filter(
+        (s) => s.clientId !== leavingClientId,
+      );
+    }
+    this._persistRoom(room);
+    return {
+      leftClientId: leavingClientId,
+      room: this.toPublicRoom(room),
+    };
+  }
+
+  setMemberOnline(roomCode, clientId, online) {
+    const room = this.getRoomRaw(roomCode);
+    if (!room) return null;
+    const member = room.members.find((m) => m.clientId === clientId);
+    if (!member) return null;
+    const nextOnline = Boolean(online);
+    const changed = Boolean(member.online) !== nextOnline;
+    member.online = nextOnline;
+    member.lastSeenAt = nowIso();
+    if (changed) {
+      this._persistRoom(room);
+    }
+    return { changed, room: this.toPublicRoom(room) };
+  }
+
+  claimCharacter(roomCode, playerToken, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const member = this.findMemberByToken(room, playerToken);
+    if (!member) {
+      throw httpError(401, 'UNAUTHORIZED', '无效的玩家凭证（x-player-token）。');
+    }
+
+    let stateModified = false;
+    const now = nowIso();
+
+    if (body.createCharacter && typeof body.createCharacter === 'object' && !Array.isArray(body.createCharacter)) {
+      let targetActorId;
+      if (!room.state.player) {
+        targetActorId = 'pc';
+        room.state.player = buildCharacterCard('pc', body.createCharacter);
+      } else {
+        let candidateId = '';
+        for (let i = 0; i < 20; i += 1) {
+          const next = `ally-${randomUUID().replace(/-/g, '').slice(0, 6)}`;
+          if (!room.state.party.some((p) => p.id === next)) {
+            candidateId = next;
+            break;
+          }
+        }
+        targetActorId = candidateId || `ally-${Date.now()}`;
+        const created = buildCharacterCard(targetActorId, body.createCharacter);
+        room.state.party.push(created);
+      }
+
+      room.state.revision = (Number.isInteger(room.state.revision) ? room.state.revision : 0) + 1;
+      room.state.updatedAt = now;
+      if (!room.currentRound.dispatchedAt) {
+        room.currentRound.revision = room.state.revision;
+      }
+      member.claimedActorId = targetActorId;
+      stateModified = true;
+    } else if (body.actorId === null || body.actorId === '') {
+      member.claimedActorId = null;
+    } else if (typeof body.actorId === 'string') {
+      const resolved = resolveActorInState(room.state, body.actorId);
+      if (!resolved) {
+        throw httpError(404, 'ACTOR_NOT_FOUND', `存档中不存在角色「${cleanString(body.actorId, 40)}」。`);
+      }
+      const conflict = room.members.find(
+        (m) =>
+          m.clientId !== member.clientId
+          && m.claimedActorId
+          && (
+            m.claimedActorId === resolved.canonicalId
+            || (resolved.canonicalId === 'pc' && room.state.player && m.claimedActorId === room.state.player.id)
+          ),
+      );
+      if (conflict) {
+        throw httpError(409, 'ACTOR_TAKEN', `该角色已被队友「${conflict.nickname}」认领。`);
+      }
+      member.claimedActorId = resolved.canonicalId;
+    } else {
+      throw httpError(400, 'INVALID_CLAIM_BODY', '请提供 actorId 或 createCharacter。');
+    }
+
+    // Update actorId/actorName on any pending submission by this member
+    const pendingSub = (room.currentRound.submissions || []).find((s) => s.clientId === member.clientId);
+    if (pendingSub) {
+      const resolved = member.claimedActorId ? resolveActorInState(room.state, member.claimedActorId) : null;
+      pendingSub.actorId = member.claimedActorId || null;
+      pendingSub.actorName = resolved ? (resolved.actor.name || resolved.canonicalId) : '';
+    }
+
+    member.lastSeenAt = now;
+    this._persistRoom(room);
+
+    return {
+      stateModified,
+      claimedActorId: member.claimedActorId,
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  _shouldAutoDispatch(room) {
+    const submissions = room.currentRound?.submissions || [];
+    if (submissions.length === 0) return false;
+    if (room.turnMode === 'instant') return true;
+
+    const submittedIds = new Set(submissions.map((s) => s.clientId));
+    const onlineMembers = room.members.filter((m) => m.online);
+    const onlineClaimed = onlineMembers.filter((m) => Boolean(m.claimedActorId));
+
+    if (onlineClaimed.length > 0) {
+      return onlineClaimed.every((m) => submittedIds.has(m.clientId));
+    }
+
+    const onlineNonHost = onlineMembers.filter((m) => m.role !== 'host' && m.clientId !== room.hostClientId);
+    if (onlineNonHost.length > 0) {
+      return onlineNonHost.every((m) => submittedIds.has(m.clientId));
+    }
+
+    // Host alone (or all online members submitted)
+    return onlineMembers.length > 0 ? onlineMembers.every((m) => submittedIds.has(m.clientId)) : true;
+  }
+
+  _dispatchCurrentRound(room) {
+    const submissions = (room.currentRound?.submissions || []).map((s) => ({ ...s }));
+    if (submissions.length === 0) {
+      throw httpError(400, 'NO_SUBMISSIONS', '当前没有待结算的玩家行动。');
+    }
+
+    const now = nowIso();
+    const state = room.state;
+    const scene = state.scene || {};
+    const turnBatch = {
+      batchId: randomUUID(),
+      roomCode: room.roomCode,
+      revision: state.revision,
+      act: scene.act || '',
+      sceneTitle: scene.title || '',
+      submissions,
+      dispatchedAt: now,
+    };
+
+    const summaryParts = submissions.map((sub) => {
+      const who = sub.actorName ? `${sub.nickname}（${sub.actorName}）` : sub.nickname;
+      const choiceText = Array.isArray(sub.texts) && sub.texts.length > 0
+        ? (
+            sub.texts.length === 1
+              ? sub.texts[0]
+              : sub.texts.map((t, idx) => `${(sub.indexes[idx] ?? idx) + 1}. ${t}`).join('；')
+          )
+        : '';
+      const actionDesc = [choiceText, sub.custom ? `自定义：${sub.custom}` : ''].filter(Boolean).join('；');
+      return `${who}：${actionDesc}`;
+    });
+
+    if (!Array.isArray(state.choiceHistory)) state.choiceHistory = [];
+    const seq = getMaxSeq(state.choiceHistory) + 1;
+    const historyEntry = {
+      id: `choice-${String(seq).padStart(3, '0')}`,
+      seq,
+      batchId: turnBatch.batchId,
+      sceneId: scene.id || '',
+      act: scene.act || '',
+      sceneTitle: scene.title || '',
+      index: null,
+      indexes: [],
+      selected: [],
+      submissions,
+      text: summaryParts.join(' ｜ '),
+      custom: '',
+      choiceContext: '',
+      context: typeof scene.context === 'string' ? scene.context : '',
+      source: 'multiplayer',
+      time: now,
+    };
+    state.choiceHistory.push(historyEntry);
+    state.pendingChoice = { ...historyEntry, atRevision: state.revision };
+    state.updatedAt = now;
+
+    room.lastTurnBatch = turnBatch;
+    room.currentRound = {
+      revision: state.revision,
+      submissions: [],
+      dispatchedAt: now,
+    };
+
+    this._persistRoom(room);
+    return turnBatch;
+  }
+
+  submitAction(roomCode, playerToken, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const member = this.findMemberByToken(room, playerToken);
+    if (!member) {
+      throw httpError(401, 'UNAUTHORIZED', '无效的玩家凭证（x-player-token）。');
+    }
+
+    const state = room.state;
+    if (body.revision === undefined || Number(body.revision) !== state.revision) {
+      throw httpError(409, 'CHOICE_STALE', '场景或存档已更新，请刷新后再提交行动。', {
+        currentRevision: state.revision,
+      });
+    }
+
+    const scene = state.scene || {};
+    const sceneChoices = Array.isArray(scene.choices) ? scene.choices : [];
+    const selectionMode = scene.selectionMode === 'multiple' ? 'multiple' : 'single';
+
+    let rawIndexes = [];
+    if (Array.isArray(body.indexes)) {
+      rawIndexes = body.indexes.slice();
+    } else if (body.index !== undefined && body.index !== null) {
+      rawIndexes = [body.index];
+    }
+
+    const indexes = rawIndexes.map((v) => Number(v));
+    if (indexes.some((v) => !Number.isInteger(v) || v < 0 || v >= sceneChoices.length)) {
+      throw httpError(409, 'CHOICE_STALE', '所选选项已不在当前场景中，请刷新面板。');
+    }
+    if (new Set(indexes).size !== indexes.length) {
+      throw httpError(400, 'CHOICE_DUPLICATE', '同一个选项不能重复选择。');
+    }
+    if (selectionMode === 'single' && indexes.length > 1) {
+      throw httpError(400, 'CHOICE_MODE_SINGLE', '当前场景只能单选一个选项。');
+    }
+
+    if (Array.isArray(body.texts) && body.texts.length > 0) {
+      if (
+        body.texts.length !== indexes.length
+        || indexes.some((idx, pos) => body.texts[pos] !== sceneChoices[idx])
+      ) {
+        throw httpError(409, 'CHOICE_STALE', '选项文字已变化，请刷新后再选。');
+      }
+    }
+
+    const texts = indexes.map((idx) => sceneChoices[idx]);
+    const custom = typeof body.custom === 'string' ? body.custom.trim() : '';
+    if (custom.length > 2000) {
+      throw httpError(400, 'CHOICE_CUSTOM_TOO_LONG', '自定义行动最多 2000 字。');
+    }
+    if (indexes.length === 0 && !custom) {
+      throw httpError(400, 'CHOICE_EMPTY', '请至少选择一个选项，或填写一句自定义行动。');
+    }
+
+    const now = nowIso();
+    member.online = true;
+    member.lastSeenAt = now;
+
+    const resolvedActor = member.claimedActorId ? resolveActorInState(state, member.claimedActorId) : null;
+    const submission = {
+      clientId: member.clientId,
+      nickname: member.nickname,
+      actorId: member.claimedActorId || null,
+      actorName: resolvedActor ? (resolvedActor.actor.name || resolvedActor.canonicalId) : '',
+      indexes,
+      texts,
+      custom,
+      submittedAt: now,
+    };
+
+    if (!room.currentRound || room.currentRound.revision !== state.revision) {
+      room.currentRound = {
+        revision: state.revision,
+        submissions: [],
+        dispatchedAt: null,
+      };
+    }
+
+    const existingIdx = room.currentRound.submissions.findIndex((s) => s.clientId === member.clientId);
+    if (existingIdx >= 0) {
+      room.currentRound.submissions[existingIdx] = submission;
+    } else {
+      room.currentRound.submissions.push(submission);
+    }
+
+    let turnBatch = null;
+    if (this._shouldAutoDispatch(room)) {
+      turnBatch = this._dispatchCurrentRound(room);
+    } else {
+      this._persistRoom(room);
+    }
+
+    return {
+      dispatched: Boolean(turnBatch),
+      turnBatch,
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  forceSettle(roomCode) {
+    const room = this.requireRoom(roomCode);
+    const turnBatch = this._dispatchCurrentRound(room);
+    return {
+      dispatched: true,
+      turnBatch,
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  setTurnMode(roomCode, turnMode) {
+    const room = this.requireRoom(roomCode);
+    if (turnMode !== 'all-ready' && turnMode !== 'instant') {
+      throw httpError(400, 'INVALID_TURN_MODE', 'turnMode 只能是 "all-ready" 或 "instant"。');
+    }
+    room.turnMode = turnMode;
+    this._persistRoom(room);
+    return {
+      turnMode: room.turnMode,
+      room: this.toPublicRoom(room),
+    };
+  }
+
+  updateAuthoritativeState(roomCode, incomingState, source = '') {
+    const room = this.requireRoom(roomCode);
+    if (!incomingState || typeof incomingState !== 'object' || Array.isArray(incomingState)) {
+      throw httpError(400, 'INVALID_STATE', '必须提供合法的存档对象 state。');
+    }
+
+    const prevState = room.state || {};
+    const prevRev = Number.isInteger(prevState.revision) ? prevState.revision : 0;
+    const nextState = normalizeCampaignState(incomingState, { title: room.title });
+
+    const campaignSwitched = Boolean(
+      prevState.campaign?.id
+      && nextState.campaign?.id
+      && prevState.campaign.id !== nextState.campaign.id,
+    );
+
+    const incomingRev = Number.isInteger(incomingState.revision) ? incomingState.revision : 0;
+    nextState.revision = campaignSwitched
+      ? Math.max(1, incomingRev)
+      : (incomingRev > prevRev ? incomingRev : prevRev + 1);
+    nextState.updatedAt = nowIso();
+
+    // Preserve server-side multiplayer choiceHistory entries if the host's local engine state omitted them
+    if (!campaignSwitched && Array.isArray(prevState.choiceHistory) && prevState.choiceHistory.length > 0) {
+      const existingIds = new Set(
+        nextState.choiceHistory.map((item) => item && (item.batchId || item.id)).filter(Boolean),
+      );
+      const missingMultiplayerEntries = prevState.choiceHistory.filter(
+        (item) => item && item.source === 'multiplayer' && !existingIds.has(item.batchId || item.id),
+      );
+      if (missingMultiplayerEntries.length > 0) {
+        nextState.choiceHistory = [...nextState.choiceHistory, ...missingMultiplayerEntries];
+      }
+    }
+
+    const sceneChanged = sceneSignature(prevState.scene) !== sceneSignature(nextState.scene);
+    const pendingChoiceCleared = Boolean(prevState.pendingChoice) && !nextState.pendingChoice;
+    const resetRound =
+      sceneChanged
+      || pendingChoiceCleared
+      || source === 'gm-scene'
+      || source === 'import'
+      || campaignSwitched;
+
+    room.state = nextState;
+    room.title = nextState.campaign?.title || room.title;
+
+    // Release any claimedActorId that no longer exists in the updated state
+    for (const m of room.members) {
+      if (m.claimedActorId && !resolveActorInState(nextState, m.claimedActorId)) {
+        m.claimedActorId = null;
+      }
+    }
+
+    if (resetRound) {
+      room.currentRound = {
+        revision: nextState.revision,
+        submissions: [],
+        dispatchedAt: null,
+      };
+      room.lastTurnBatch = null;
+    } else if (room.currentRound) {
+      room.currentRound.revision = nextState.revision;
+    }
+
+    this._persistRoom(room);
+    return {
+      resetRound,
+      room: this.toPublicRoom(room),
+      state: room.state,
+    };
+  }
+
+  transferHost(roomCode, targetClientId) {
+    const room = this.requireRoom(roomCode);
+    const cleanTarget = cleanString(targetClientId, 80);
+    if (!cleanTarget) {
+      throw httpError(400, 'TARGET_REQUIRED', '必须指定要移交的成员 targetClientId。');
+    }
+    const target = room.members.find((m) => m.clientId === cleanTarget);
+    if (!target) {
+      throw httpError(404, 'MEMBER_NOT_FOUND', '房间中找不到目标成员。');
+    }
+
+    room.hostClientId = target.clientId;
+    for (const m of room.members) {
+      m.role = m.clientId === target.clientId ? 'host' : 'player';
+    }
+    this._persistRoom(room);
+    return {
+      hostClientId: room.hostClientId,
+      room: this.toPublicRoom(room),
+    };
+  }
+
+  kickMember(roomCode, targetClientId) {
+    const room = this.requireRoom(roomCode);
+    const cleanTarget = cleanString(targetClientId, 80);
+    if (!cleanTarget) {
+      throw httpError(400, 'TARGET_REQUIRED', '必须指定要移除的成员 targetClientId。');
+    }
+    const target = room.members.find((m) => m.clientId === cleanTarget);
+    if (!target) {
+      throw httpError(404, 'MEMBER_NOT_FOUND', '房间中找不到目标成员。');
+    }
+    if (target.role === 'host' || target.clientId === room.hostClientId) {
+      throw httpError(400, 'CANNOT_KICK_HOST', '不能直接踢出当前房主，请先移交房主或关闭房间。');
+    }
+
+    room.members = room.members.filter((m) => m.clientId !== cleanTarget);
+    room.currentRound.submissions = (room.currentRound.submissions || []).filter(
+      (s) => s.clientId !== cleanTarget,
+    );
+    this._persistRoom(room);
+    return {
+      kickedClientId: cleanTarget,
+      room: this.toPublicRoom(room),
+    };
+  }
+
+  deleteRoom(roomCode) {
+    const room = this.requireRoom(roomCode);
+    const code = room.roomCode;
+    this.rooms.delete(code);
+    const filePath = this._roomFilePath(code);
+    for (const target of [filePath, `${filePath}.bak`]) {
+      try {
+        if (fs.existsSync(target)) fs.unlinkSync(target);
+      } catch {
+        // Ignore unlink errors
+      }
+    }
+    return { deletedRoomCode: code };
+  }
+
+  exportRoomBundle(roomCode) {
+    const room = this.requireRoom(roomCode);
+    return {
+      exportedAt: nowIso(),
+      service: 'dsh-trpg-server',
+      version: '1.2.0',
+      roomMeta: {
+        roomCode: room.roomCode,
+        title: room.state?.campaign?.title || room.title || '',
+        turnMode: room.turnMode,
+        hasPin: Boolean(room.pinHash),
+        createdAt: room.createdAt,
+        updatedAt: room.updatedAt,
+      },
+      state: room.state,
+    };
+  }
+
+  importSave(payload = {}, options = {}) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw httpError(400, 'INVALID_IMPORT_PAYLOAD', '导入数据必须是合法的 JSON 对象。');
+    }
+
+    let extractedState = null;
+    let roomMeta = {};
+    if (payload.bundle && typeof payload.bundle === 'object') {
+      extractedState = payload.bundle.state || payload.bundle;
+      roomMeta = payload.bundle.roomMeta || {};
+    } else if (payload.state && typeof payload.state === 'object' && !Array.isArray(payload.state)) {
+      extractedState = payload.state;
+      roomMeta = payload.roomMeta || {};
+    } else if (payload.campaign && typeof payload.campaign === 'object') {
+      extractedState = payload;
+    }
+
+    if (!extractedState || typeof extractedState !== 'object' || Array.isArray(extractedState)) {
+      throw httpError(400, 'INVALID_IMPORT_STATE', '导入 JSON 中没有找到有效的跑团存档 state。');
+    }
+
+    const wantedCode = cleanString(
+      payload.targetRoomCode || payload.roomCode || options.targetRoomCode || '',
+      12,
+    ).toUpperCase();
+
+    if (wantedCode && this.rooms.has(wantedCode)) {
+      const updated = this.updateAuthoritativeState(wantedCode, extractedState, 'import');
+      if (payload.turnMode === 'all-ready' || payload.turnMode === 'instant') {
+        this.setTurnMode(wantedCode, payload.turnMode);
+      }
+      const latest = this.requireRoom(wantedCode);
+      return {
+        mode: 'updated',
+        roomCode: wantedCode,
+        room: this.toPublicRoom(latest),
+        state: latest.state,
+        resetRound: updated.resetRound,
+      };
+    }
+
+    const created = this.createRoom({
+      nickname: cleanString(payload.nickname, 40) || '房主',
+      clientId: cleanString(payload.clientId, 80) || undefined,
+      pin: payload.pin || '',
+      turnMode: payload.turnMode || roomMeta.turnMode || 'all-ready',
+      preferredRoomCode: wantedCode || roomMeta.roomCode || '',
+      title: payload.title || roomMeta.title || extractedState.campaign?.title || '导入跑团',
+      state: extractedState,
+    });
+
+    return {
+      mode: 'created',
+      ...created,
+    };
+  }
+
+  createBackup(roomCode, note = '') {
+    const room = this.requireRoom(roomCode);
+    this._ensureDirs();
+    const now = new Date();
+    const pad = (n, w = 2) => String(n).padStart(w, '0');
+    const stamp = [
+      now.getUTCFullYear(),
+      pad(now.getUTCMonth() + 1),
+      pad(now.getUTCDate()),
+      '-',
+      pad(now.getUTCHours()),
+      pad(now.getUTCMinutes()),
+      pad(now.getUTCSeconds()),
+      '-',
+      pad(now.getUTCMilliseconds(), 3),
+    ].join('');
+    const snapshotId = `${room.roomCode}-${stamp}`;
+    const fileName = `${snapshotId}.json`;
+    const fullPath = path.join(this.backupsDir, fileName);
+
+    const payload = {
+      snapshotId,
+      roomCode: room.roomCode,
+      createdAt: now.toISOString(),
+      note: cleanString(note, 120),
+      revision: room.state?.revision || 0,
+      title: room.state?.campaign?.title || room.title || '',
+      sceneTitle: room.state?.scene?.title || '',
+      roomMeta: {
+        roomCode: room.roomCode,
+        turnMode: room.turnMode,
+        playerCount: room.members.length,
+      },
+      state: room.state,
+    };
+
+    atomicWriteJson(fullPath, payload, false);
+    const stat = fs.statSync(fullPath);
+
+    return {
+      snapshotId,
+      fileName,
+      roomCode: room.roomCode,
+      revision: payload.revision,
+      title: payload.title,
+      sceneTitle: payload.sceneTitle,
+      note: payload.note,
+      sizeBytes: stat.size,
+      createdAt: payload.createdAt,
+    };
+  }
+
+  listBackups(roomCode) {
+    const room = this.requireRoom(roomCode);
+    const prefix = `${room.roomCode}-`;
+    this._ensureDirs();
+    let files = [];
+    try {
+      files = fs.readdirSync(this.backupsDir);
+    } catch {
+      return [];
+    }
+
+    const backups = [];
+    for (const fileName of files) {
+      if (!fileName.startsWith(prefix) || !fileName.endsWith('.json')) continue;
+      const fullPath = path.join(this.backupsDir, fileName);
+      try {
+        const stat = fs.statSync(fullPath);
+        const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        backups.push({
+          snapshotId: raw.snapshotId || fileName.replace(/\.json$/, ''),
+          fileName,
+          roomCode: room.roomCode,
+          revision: Number.isInteger(raw.revision) ? raw.revision : (raw.state?.revision || 0),
+          title: raw.title || raw.state?.campaign?.title || '',
+          sceneTitle: raw.sceneTitle || raw.state?.scene?.title || '',
+          note: raw.note || '',
+          sizeBytes: stat.size,
+          createdAt: raw.createdAt || stat.mtime.toISOString(),
+        });
+      } catch {
+        // Skip unreadable backup file
+      }
+    }
+
+    backups.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return backups;
+  }
+}
