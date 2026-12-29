@@ -1,4 +1,4 @@
-# 跑团台 v2.3.0 (`@local/dsh-trpg-desk`)
+# 跑团台 v2.3.1 (`@local/dsh-trpg-desk`)
 
 面向 DeepSeek Harness（桌面端与移动端 WebView）的深度角色扮演与全景跑团引擎插件：支持**密码保护 `🔒 导演模式`（默认 PIN `trpg2026`）vs 严格视角隔离 `🎭 游玩模式`**、**双层真伪感知账本（`trueSheet` vs `perceivedBy`）**、**活态世界 87 位 NPC 支线与易物看板（`🧑‍🤝‍🧑 NPC 看板`）**、**主角卡内置主动技能验真（`🔍 技能验真 / 测谎查物`）**、**56 枚开局核心词条 + 局中三选一词条觉醒抽卡（`✨ 局中觉醒`）**、**联机接管 AI 同伴 + 保守 AI 托管 + 重连离线摘要弹窗**、**仅单人 SOLO 自动云端同步隔离**，以及**一键 GitHub Releases 在线更新（`🔄 更新`，自动校验 SHA-256 并调用 DSH 原生 CLI 覆盖升级）**。
 
@@ -28,7 +28,7 @@
 - `POST /dsh-trpg/campaigns/from-preset`、`POST /dsh-trpg/campaigns/rename`、`POST /dsh-trpg/campaigns/delete`、`POST /dsh-trpg/scene-manage`
 - `POST /dsh-trpg/choose`、`POST /dsh-trpg/roll-manual`、`GET & POST /dsh-trpg/director`
 - `POST /dsh-trpg/shop`、`POST /dsh-trpg/cards`、`POST /dsh-trpg/skills`、`POST /dsh-trpg/verify-sheet`、`GET & POST /dsh-trpg/social`
-- `GET & POST /dsh-trpg/model-config`、`GET /dsh-trpg/font/maple` 与 `/dsh-trpg/mp/*`（含 `resync` / `autopilot` / `away-digest`）
+- `GET & POST /dsh-trpg/model-config`、`GET /dsh-trpg/config/export`、`POST /dsh-trpg/config/import`（统一 `dsh-trpg-config-v1` 一键上传导入/导出配置）、`GET /dsh-trpg/font/maple` 与 `/dsh-trpg/mp/*`（含 `resync` / `autopilot` / `away-digest`）
 
 ## 兼容性
 

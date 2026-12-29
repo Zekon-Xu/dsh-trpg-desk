@@ -477,24 +477,47 @@
       }
 
       openModal('🔒 验证密码进入导演模式', `
-        <form id="form-verify-dir-pin">
-          <p style="margin-top:0;font-size:12.5px;color:var(--text-secondary);">
+        <form id="form-verify-dir-pin" novalidate>
+          <p style="margin-top:0;font-size:0.95em;color:var(--text-secondary);">
             游玩模式默认严格隐藏他人专属商店、他人词条与未揭晓底牌。输入导演密码可切换至导演全景视角（默认密码 <code class="mono">trpg2026</code>）。
           </p>
           <div class="form-field">
-            <label>导演密码</label>
-            <input type="password" class="hud-input" name="pin" value="${esc(getDirectorPin())}" placeholder="输入导演密码（默认 trpg2026）" required />
+            <label for="input-verify-dir-pin">导演密码</label>
+            <input type="password" class="hud-input" id="input-verify-dir-pin" name="pin" value="${esc(getDirectorPin())}" placeholder="输入导演密码（默认 trpg2026）" autocomplete="current-password" />
           </div>
+          <div id="dir-pin-error-box" class="hud-banner hidden" style="margin:6px 0 8px;border-color:var(--bad);background:var(--bad-soft);color:#ffb4b4;"></div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
             <button type="button" class="btn btn-ghost" id="btn-dp-cancel">取消</button>
-            <button type="submit" class="btn btn-gold">🔓 解锁导演模式</button>
+            <button type="button" class="btn btn-gold" id="btn-dp-confirm">🔓 确认解锁导演模式</button>
           </div>
         </form>
       `, (box) => {
+        const formEl = box.querySelector('#form-verify-dir-pin');
+        const pinInput = box.querySelector('#input-verify-dir-pin');
+        const errBox = box.querySelector('#dir-pin-error-box');
+        const confirmBtn = box.querySelector('#btn-dp-confirm');
         box.querySelector('#btn-dp-cancel').onclick = closeModal;
-        box.querySelector('#form-verify-dir-pin').onsubmit = async (e) => {
-          e.preventDefault();
-          const pin = String(new FormData(e.target).get('pin') || '').trim();
+        let submitting = false;
+
+        function showPinErr(msg) {
+          if (errBox) {
+            errBox.textContent = `❌ ${msg}`;
+            errBox.classList.remove('hidden');
+          }
+          showToast(msg, true);
+        }
+
+        async function doVerifyDirectorPin() {
+          if (submitting) return;
+          const pin = String((pinInput && pinInput.value) || '').trim();
+          if (!pin) {
+            showPinErr('请输入导演密码（默认 trpg2026）');
+            return;
+          }
+          if (errBox) errBox.classList.add('hidden');
+          submitting = true;
+          confirmBtn.disabled = true;
+          confirmBtn.setAttribute('data-busy', 'true');
           try {
             if (app.activeRoomCode) {
               const res = await apiRequest(`rooms/${app.activeRoomCode}/director-auth`, {
@@ -509,18 +532,39 @@
               showToast('🔓 已进入导演模式（全景真值视角）');
               renderPlayWorkspace();
             } else {
-              if (pin !== 'trpg2026' && pin !== getAdminPin()) {
-                showToast('密码不正确（默认 trpg2026）', true);
+              if (pin !== 'trpg2026' && (!getAdminPin() || pin !== getAdminPin())) {
+                showPinErr('密码错误，请重新输入（默认 trpg2026）');
                 return;
               }
               setDirectorPinStored(pin);
               app.viewMode = 'director';
               updateViewModeButton();
               closeModal();
-              showToast('🔓 已解锁导演模式');
+              showToast('🔓 已进入导演模式');
             }
-          } catch (err) { showToast(err.message, true); }
-        };
+          } catch (err) {
+            showPinErr(err.message || '导演密码错误');
+          } finally {
+            submitting = false;
+            confirmBtn.disabled = false;
+            confirmBtn.removeAttribute('data-busy');
+          }
+        }
+
+        confirmBtn.addEventListener('click', doVerifyDirectorPin);
+        formEl.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          doVerifyDirectorPin();
+        });
+        if (pinInput) {
+          pinInput.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              doVerifyDirectorPin();
+            }
+          });
+          setTimeout(() => { try { pinInput.focus(); } catch {} }, 40);
+        }
       });
     });
   }
@@ -1044,18 +1088,21 @@
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:8px 0 10px;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-upload-config-file">📥 一键上传导入配置 (.json/.yml)</button>
+            <input type="file" id="llm-config-file-input" class="hidden" accept=".json,.yml,.yaml,application/json,text/yaml,*/*" />
+            <button type="button" class="btn btn-sm" id="btn-export-config-file">📤 导出配置 (v1)</button>
             <button type="button" class="btn btn-sm" id="btn-fetch-gateway-models">🔄 拉取 /v1/models</button>
-            <button type="button" class="btn btn-sm" id="btn-toggle-yaml-import">📋 粘贴 cordis.patch.yml 导入</button>
+            <button type="button" class="btn btn-sm" id="btn-toggle-yaml-import">📋 粘贴 JSON / YAML</button>
             <button type="button" class="btn btn-sm" id="btn-check-ds-balance">💰 查官方余额</button>
           </div>
           <span id="ds-balance-output" style="font-size:12px;color:var(--cyan-bright);"></span>
         </div>
 
         <div id="yaml-import-box" class="hidden" style="margin-bottom:10px;padding:10px;border:1px solid var(--border-l1);border-radius:8px;">
-          <label style="font-size:12px;display:block;margin-bottom:4px;">粘贴本机 ~/.dsh/cordis.patch.yml 内容，一键同步全部网关与模型目录：</label>
-          <textarea class="hud-textarea mono" id="yaml-import-text" style="min-height:90px;font-size:11.5px;" placeholder="- id: agent-default-model ..."></textarea>
+          <label style="font-size:12px;display:block;margin-bottom:4px;">粘贴 <code class="mono">dsh-trpg-config-v1</code> JSON 或 <code class="mono">cordis.patch.yml</code> 内容，一键导入全部网关与模型目录：</label>
+          <textarea class="hud-textarea mono" id="yaml-import-text" style="min-height:90px;font-size:11.5px;" placeholder='{"format":"dsh-trpg-config-v1","llm":{...}} 或 - id: agent-default-model ...'></textarea>
           <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-submit-yaml-import">立即解析并同步模型</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-submit-yaml-import">立即解析并同步配置</button>
           </div>
         </div>
 
@@ -1124,20 +1171,70 @@
         };
       });
 
+      const fileInput = box.querySelector('#llm-config-file-input');
+      const uploadBtn = box.querySelector('#btn-upload-config-file');
+      const exportBtn = box.querySelector('#btn-export-config-file');
+
+      async function importConfigRawText(rawText) {
+        const res = await apiRequest('llm-config/import', {
+          method: 'POST',
+          body: { rawText },
+        });
+        app.llmConfig = res.config;
+        app.llmDiscoveredProviders = res.discoveredProviders || [];
+        updateTopLlmPill();
+        closeModal();
+        showToast(`📥 配置导入成功！当前生效模型：${res.config.model}`);
+        refreshServerOverview();
+      }
+
+      if (uploadBtn && fileInput) {
+        uploadBtn.onclick = () => {
+          fileInput.value = '';
+          fileInput.click();
+        };
+        fileInput.onchange = () => {
+          const f = fileInput.files && fileInput.files[0];
+          if (!f) return;
+          const reader = new FileReader();
+          reader.onload = async () => {
+            try {
+              await importConfigRawText(String(reader.result || ''));
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          };
+          reader.readAsText(f, 'utf-8');
+        };
+      }
+
+      if (exportBtn) {
+        exportBtn.onclick = async () => {
+          try {
+            const exported = await apiRequest('llm-config/export');
+            const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'trpg-config-v1.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('📤 已导出便携配置文件 trpg-config-v1.json（可直接上传到手机 App 导入）');
+          } catch (err) { showToast(err.message, true); }
+        };
+      }
+
       box.querySelector('#btn-toggle-yaml-import').onclick = () => {
         box.querySelector('#yaml-import-box').classList.toggle('hidden');
       };
 
       box.querySelector('#btn-submit-yaml-import').onclick = async () => {
-        const yaml = box.querySelector('#yaml-import-text').value.trim();
-        if (!yaml) { showToast('请先粘贴 cordis.patch.yml 内容', true); return; }
+        const text = box.querySelector('#yaml-import-text').value.trim();
+        if (!text) { showToast('请先粘贴 JSON 配置或 cordis.patch.yml 内容', true); return; }
         try {
-          const res = await apiRequest('llm-import-yaml', { method: 'POST', body: { yaml, applyDefaultModel: true } });
-          app.llmConfig = res.config;
-          app.llmDiscoveredProviders = res.discoveredProviders || [];
-          updateTopLlmPill();
-          closeModal();
-          showToast(`已导入 ${res.imported.providerCount} 个供应商 / ${res.imported.modelCount} 个模型！`);
+          await importConfigRawText(text);
         } catch (err) { showToast(err.message, true); }
       };
 

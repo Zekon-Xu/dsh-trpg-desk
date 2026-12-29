@@ -1,5 +1,5 @@
 /**
- * TRPG Desk Desktop v2.3.0 — Top Dual-Backend Connection Bar, Solo Hybrid Continuity & Appearance Tuner
+ * TRPG Desk Desktop v2.3.1 — Top Dual-Backend Connection Bar, Solo Hybrid Continuity, Config Import/Export & Appearance Tuner
  *
  * Mounted automatically inside the Standalone Desktop Application window.
  * Supports:
@@ -184,7 +184,7 @@
       root.innerHTML = `
         <div class="trpg-desktop-bar__inner">
           <div class="trpg-desktop-brand">
-            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.3.0</span>
+            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.3.1</span>
             <span>正在连接桌面双模宿主引擎…</span>
           </div>
         </div>
@@ -263,7 +263,7 @@
     root.innerHTML = `
       <div class="trpg-desktop-bar__inner">
         <div class="trpg-desktop-brand">
-          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.3.0')}</span>
+          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.3.1')}</span>
         </div>
 
         <div class="trpg-desktop-seg" role="tablist" aria-label="引擎后端运行模式切换">
@@ -528,6 +528,15 @@
             </button>
             ${preset && preset.portalUrl ? `<a class="trpg-desktop-btn" href="${escapeHtml(preset.portalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🔑 获取官方 API Key</a>` : ''}
           </div>
+          <div class="trpg-desktop-row" style="margin-top:6px;">
+            <input id="dt-config-file-input" type="file" accept=".json,.yml,.yaml" style="display:none;" />
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="import-config-file">
+              📥 一键上传导入配置 (JSON / YAML)
+            </button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="export-config-file">
+              📤 导出当前配置
+            </button>
+          </div>
           ${preset && preset.hint ? `<div class="trpg-desktop-note">${escapeHtml(preset.hint)}</div>` : ''}
         </div>
 
@@ -683,6 +692,30 @@
         if (input) input.value = btn.getAttribute('data-saved-remote') || '';
       });
     });
+
+    const cfgFileInput = root.querySelector('#dt-config-file-input');
+    if (cfgFileInput) {
+      cfgFileInput.addEventListener('change', async () => {
+        const file = cfgFileInput.files && cfgFileInput.files[0];
+        if (!file) return;
+        try {
+          const rawText = await file.text();
+          const res = await desktopFetchJson('/api/desktop/config/import', {
+            method: 'POST',
+            body: JSON.stringify({ rawText, filename: file.name }),
+          });
+          shellState.feedbackText = res.message || `✅ 已成功导入配置文件 ${file.name}`;
+          showDesktopToast(shellState.feedbackText, 'ok');
+          await refreshDesktopStatus(root);
+        } catch (err) {
+          shellState.feedbackText = `⚠ 导入失败：${err.message}`;
+          showDesktopToast(shellState.feedbackText, 'err');
+          renderBar(root);
+        } finally {
+          cfgFileInput.value = '';
+        }
+      });
+    }
 
     root.querySelectorAll('[data-vault-download]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -954,6 +987,29 @@
             } else {
               shellState.feedbackText = `💰 DeepSeek 余额响应：${JSON.stringify(j)}`;
             }
+            showDesktopToast(shellState.feedbackText, 'ok');
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'import-config-file') {
+            const inp = root.querySelector('#dt-config-file-input');
+            if (inp) inp.click();
+            return;
+          }
+
+          if (act === 'export-config-file') {
+            const data = await desktopFetchJson('/api/desktop/config/export', { method: 'GET' });
+            const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `trpg-desk-config-v${(shellState.status && shellState.status.version) || '2.3.1'}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            shellState.feedbackText = '📤 已导出 dsh-trpg-config-v1 配置文件。';
             showDesktopToast(shellState.feedbackText, 'ok');
             renderBar(root);
             return;

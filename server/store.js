@@ -2274,7 +2274,7 @@ export class RoomStore {
     return {
       exportedAt: nowIso(),
       service: 'dsh-trpg-server',
-      version: '2.3.0',
+      version: '2.3.1',
       roomMeta: {
         roomCode: room.roomCode,
         title: room.state?.campaign?.title || room.title || '',
@@ -2820,16 +2820,21 @@ export class RoomStore {
     const room = this.requireRoom(roomCode);
     hydrateCampaignSystems(room.state);
     const act = cleanString(body.action || 'verify', 30).toLowerCase();
+    const rawPin = body.pin !== undefined ? body.pin : body.password;
     if (act === 'set-pin' || act === 'change-pin') {
       try {
-        const res = setDirectorPin(room.state, body.newPin || body.pin, body.currentPin);
+        const res = setDirectorPin(
+          room.state,
+          body.newPin !== undefined ? body.newPin : rawPin,
+          body.currentPin !== undefined ? body.currentPin : body.oldPin,
+        );
         this._persistRoom(room);
         return { ok: true, action: 'set-pin', ...res };
       } catch (err) {
         throw httpError(403, err.code || 'DIRECTOR_PIN_INVALID', err.message || '导演密码校验失败。');
       }
     }
-    const ver = verifyDirectorPin(room.state, body.pin || '');
+    const ver = verifyDirectorPin(room.state, rawPin || '');
     if (!ver.ok) {
       throw httpError(403, 'DIRECTOR_PIN_INVALID', ver.message || '导演密码错误。');
     }

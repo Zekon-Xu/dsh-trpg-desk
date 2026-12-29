@@ -262,12 +262,12 @@ test('Server exposes v2.0.0 health, CORS preflight, Mega Web UI, and /trpg-hub s
     assert.equal(h1.status, 200);
     assert.equal(h1.data.ok, true);
     assert.equal(h1.data.service, 'dsh-trpg-server');
-    assert.equal(h1.data.version, '2.3.0');
+    assert.equal(h1.data.version, '2.3.1');
     assert.equal(h1.data.thinkingMode, 'off');
 
     const h2 = await jsonReq(baseUrl, '/trpg-hub/api/health');
     assert.equal(h2.status, 200);
-    assert.equal(h2.data.version, '2.3.0');
+    assert.equal(h2.data.version, '2.3.1');
 
     const redir = await fetch(`${baseUrl}/trpg-hub?room=ABC123`, { redirect: 'manual' });
     assert.equal(redir.status, 302);
@@ -1508,11 +1508,12 @@ test('Per-character gated shops (cooldown + card-charge), trust-gated deception 
     const suspect = wwRoom.data.state.party[1];
     assert.ok(suspect);
     const rawRoom = srv.store.requireRoom(code);
-    // Lower DC for deterministic verify exposure assertion (retry once with spendFateToken if natural 1 crit-fail)
+    // Ensure high perception bonus so verify roll is deterministic (only natural 1 fails, retry if so)
+    rawRoom.state.player.attributes = { ...(rawRoom.state.player.attributes || {}), 感知: 26 };
     const rawSuspect = rawRoom.state.party.find((p) => p.id === suspect.id);
     rawSuspect.deception = {
       active: true,
-      deceptionDc: 2,
+      deceptionDc: 8,
       hiddenItems: ['血月狼王召令银戒'],
       plantedFakeItems: ['普通银烛台'],
       exposedAspects: {},
@@ -1525,7 +1526,9 @@ test('Per-character gated shops (cooldown + card-charge), trust-gated deception 
       headers: { 'x-player-token': token },
       body: { actorId: suspect.id, aspect: 'items' },
     });
-    if (verifyRes.data.verification.verdict === 'inconclusive') {
+    for (let attempt = 0; attempt < 3 && verifyRes.data?.verification?.verdict === 'inconclusive'; attempt++) {
+      rawRoom.state.director = rawRoom.state.director || {};
+      rawRoom.state.director.fateRerolls = { current: 3, max: 3 };
       verifyRes = await jsonReq(baseUrl, `/api/rooms/${code}/verify-sheet`, {
         method: 'POST',
         headers: { 'x-player-token': token },
@@ -1761,12 +1764,33 @@ test('v2.3.0 enforces Director PIN vs Play Mode isolation, Perceived Ledger, Liv
 
     const goodPin = await jsonReq(baseUrl, `/api/rooms/${code}/director-auth`, {
       method: 'POST',
-      body: { action: 'verify', pin: 'trpg2026' },
+      body: { action: 'verify', password: 'trpg2026' },
     });
     assert.equal(goodPin.status, 200);
     assert.equal(goodPin.data.viewMode, 'director');
     assert.ok(Object.keys(goodPin.data.state.characterShops).length >= 4);
     assert.ok((goodPin.data.state.party[0].traits || []).some((t) => t.id === 'smiling-backstabber'));
+
+    // Change Director PIN -> old PIN fails, new PIN succeeds, restore default PIN for rest of test
+    const chPin = await jsonReq(baseUrl, `/api/rooms/${code}/director-auth`, {
+      method: 'POST',
+      body: { action: 'set-pin', currentPin: 'trpg2026', newPin: 'gm9988' },
+    });
+    assert.equal(chPin.status, 200);
+    const oldRejected = await jsonReq(baseUrl, `/api/rooms/${code}/director-auth`, {
+      method: 'POST',
+      body: { action: 'verify', pin: 'trpg2026' },
+    });
+    assert.equal(oldRejected.status, 403);
+    const newAccepted = await jsonReq(baseUrl, `/api/rooms/${code}/director-auth`, {
+      method: 'POST',
+      body: { action: 'verify', pin: 'gm9988' },
+    });
+    assert.equal(newAccepted.status, 200);
+    await jsonReq(baseUrl, `/api/rooms/${code}/director-auth`, {
+      method: 'POST',
+      body: { action: 'set-pin', currentPin: 'gm9988', newPin: 'trpg2026' },
+    });
 
     // 2. Perceived Sheet Ledger (`POST /perceived`)
     const percRes = await jsonReq(baseUrl, `/api/rooms/${code}/perceived`, {
@@ -1941,7 +1965,7 @@ test('v2.3.0 Server Online Self-Updater checks mock GitHub Release, validates au
     // 1. Check update
     const chk = await jsonReq(baseUrl, '/api/update/check');
     assert.equal(chk.status, 200);
-    assert.equal(chk.data.currentVersion, '2.3.0');
+    assert.equal(chk.data.currentVersion, '2.3.1');
     assert.equal(chk.data.latestVersion, '2.4.0');
     assert.equal(chk.data.updateAvailable, true);
 
@@ -2066,6 +2090,85 @@ test('v2.3.0 Cloud Save Vault auto-copies on solo sync, downloads full save, cre
     const delRes = await jsonReq(baseUrl, `/api/vault/${ovSave.data.backupSlot.slotId}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);
     assert.equal(delRes.data.deletedSlotId, ovSave.data.backupSlot.slotId);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 15. v2.3.1 Unified Config Import/Export (`dsh-trpg-config-v1`)             */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.1 supports one-click dsh-trpg-config-v1 import/export, flat JSON import, and raw YAML import with masked public config', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const v1Payload = {
+      format: 'dsh-trpg-config-v1',
+      exportedAt: '2026-12-30T00:00:00Z',
+      llm: {
+        providerPreset: 'custom',
+        dshProviderId: 'customgw',
+        providerName: 'Example Gateway',
+        baseURL: 'https://example.invalid/v1',
+        apiKey: 'sk-portable-v1-secret-9001',
+        model: 'deepseek-v4.1-flash-1214',
+        models: [
+          { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214', supportsThinking: true },
+          { id: 'kimi-k2.7-code', name: 'Kimi-K2.7-Code' },
+        ],
+        thinkingMode: 'off',
+        thinkingFormat: 'deepseek',
+        savedKeysByPreset: {
+          deepseek: 'sk-official-deepseek-8002',
+          'dsh:customgw': 'sk-portable-v1-secret-9001',
+        },
+      },
+      server: {
+        lanUrl: 'http://192.0.2.10:19680',
+        publicUrl: 'http://203.0.113.10/trpg-hub',
+        activeUrl: 'http://192.0.2.10:19680',
+      },
+    };
+
+    const impRes = await jsonReq(baseUrl, '/api/llm-config/import', {
+      method: 'POST',
+      body: { rawText: JSON.stringify(v1Payload) },
+    });
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.data.config.providerPreset, 'custom');
+    assert.equal(impRes.data.config.dshProviderId, 'customgw');
+    assert.equal(impRes.data.config.model, 'deepseek-v4.1-flash-1214');
+    assert.equal(impRes.data.config.apiKeyMasked, 'sk-****9001');
+    assert.equal(impRes.data.config.apiKey, undefined);
+    assert.ok(impRes.data.config.savedPresetsWithKey.includes('deepseek'));
+    assert.ok(impRes.data.discoveredProviders.some((p) => p.id === 'customgw' && p.models.length === 2));
+
+    // Export back in unified `dsh-trpg-config-v1` format
+    const expRes = await jsonReq(baseUrl, '/api/llm-config/export');
+    assert.equal(expRes.status, 200);
+    assert.equal(expRes.data.format, 'dsh-trpg-config-v1');
+    assert.equal(expRes.data.llm.apiKey, 'sk-portable-v1-secret-9001');
+    assert.equal(expRes.data.llm.savedKeysByPreset.deepseek, 'sk-official-deepseek-8002');
+    assert.equal(expRes.data.llm.models.length, 2);
+
+    // Redacted export masks keys cleanly
+    const redRes = await jsonReq(baseUrl, '/api/llm-config/export?redactKeys=1');
+    assert.equal(redRes.status, 200);
+    assert.equal(redRes.data.llm.apiKey, 'sk-****9001');
+
+    // Flat JSON import compatibility
+    const flatRes = await jsonReq(baseUrl, '/api/llm-config/import', {
+      method: 'POST',
+      body: { baseURL: 'https://api.deepseek.com/v1', apiKey: 'sk-flat-test-5555', model: 'deepseek-chat' },
+    });
+    assert.equal(flatRes.status, 200);
+    assert.equal(flatRes.data.config.model, 'deepseek-chat');
+    assert.equal(flatRes.data.config.apiKeyMasked, 'sk-****5555');
   } finally {
     await srv.close();
     cleanupDir(dataDir);

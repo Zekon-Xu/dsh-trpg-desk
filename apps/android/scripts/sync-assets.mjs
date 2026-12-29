@@ -195,7 +195,7 @@ export function syncAssets(options = {}) {
   const manifest = {
     appName: 'TRPG Desk · 跑团台独立版',
     packageName: 'io.github.zekonxu.trpgdesk',
-    version: '2.3.0',
+    version: '2.3.1',
     usingStubs,
     webFileCount: webCopied.length,
     bundledSystems,

@@ -19,7 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const DEFAULT_UPDATE_REPO = 'Zekon-Xu/dsh-trpg-desk';
-const DEFAULT_USER_AGENT = 'dsh-trpg-desk-updater/2.3.0';
+const DEFAULT_USER_AGENT = 'dsh-trpg-desk-updater/2.3.1';
 
 export function readInstalledPackageVersion(pkgDir = __dirname) {
   try {

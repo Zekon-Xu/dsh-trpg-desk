@@ -6,10 +6,12 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,7 +32,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
@@ -56,6 +61,7 @@ public final class MainActivity extends Activity {
 
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_SAVE_DOCUMENT = 1002;
+    private static final int REQ_PICK_CONFIG_FILE = 1003;
 
     private WebView webView;
     private TrpgNativeBridge nativeBridge;
@@ -92,6 +98,7 @@ public final class MainActivity extends Activity {
 
             nativeBridge = new TrpgNativeBridge(this, webView);
             webView.addJavascriptInterface(nativeBridge, "TrpgAndroidBridge");
+            webView.addJavascriptInterface(nativeBridge, "AndroidBridge");
 
             webView.setWebViewClient(new WebViewClient() {
                 @Override
@@ -154,16 +161,27 @@ public final class MainActivity extends Activity {
                     }
                     pendingFileChooser = filePathCallback;
                     try {
-                        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                         intent.addCategory(Intent.CATEGORY_OPENABLE);
                         intent.setType("*/*");
-                        String[] mimeTypes = new String[]{"application/json", "text/plain", "*/*"};
+                        String[] mimeTypes = new String[]{"application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"};
                         intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
-                        startActivityForResult(Intent.createChooser(intent, "导入跑团存档 JSON"), REQ_FILE_CHOOSER);
+                        startActivityForResult(intent, REQ_FILE_CHOOSER);
                         return true;
                     } catch (Exception e) {
-                        pendingFileChooser = null;
-                        return false;
+                        try {
+                            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                            fallback.setType("*/*");
+                            startActivityForResult(Intent.createChooser(fallback, "选择文件"), REQ_FILE_CHOOSER);
+                            return true;
+                        } catch (Exception ignored) {
+                            if (pendingFileChooser != null) {
+                                pendingFileChooser.onReceiveValue(null);
+                                pendingFileChooser = null;
+                            }
+                            return false;
+                        }
                     }
                 }
             });
@@ -347,6 +365,42 @@ public final class MainActivity extends Activity {
         }
     }
 
+    public void requestPickConfigFile() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            String[] mimeTypes = new String[]{"application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"};
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+            startActivityForResult(intent, REQ_PICK_CONFIG_FILE);
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                startActivityForResult(Intent.createChooser(fallback, "选择配置文件 (.json / .yml)"), REQ_PICK_CONFIG_FILE);
+            } catch (Exception err) {
+                Toast.makeText(this, "无法打开文件选择器，请使用粘贴导入", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        if (uri == null) return "config.json";
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) return name.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String seg = uri.getLastPathSegment();
+        return seg == null || seg.trim().isEmpty() ? "config.json" : seg;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -358,6 +412,30 @@ public final class MainActivity extends Activity {
                 }
                 pendingFileChooser.onReceiveValue(results);
                 pendingFileChooser = null;
+            }
+        } else if (requestCode == REQ_PICK_CONFIG_FILE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && webView != null) {
+                Uri uri = data.getData();
+                String filename = queryDisplayName(uri);
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    if (in != null) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        String content = out.toString(StandardCharsets.UTF_8.name());
+                        String qText = JSONObject.quote(content).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+                        String qName = JSONObject.quote(filename).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+                        webView.post(() -> webView.evaluateJavascript(
+                                "window.__onNativeConfigImported && window.__onNativeConfigImported(" + qText + "," + qName + ");",
+                                null
+                        ));
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this, "读取配置文件失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
             }
         } else if (requestCode == REQ_SAVE_DOCUMENT) {
             String payload = pendingSavePayload;

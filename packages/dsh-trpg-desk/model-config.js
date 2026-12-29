@@ -637,6 +637,142 @@ export function readAgentModelState(agent) {
   };
 }
 
+export function parseUnifiedConfigInput(rawInput, filename = '') {
+  let obj = null;
+  let formatDetected = 'unknown';
+
+  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    obj = rawInput;
+  } else if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      const err = new Error('配置内容为空，请上传有效的 JSON 或 cordis.patch.yml 文件。');
+      err.code = 'EMPTY_CONFIG';
+      throw err;
+    }
+    try {
+      const parsedJson = JSON.parse(trimmed);
+      if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
+        obj = parsedJson;
+      }
+    } catch {
+      obj = null;
+    }
+
+    if (!obj) {
+      // 尝试按 cordis.patch.yml / YAML 解析
+      const yamlRes = parseSafeProvidersFromPatchYaml(trimmed);
+      if (yamlRes && (yamlRes.providers.length > 0 || yamlRes.defaultSelection)) {
+        const firstProv = yamlRes.providers[0] || null;
+        const firstModel = firstProv && firstProv.models && firstProv.models[0] ? firstProv.models[0] : null;
+        const providerId = (yamlRes.defaultSelection && yamlRes.defaultSelection.provider) || (firstProv && firstProv.id) || '';
+        const modelId = (yamlRes.defaultSelection && yamlRes.defaultSelection.model) || (firstModel && firstModel.id) || '';
+        return {
+          formatDetected: 'cordis-patch-yaml',
+          llm: {
+            providerPreset: 'custom',
+            dshProviderId: providerId,
+            providerName: (firstProv && firstProv.label) || providerId,
+            baseURL: '',
+            apiKey: '',
+            model: modelId,
+            models: firstProv && Array.isArray(firstProv.models)
+              ? firstProv.models.map((m) => ({ id: m.id, name: m.label || m.id }))
+              : (modelId ? [{ id: modelId, name: modelId }] : []),
+            thinkingMode: 'off',
+            thinkingFormat: (firstProv && firstProv.thinkingFormat) || '',
+            savedKeysByPreset: {},
+          },
+          server: null,
+          extraProviders: yamlRes.providers,
+        };
+      }
+      const err = new Error(`无法解析配置文件${filename ? `（${filename}）` : ''}：请提供 dsh-trpg-config-v1 JSON、通用 { baseURL, apiKey, model } JSON 或 cordis.patch.yml。`);
+      err.code = 'INVALID_CONFIG_FORMAT';
+      throw err;
+    }
+  } else {
+    const err = new Error('无效的配置输入。');
+    err.code = 'INVALID_CONFIG_FORMAT';
+    throw err;
+  }
+
+  // 格式 A：统一 dsh-trpg-config-v1
+  if (obj.format === 'dsh-trpg-config-v1' || (obj.llm && typeof obj.llm === 'object')) {
+    formatDetected = 'dsh-trpg-config-v1';
+    const llm = obj.llm && typeof obj.llm === 'object' ? obj.llm : {};
+    const srv = obj.server && typeof obj.server === 'object' ? obj.server : null;
+    const providerId = cleanId(llm.dshProviderId || llm.providerId || llm.providerPreset || 'custom', 64);
+    const modelId = cleanId(llm.model || llm.modelId || '', 120);
+    const models = Array.isArray(llm.models)
+      ? llm.models
+        .filter((m) => m && (typeof m === 'string' || typeof m.id === 'string'))
+        .map((m) => (typeof m === 'string' ? { id: cleanId(m, 120), name: cleanId(m, 120) } : { id: cleanId(m.id, 120), name: cleanId(m.name || m.label || m.id, 120) }))
+        .filter((m) => m.id)
+      : (modelId ? [{ id: modelId, name: modelId }] : []);
+    const savedKeys = llm.savedKeysByPreset && typeof llm.savedKeysByPreset === 'object' && !Array.isArray(llm.savedKeysByPreset)
+      ? Object.fromEntries(
+        Object.entries(llm.savedKeysByPreset)
+          .filter(([k, v]) => typeof k === 'string' && typeof v === 'string' && v.trim())
+          .map(([k, v]) => [k.trim(), v.trim()]),
+      )
+      : {};
+    const tMode = ['off', 'on', 'inherit'].includes(llm.thinkingMode) ? llm.thinkingMode : 'off';
+    return {
+      formatDetected,
+      llm: {
+        providerPreset: cleanId(llm.providerPreset || 'custom', 64) || 'custom',
+        dshProviderId: cleanId(llm.dshProviderId || providerId, 64),
+        providerName: cleanId(llm.providerName || llm.dshProviderId || providerId || '导入网关', 80),
+        baseURL: typeof llm.baseURL === 'string' ? llm.baseURL.trim() : '',
+        apiKey: typeof llm.apiKey === 'string' ? llm.apiKey.trim() : '',
+        model: modelId,
+        models,
+        thinkingMode: tMode,
+        reasoningEffort: typeof llm.reasoningEffort === 'string' ? llm.reasoningEffort.trim() : (tMode === 'off' ? 'off' : ''),
+        thinkingFormat: cleanId(llm.thinkingFormat || '', 40),
+        savedKeysByPreset: savedKeys,
+      },
+      server: srv ? {
+        lanUrl: typeof srv.lanUrl === 'string' ? srv.lanUrl.trim() : '',
+        publicUrl: typeof srv.publicUrl === 'string' ? srv.publicUrl.trim() : '',
+        activeUrl: typeof srv.activeUrl === 'string' ? srv.activeUrl.trim() : (typeof srv.lanUrl === 'string' ? srv.lanUrl.trim() : ''),
+      } : null,
+      extraProviders: [],
+    };
+  }
+
+  // 格式 B：扁平 { baseURL, apiKey, model } JSON
+  if (obj.baseURL || obj.apiKey || obj.model || obj.modelId || obj.providerId) {
+    formatDetected = 'flat-json';
+    const providerId = cleanId(obj.dshProviderId || obj.providerId || obj.providerPreset || 'custom', 64) || 'custom';
+    const modelId = cleanId(obj.model || obj.modelId || '', 120);
+    const tMode = ['off', 'on', 'inherit'].includes(obj.thinkingMode) ? obj.thinkingMode : 'off';
+    return {
+      formatDetected,
+      llm: {
+        providerPreset: cleanId(obj.providerPreset || 'custom', 64) || 'custom',
+        dshProviderId: providerId,
+        providerName: cleanId(obj.providerName || providerId, 80),
+        baseURL: typeof obj.baseURL === 'string' ? obj.baseURL.trim() : '',
+        apiKey: typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '',
+        model: modelId,
+        models: modelId ? [{ id: modelId, name: modelId }] : [],
+        thinkingMode: tMode,
+        reasoningEffort: tMode === 'off' ? 'off' : '',
+        thinkingFormat: cleanId(obj.thinkingFormat || '', 40),
+        savedKeysByPreset: {},
+      },
+      server: obj.serverUrl ? { activeUrl: String(obj.serverUrl).trim(), lanUrl: '', publicUrl: '' } : null,
+      extraProviders: [],
+    };
+  }
+
+  const err = new Error('JSON 中未找到可识别的 llm 或 model/baseURL/apiKey 字段。');
+  err.code = 'INVALID_CONFIG_FORMAT';
+  throw err;
+}
+
 export function createModelConfigManager(options) {
   const {
     ctx,
@@ -647,6 +783,117 @@ export function createModelConfigManager(options) {
   } = options;
 
   const configFile = path.join(dataDir, 'model-config.json');
+  const importedConfigFile = path.join(dataDir, 'imported-config.json');
+
+  function loadImportedMetaRaw() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(importedConfigFile, 'utf8'));
+      return raw && typeof raw === 'object' ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function loadImportedMetaPublic() {
+    const raw = loadImportedMetaRaw();
+    if (!raw || !raw.llm) return null;
+    const llm = raw.llm;
+    const savedKeys = llm.savedKeysByPreset && typeof llm.savedKeysByPreset === 'object' ? llm.savedKeysByPreset : {};
+    return {
+      format: 'dsh-trpg-config-v1',
+      importedAt: raw.importedAt || '',
+      providerPreset: llm.providerPreset || 'custom',
+      dshProviderId: llm.dshProviderId || '',
+      providerName: llm.providerName || llm.dshProviderId || '',
+      baseURL: llm.baseURL || '',
+      model: llm.model || '',
+      models: Array.isArray(llm.models) ? llm.models : [],
+      thinkingMode: llm.thinkingMode || 'off',
+      thinkingFormat: llm.thinkingFormat || '',
+      hasApiKey: Boolean(llm.apiKey && String(llm.apiKey).trim()),
+      savedPresetsWithKey: Object.keys(savedKeys),
+      server: raw.server || null,
+    };
+  }
+
+  function importUnifiedConfig(rawInput, filename = '') {
+    const parsed = parseUnifiedConfigInput(rawInput, filename);
+    const llm = parsed.llm;
+    const existingRaw = loadImportedMetaRaw();
+    const prevSavedKeys = (existingRaw && existingRaw.llm && existingRaw.llm.savedKeysByPreset) || {};
+    const mergedKeys = {
+      ...prevSavedKeys,
+      ...(llm.savedKeysByPreset || {}),
+    };
+    if (llm.apiKey) {
+      const keySlot = llm.dshProviderId ? `dsh:${llm.dshProviderId}` : (llm.providerPreset || 'custom');
+      mergedKeys[keySlot] = llm.apiKey;
+    }
+    const persisted = {
+      format: 'dsh-trpg-config-v1',
+      importedAt: new Date().toISOString(),
+      llm: {
+        ...llm,
+        savedKeysByPreset: mergedKeys,
+      },
+      server: parsed.server || (existingRaw && existingRaw.server) || null,
+    };
+    fs.mkdirSync(dataDir, { recursive: true });
+    atomicWriteJson(importedConfigFile, persisted);
+    try { fs.chmodSync(importedConfigFile, 0o600); } catch { /* Windows ignores chmod */ }
+
+    const saved = saveConfig({
+      providerId: llm.dshProviderId || llm.providerPreset || '',
+      modelId: llm.model || '',
+      thinkingMode: llm.thinkingMode || 'off',
+      reasoningEffort: llm.reasoningEffort || (llm.thinkingMode === 'off' ? 'off' : ''),
+    });
+
+    return {
+      ok: true,
+      formatDetected: parsed.formatDetected,
+      saved,
+      imported: loadImportedMetaPublic(),
+      server: parsed.server,
+    };
+  }
+
+  async function exportUnifiedConfig({ serverInfo = null, includeKeys = false } = {}) {
+    const saved = loadSaved();
+    const rawImp = loadImportedMetaRaw();
+    const catalog = await discoverCatalog();
+    const activeProvId = saved.providerId || (rawImp && rawImp.llm && rawImp.llm.dshProviderId) || (catalog.defaultModel && catalog.defaultModel.provider) || '';
+    const activeModelId = saved.modelId || (rawImp && rawImp.llm && rawImp.llm.model) || (catalog.defaultModel && catalog.defaultModel.model) || '';
+    const matchedProv = catalog.publicProviders.find((p) => p.id === activeProvId) || null;
+    const exportedModels = matchedProv && Array.isArray(matchedProv.models) && matchedProv.models.length > 0
+      ? matchedProv.models.map((m) => ({ id: m.id, name: m.label || m.id }))
+      : (rawImp && rawImp.llm && Array.isArray(rawImp.llm.models) && rawImp.llm.models.length > 0
+        ? rawImp.llm.models
+        : (activeModelId ? [{ id: activeModelId, name: activeModelId }] : []));
+
+    const out = {
+      format: 'dsh-trpg-config-v1',
+      exportedAt: new Date().toISOString(),
+      llm: {
+        providerPreset: (rawImp && rawImp.llm && rawImp.llm.providerPreset) || 'custom',
+        dshProviderId: activeProvId,
+        providerName: (matchedProv && matchedProv.label) || (rawImp && rawImp.llm && rawImp.llm.providerName) || activeProvId || 'DSH Provider',
+        baseURL: (rawImp && rawImp.llm && rawImp.llm.baseURL) || '',
+        ...(includeKeys && rawImp && rawImp.llm && rawImp.llm.apiKey ? { apiKey: rawImp.llm.apiKey } : {}),
+        model: activeModelId,
+        models: exportedModels,
+        thinkingMode: saved.thinkingMode || 'off',
+        thinkingFormat: (rawImp && rawImp.llm && rawImp.llm.thinkingFormat) || '',
+        ...(includeKeys && rawImp && rawImp.llm && rawImp.llm.savedKeysByPreset ? { savedKeysByPreset: rawImp.llm.savedKeysByPreset } : {}),
+      },
+      server: {
+        lanUrl: (serverInfo && serverInfo.lanUrl) || (rawImp && rawImp.server && rawImp.server.lanUrl) || '',
+        publicUrl: (serverInfo && serverInfo.publicUrl) || (rawImp && rawImp.server && rawImp.server.publicUrl) || '',
+        activeUrl: (serverInfo && serverInfo.serverUrl) || (rawImp && rawImp.server && rawImp.server.activeUrl) || '',
+      },
+    };
+    return out;
+  }
 
   function loadSaved() {
     let raw = null;
@@ -1326,9 +1573,28 @@ export function createModelConfigManager(options) {
       || (saved.thinkingMode === 'off' && sessionState.currentThinking === 'off')
       || (saved.thinkingMode === 'on' && sessionState.currentThinking === 'on');
 
+    const importedPub = loadImportedMetaPublic();
+    if (importedPub && importedPub.dshProviderId && Array.isArray(importedPub.models) && importedPub.models.length > 0) {
+      const existing = catalog.publicProviders.find((p) => p.id === importedPub.dshProviderId);
+      if (!existing) {
+        catalog.publicProviders.push({
+          id: importedPub.dshProviderId,
+          label: importedPub.providerName || importedPub.dshProviderId,
+          models: importedPub.models.map((m) => ({
+            id: m.id,
+            label: m.name || m.id,
+            supportsThinking: false,
+            isReasoningOnly: false,
+            efforts: [],
+          })),
+        });
+      }
+    }
+
     return {
       ok: true,
       saved,
+      imported: importedPub,
       defaultModel: catalog.defaultModel,
       suppressedProviders: catalog.suppressedProviders,
       activeSession: {
@@ -1346,6 +1612,8 @@ export function createModelConfigManager(options) {
   return {
     getSavedConfig: loadSaved,
     saveConfig,
+    importUnifiedConfig,
+    exportUnifiedConfig,
     discoverCatalog,
     applyModelAndThinkingConfig,
     getFullStatus,

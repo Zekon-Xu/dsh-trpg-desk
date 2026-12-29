@@ -18,6 +18,7 @@ import {
   getAppInfo,
   installDownloadedApk,
   openExternalUrl,
+  pickNativeConfigFile,
   saveJsonToDevice,
   storageGetJson,
   storageSetJson,
@@ -100,9 +101,11 @@ import {
 } from './standalone-engine.js';
 import {
   PROVIDER_PRESETS,
+  exportUnifiedConfigObject,
   fetchGatewayModels,
   getAllAvailableProviders,
   importCordisPatchYamlToConfig,
+  importUnifiedConfigText,
   loadLlmConfig,
   openDeepSeekPlatformConsole,
   queryDeepSeekBalance,
@@ -231,6 +234,9 @@ const ui = {
   renameTargetCampaignId: '',
   viewMode: 'player', // 'player' | 'director' (default strictly Play Mode!)
   viewerId: 'pc',
+  directorAuthError: '',
+  configPasteOpen: false,
+  configPasteDraft: '',
   lastNpcFeedback: '',
   lastNpcPrompt: '',
   awayDigestData: null,
@@ -350,6 +356,21 @@ function showToast(msg, durationMs = 2800) {
     ui.toastText = '';
     renderApp();
   }, durationMs);
+}
+
+function applyImportedConfigText(rawText, filename = 'config.json') {
+  const res = importUnifiedConfigText(rawText, filename);
+  if (res.server && (res.server.activeUrl || res.server.lanUrl || res.server.publicUrl)) {
+    mpClient.saveImportedServerUrls(res.server);
+  }
+  const keyTag = res.hasApiKey ? '含密钥' : '未含密钥';
+  const srvTag = res.server?.activeUrl ? ' · 联机地址已就绪' : '';
+  showToast(
+    `✅ 已导入配置（${res.selectedProvider} / ${res.selectedModel} · ${keyTag}${srvTag}）！`,
+    4200,
+  );
+  renderApp();
+  return res;
 }
 
 function getActiveRawState() {
@@ -565,29 +586,34 @@ function renderHeader(rawState, mpSnap, llmCfg) {
 
   return `
     <header class="top-header">
-      <div class="brand-group">
-        <div class="brand-logo" title="TRPG Desk v2.3.0">🎲</div>
-        <button class="campaign-picker-btn" data-action="open-campaigns-modal">
-          <span class="campaign-picker-title">📚 ${esc(title)} ▾</span>
-          <span class="campaign-picker-sub">${esc(sub)}</span>
-        </button>
-        ${rawState ? `<button class="pill-btn" data-action="open-rename-modal" data-id="${esc(rawState.campaign?.id || '')}" title="重命名当前跑团">✏️</button>` : ''}
+      <div class="top-header-row1">
+        <div class="brand-group">
+          <div class="brand-logo" title="TRPG Desk v2.3.1">🎲</div>
+          <button type="button" class="campaign-picker-btn" data-action="open-campaigns-modal">
+            <span class="campaign-picker-title">📚 ${esc(title)} ▾</span>
+            <span class="campaign-picker-sub">${esc(sub)}</span>
+          </button>
+        </div>
+        ${rawState ? `<button type="button" class="pill-btn" data-action="open-rename-modal" data-id="${esc(rawState.campaign?.id || '')}" title="重命名当前跑团">✏️</button>` : ''}
       </div>
-      <div class="header-actions">
-        <button class="pill-btn ${ui.viewMode === 'director' ? 'remote-on' : ''}" data-action="open-director-auth-modal" title="切换游玩模式 / 密码保护导演模式">
-          ${ui.viewMode === 'director' ? '🎬 导演' : '🎭 游玩'}
+      <div class="header-actions h-scroll-strip">
+        <button type="button" class="pill-btn ${ui.viewMode === 'director' ? 'remote-on' : ''}" data-action="open-director-auth-modal" title="切换游玩模式 / 密码保护导演模式">
+          ${ui.viewMode === 'director' ? '🔓 导演模式' : '🎭 游玩模式'}
         </button>
-        <button class="pill-btn ${ui.updateInfo?.hasUpdate ? 'remote-on' : ''}" data-action="open-update-modal" title="检查 GitHub Releases 在线更新">
-          🔄${ui.updateInfo?.hasUpdate ? ' 新版' : ' 更新'}
+        <button type="button" class="pill-btn accent" data-action="open-llm-modal">
+          ⚙ ${esc(shortModel)} · ${llmCfg.disableThinking ? '⚡关' : '🧠开'}
         </button>
-        <button class="pill-btn ${hybridBtnClass}" data-action="${mpSnap.hybridMode === 'offline-detached' ? 'mp-reconnect-now' : 'jump-mp-tab'}">
+        <button type="button" class="pill-btn" data-action="import-config-file" title="一键上传导入配置 (.json/.yml)">
+          📥 导入配置
+        </button>
+        <button type="button" class="pill-btn ${hybridBtnClass}" data-action="${mpSnap.hybridMode === 'offline-detached' ? 'mp-reconnect-now' : 'jump-mp-tab'}">
           ${hybridBtnText}
         </button>
-        <button class="pill-btn" data-action="open-appearance-modal" title="外观字号与星空通透度">
+        <button type="button" class="pill-btn" data-action="open-appearance-modal" title="外观字号与星空通透度">
           🎨 外观
         </button>
-        <button class="pill-btn accent" data-action="open-llm-modal">
-          ⚙ ${esc(shortModel)} · ${llmCfg.disableThinking ? '⚡关' : '🧠开'}
+        <button type="button" class="pill-btn ${ui.updateInfo?.hasUpdate ? 'remote-on' : ''}" data-action="open-update-modal" title="检查 GitHub Releases 在线更新">
+          🔄${ui.updateInfo?.hasUpdate ? ' 发现新版' : ' 更新'}
         </button>
       </div>
     </header>
@@ -612,16 +638,16 @@ function renderManualDiceRollerCard(rawState, mpSnap) {
         : DURATION_MODE_META[dur.mode]?.shortLabel || '🎬 黄金剧场';
 
   const topStrip = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:5px">
-      <div class="tag-row">
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="h-scroll-strip">
         <span class="badge cyan">${esc(durTag)}</span>
         <span class="badge gold">✨ 命运重投 ${fateLeft}/${fateMax}</span>
         ${lastRoll ? `<span class="badge ${lastRoll.success ? 'emerald' : 'rose'}">最近：${esc(lastRoll.label)} = ${esc(lastRoll.total)} (${esc(lastRoll.outcomeLabel || (lastRoll.success ? '成功' : '失败'))})</span>` : ''}
       </div>
-      <div style="display:flex;gap:5px;flex-wrap:wrap">
-        <button class="btn sm gold" data-action="open-scoreboard">🏆 战绩榜</button>
-        <button class="btn sm primary" data-action="execute-poker-duel" ${ui.gmRunning ? 'disabled' : ''}>🃏 扑克对决检定</button>
-        ${!pending ? `<button class="btn sm" data-action="toggle-adhoc-roll">${ui.adHocRollOpen ? '收起掷骰' : '🎲 自由检定'}</button>` : ''}
+      <div class="h-scroll-strip">
+        <button type="button" class="btn sm gold" data-action="open-scoreboard">🏆 战绩榜</button>
+        <button type="button" class="btn sm primary" data-action="execute-poker-duel" ${ui.gmRunning ? 'disabled' : ''}>🃏 扑克对决检定</button>
+        ${!pending ? `<button type="button" class="btn sm" data-action="toggle-adhoc-roll">${ui.adHocRollOpen ? '收起掷骰' : '🎲 自由检定'}</button>` : ''}
       </div>
     </div>
   `;
@@ -958,12 +984,12 @@ function renderMapTab(rawState) {
         </div>
       ` : ''}
 
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
-        <button class="btn sm primary" data-action="map-explore" data-loc="${esc(ov.currentLocationId || '')}">🧭 实地探索驱散迷雾</button>
-        <button class="btn sm emerald" data-action="map-rest-home">🏠 回家休整回血</button>
+      <div class="h-scroll-strip" style="margin-bottom:8px">
+        <button type="button" class="btn sm primary" data-action="map-explore" data-loc="${esc(ov.currentLocationId || '')}">🧭 实地探索驱散迷雾</button>
+        <button type="button" class="btn sm emerald" data-action="map-rest-home">🏠 回家休整回血</button>
         ${exp && exp.status === 'in_dungeon'
-          ? `<button class="btn sm gold" data-action="map-return-base">🏕 结束远征返回据点</button>`
-          : (dungeonTargetLoc ? `<button class="btn sm gold" data-action="map-enter-dungeon" data-loc="${esc(dungeonTargetLoc.id)}">⚔ 率队踏入「${esc(dungeonTargetLoc.name)}」</button>` : '')}
+          ? `<button type="button" class="btn sm gold" data-action="map-return-base">🏕 结束远征返回据点</button>`
+          : (dungeonTargetLoc ? `<button type="button" class="btn sm gold" data-action="map-enter-dungeon" data-loc="${esc(dungeonTargetLoc.id)}">⚔ 率队踏入「${esc(dungeonTargetLoc.name)}」</button>` : '')}
       </div>
 
       ${exp ? `
@@ -981,7 +1007,7 @@ function renderMapTab(rawState) {
         </div>
       ` : ''}
 
-      <div class="tag-row">
+      <div class="h-scroll-strip">
         ${[
           ['all', `全部已解锁 (${unlocked.length})`],
           ['home', '🏠 居住地'],
@@ -990,7 +1016,7 @@ function renderMapTab(rawState) {
           ['dungeon', '⚔ 副本禁区'],
           ['rumored', `🌫 迷雾传闻 (${rumored.length})`],
         ].map(([k, lbl]) => `
-          <button class="btn sm ${ui.mapZoneFilter === k ? 'primary' : ''}" data-action="map-filter" data-zone="${k}">${lbl}</button>
+          <button type="button" class="btn sm ${ui.mapZoneFilter === k ? 'primary' : ''}" data-action="map-filter" data-zone="${k}">${lbl}</button>
         `).join('')}
       </div>
     </div>
@@ -1972,8 +1998,14 @@ function renderMpTab(rawState, mpSnap) {
         <input id="mp-server-url" class="input" placeholder="例如 203.0.113.10:19680 或 http://203.0.113.10/trpg-hub" value="${esc(mpSnap.serverUrl)}" />
         <div style="display:grid;grid-template-columns:1fr auto;gap:7px">
           <input id="mp-nickname" class="input" placeholder="你的昵称" value="${esc(mpSnap.nickname)}" />
-          <button class="btn primary" data-action="mp-connect" ${ui.mpLoading ? 'disabled' : ''}>⚡ 连接并自动同步上云</button>
+          <button type="button" class="btn primary" data-action="mp-connect" ${ui.mpLoading ? 'disabled' : ''}>⚡ 连接并自动同步上云</button>
         </div>
+        ${(mpSnap.lanUrl || mpSnap.publicUrl) ? `
+          <div class="h-scroll-strip">
+            ${mpSnap.lanUrl ? `<button type="button" class="btn sm emerald" data-action="mp-use-preset-url" data-url="${esc(mpSnap.lanUrl)}">🏠 局域网直连</button>` : ''}
+            ${mpSnap.publicUrl ? `<button type="button" class="btn sm cyan" data-action="mp-use-preset-url" data-url="${esc(mpSnap.publicUrl)}">🌐 公网隧道</button>` : ''}
+          </div>
+        ` : ''}
         ${mpSnap.hybridMode === 'offline-detached' ? `
           <button class="btn gold block" data-action="mp-reconnect-now">🔄 立即重连服务端（备份云端旧档并上传本地最新进度）</button>
         ` : ''}
@@ -2155,7 +2187,7 @@ function renderAppearanceModal() {
   const appCfg = loadAppearance();
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-card">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.08em">🎨 界面字号 · 字体 · 星空极光毛玻璃通透度</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2237,7 +2269,7 @@ function renderTraitsModal(rawState) {
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-card">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.08em">✨ 特殊初始词条库 (共 ${total} 条) · 赋予「${esc(targetActorName)}」</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2270,7 +2302,7 @@ function renderScoreboardModal(rawState, mpSnap) {
   const board = ui.latestScoreboard || calculateStandaloneScoreboard(rawState, mpSnap.roomInfo?.members || []);
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-card">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.08em">🏆 《${esc(board.campaignTitle || rawState?.campaign?.title || '跑团')}》综合评分排行榜</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2317,12 +2349,30 @@ function renderLlmModal(llmCfg, mpSnap) {
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-card">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.08em">⚙ 模型供应商 · DSH 配置导入与极速思考控制</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
         </div>
         <div class="modal-body">
+          <div class="hud-card glow-cyan">
+            <div class="section-title"><span>📦 一键上传导入 / 导出完整配置 (dsh-trpg-config-v1)</span></div>
+            <div style="font-size:0.86em;color:#cbd5e1;margin-bottom:7px">
+              支持直接上传含 Key 的 <code>.json</code> 配置（<code>dsh-trpg-config-v1</code> 或扁平 JSON）及 <code>cordis.patch.yml</code>，一次性导入模型、密钥与联机服务端地址！
+            </div>
+            <div class="h-scroll-strip">
+              <button type="button" class="btn sm primary" data-action="import-config-file">📥 一键上传导入配置文件</button>
+              <button type="button" class="btn sm gold" data-action="toggle-config-paste">📋 ${ui.configPasteOpen ? '收起粘贴框' : '粘贴配置 JSON / YAML'}</button>
+              <button type="button" class="btn sm emerald" data-action="export-config-file">📤 导出当前配置</button>
+            </div>
+            ${ui.configPasteOpen ? `
+              <div style="margin-top:8px;display:grid;gap:6px">
+                <textarea id="config-paste-textarea" class="textarea" placeholder="粘贴 dsh-trpg-config-v1 JSON 或 cordis.patch.yml 内容…">${esc(ui.configPasteDraft)}</textarea>
+                <button type="button" class="btn sm primary block" data-action="apply-config-paste">⚡ 解析并一键应用此配置</button>
+              </div>
+            ` : ''}
+          </div>
+
           <div class="hud-card glow-gold">
             <label style="display:flex;align-items:flex-start;gap:9px;cursor:pointer">
               <input id="llm-disable-thinking" type="checkbox" ${llmCfg.disableThinking ? 'checked' : ''} style="margin-top:3px;transform:scale(1.15)" />
@@ -2494,7 +2544,7 @@ function renderCampaignsModal() {
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-card">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.08em">📚 剧本画廊 (${presets.length}套标准世界) · 点选共创 · 存档管理</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2659,7 +2709,7 @@ function renderRenameModal(rawState) {
   const c = targetState?.campaign || {};
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" style="max-width:460px" onclick="event.stopPropagation()">
+      <div class="modal-card" style="max-width:460px">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.06em">✏️ 重命名跑团（保持存档 ID 不变）</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2695,7 +2745,7 @@ function renderDirectorAuthModal(rawState) {
   const hint = rawState?.directorConfig?.directorAuth?.defaultPinHint || '默认密码 trpg2026（可在导演模式修改）';
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" style="max-width:440px" onclick="event.stopPropagation()">
+      <div class="modal-card" style="max-width:440px">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.06em">${isDirector ? '🎬 当前：导演上帝视角模式' : '🔒 解锁导演模式（默认游玩视角隔离）'}</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2717,8 +2767,9 @@ function renderDirectorAuthModal(rawState) {
               当前处于<b>严格游玩模式</b>：仅显示你的个人专属商城与隐藏词条，他人底牌与真实数值严格隔离。输入导演密码可切换至上帝视角：
             </div>
             <div style="font-size:0.84em;color:#fde68a">💡 ${esc(hint)}</div>
-            <input id="director-pin-input" class="input" type="password" placeholder="输入导演密码（默认 trpg2026）" />
-            <button class="btn gold block" style="padding:10px" data-action="verify-director-pin">🔓 验证密码并进入导演模式</button>
+            ${ui.directorAuthError ? `<div class="inline-error-box">${esc(ui.directorAuthError)}</div>` : ''}
+            <input id="director-pin-input" class="input" type="password" autocomplete="off" placeholder="输入导演密码（默认 trpg2026）" />
+            <button type="button" class="btn gold block" style="padding:10px" data-action="verify-director-pin">🔓 确认解锁导演模式</button>
           `}
         </div>
       </div>
@@ -2732,7 +2783,7 @@ function renderUpdateModal() {
   const appInfo = getAppInfo();
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" style="max-width:480px" onclick="event.stopPropagation()">
+      <div class="modal-card" style="max-width:480px">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.06em">🔄 在线检查与一键更新（GitHub Releases）</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
@@ -2788,7 +2839,7 @@ function renderAwayDigestModal() {
   const entries = Array.isArray(dig.entries) ? dig.entries : [];
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
-      <div class="modal-card" style="max-width:480px" onclick="event.stopPropagation()">
+      <div class="modal-card" style="max-width:480px">
         <div class="modal-header">
           <div style="font-weight:700;font-size:1.06em">📋 离线保守托管战报简报（Away Digest）</div>
           <button class="btn sm" data-action="close-modal">✕ 知道了</button>
@@ -2924,6 +2975,8 @@ function wireGlobalEvents() {
     if (t.id === 'overview-custom-input') ui.customChoiceDraft = t.value;
     else if (t.id === 'chat-free-input') ui.chatInputDraft = t.value;
     else if (t.id === 'llm-yaml-textarea') ui.yamlImportDraft = t.value;
+    else if (t.id === 'config-paste-textarea') ui.configPasteDraft = t.value;
+    else if (t.id === 'director-pin-input') ui.directorAuthError = '';
     else if (t.id === 'forge-custom-idea') ui.forgeCustomIdea = t.value;
     else if (t.id === 'forge-custom-name') ui.forgeCustomName = t.value;
     else if (t.id === 'traits-search-input') {
@@ -2986,7 +3039,7 @@ function wireGlobalEvents() {
     }
   });
 
-  root.addEventListener('keydown', (e) => {
+  root.addEventListener('keydown', async (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       if (e.target?.id === 'chat-free-input') {
         e.preventDefault();
@@ -2994,6 +3047,13 @@ function wireGlobalEvents() {
       } else if (e.target?.id === 'overview-custom-input') {
         e.preventDefault();
         handleSubmitChoiceOrCustom();
+      } else if (e.target?.id === 'director-pin-input') {
+        e.preventDefault();
+        try {
+          await dispatchUiAction('verify-director-pin', e.target);
+        } catch (err) {
+          showToast(`❌ ${err && err.message ? err.message : String(err)}`, 3600);
+        }
       }
     }
   });
@@ -3001,6 +3061,8 @@ function wireGlobalEvents() {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    // Backdrop closes modal ONLY when clicking the outer backdrop itself (not inside .modal-card)
+    if (btn.dataset.action === 'backdrop-close' && e.target !== btn) return;
     btn.setAttribute('data-busy', 'true');
     try {
       await dispatchUiAction(btn.dataset.action, btn);
@@ -3014,6 +3076,22 @@ function wireGlobalEvents() {
       if (btn.isConnected) btn.removeAttribute('data-busy');
     }
   });
+
+  const configInput = document.getElementById('import-config-input');
+  if (configInput) {
+    configInput.addEventListener('change', async () => {
+      const file = configInput.files && configInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        applyImportedConfigText(text, file.name);
+      } catch (err) {
+        showToast(`❌ 导入配置失败：${err.message || err}`, 3800);
+      } finally {
+        configInput.value = '';
+      }
+    });
+  }
 
   const fileInput = document.getElementById('import-json-input');
   if (fileInput) {
@@ -3507,27 +3585,91 @@ async function dispatchUiAction(action, btn) {
     return;
   }
   if (action === 'open-director-auth-modal') {
+    ui.directorAuthError = '';
     ui.modal = 'director-auth';
     renderApp();
     return;
   }
-  if (action === 'verify-director-pin' && st) {
-    const pin = document.getElementById('director-pin-input')?.value || '';
-    const res = mpSnap.inRoom
-      ? await mpClient.verifyRemoteDirectorPin(pin)
-      : verifyDirectorPinInApp(st, pin);
-    if (!res?.ok) throw new Error(res?.message || '导演密码错误');
+  if (action === 'verify-director-pin') {
+    const pin = String(document.getElementById('director-pin-input')?.value || '').trim();
+    let res = { ok: false, message: '密码错误' };
+    if (mpSnap.inRoom) {
+      try {
+        res = await mpClient.verifyRemoteDirectorPin(pin);
+      } catch (err) {
+        res = { ok: false, message: err?.message || '远端验证密码失败' };
+      }
+    } else if (st) {
+      res = verifyDirectorPinInApp(st, pin);
+    } else {
+      res = { ok: pin === 'trpg2026', message: pin === 'trpg2026' ? 'ok' : '导演密码错误（默认 trpg2026）' };
+    }
+    if (!res?.ok) {
+      ui.directorAuthError = `❌ ${res?.message || '密码错误，请重试（默认密码 trpg2026）'}`;
+      renderApp();
+      showToast('❌ 密码错误', 3200);
+      return;
+    }
+    ui.directorAuthError = '';
     ui.viewMode = 'director';
     ui.modal = null;
-    showToast('🎬 已验证密码，切换至导演模式！');
+    showToast('🔓 已进入导演模式', 3200);
     renderApp();
     return;
   }
   if (action === 'switch-to-play-mode') {
+    ui.directorAuthError = '';
     ui.viewMode = 'player';
     ui.modal = null;
     showToast('🎭 已切回严格游玩模式（恢复视角隔离）！');
     renderApp();
+    return;
+  }
+  if (action === 'import-config-file') {
+    const nativeRes = pickNativeConfigFile((text, filename) => {
+      try {
+        applyImportedConfigText(text, filename);
+      } catch (err) {
+        showToast(`❌ 导入配置失败：${err && err.message ? err.message : String(err)}`, 4000);
+      }
+    });
+    if (!nativeRes.ok) {
+      document.getElementById('import-config-input')?.click();
+    }
+    return;
+  }
+  if (action === 'toggle-config-paste') {
+    ui.configPasteOpen = !ui.configPasteOpen;
+    renderApp();
+    return;
+  }
+  if (action === 'apply-config-paste') {
+    const raw = document.getElementById('config-paste-textarea')?.value || ui.configPasteDraft;
+    applyImportedConfigText(raw, 'pasted-config');
+    ui.configPasteOpen = false;
+    ui.configPasteDraft = '';
+    renderApp();
+    return;
+  }
+  if (action === 'export-config-file') {
+    const exported = exportUnifiedConfigObject({
+      lanUrl: mpSnap.lanUrl,
+      publicUrl: mpSnap.publicUrl,
+      activeUrl: mpSnap.serverUrl,
+    });
+    exportJsonShare('trpg-desk-config-v1.json', exported);
+    showToast('📤 已导出 dsh-trpg-config-v1 配置文件！');
+    return;
+  }
+  if (action === 'mp-use-preset-url') {
+    const targetUrl = btn.dataset.url || '';
+    const urlInput = document.getElementById('mp-server-url');
+    if (urlInput && targetUrl) urlInput.value = targetUrl;
+    if (targetUrl) {
+      mpClient.saveImportedServerUrls({ activeUrl: targetUrl });
+      showToast(`🌐 已切换目标服务端：${targetUrl}`);
+      renderApp();
+    }
     return;
   }
   if (action === 'change-director-pin' && st) {

@@ -532,6 +532,178 @@ export function importCordisPatchYamlToConfig(rawYaml) {
   };
 }
 
+/**
+ * Unified 1-click config importer supporting:
+ * 1) `dsh-trpg-config-v1` JSON (with `llm` + optional `server` URLs + `savedKeysByPreset`)
+ * 2) Flat JSON (`{ baseURL / baseUrl, apiKey, model, models? }`)
+ * 3) Raw DSH `cordis.patch.yml` / `.yaml`
+ */
+export function importUnifiedConfigText(rawText, filename = '') {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    throw new Error('配置文件内容为空，请选择有效的 .json 或 .yml 配置文件。');
+  }
+
+  let parsedJson = null;
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      parsedJson = JSON.parse(text);
+    } catch {
+      parsedJson = null;
+    }
+  }
+
+  // Case 1: Official `dsh-trpg-config-v1` JSON schema
+  if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson) && (parsedJson.format === 'dsh-trpg-config-v1' || (parsedJson.llm && typeof parsedJson.llm === 'object'))) {
+    const llm = parsedJson.llm && typeof parsedJson.llm === 'object' ? parsedJson.llm : {};
+    const current = loadLlmConfig();
+    const mergedKeys = {
+      ...(current.savedKeysByPreset || {}),
+      ...(llm.savedKeysByPreset && typeof llm.savedKeysByPreset === 'object' ? llm.savedKeysByPreset : {}),
+    };
+
+    const rawModels = Array.isArray(llm.models) ? llm.models : [];
+    const normalizedModels = rawModels
+      .map((m) => {
+        if (typeof m === 'string') return { id: m.trim(), label: m.trim(), supportsThinking: /1214|reasoner|thinking/i.test(m), reasoningEfforts: [] };
+        if (!m || !m.id) return null;
+        const id = String(m.id).trim();
+        return {
+          id,
+          label: m.name && m.name !== id ? `${m.name} (${id})` : (m.label || id),
+          supportsThinking: Boolean(m.supportsThinking || /1214|reasoner|thinking/i.test(id)),
+          reasoningEfforts: Array.isArray(m.reasoningEfforts) ? m.reasoningEfforts : (/1214/i.test(id) ? ['off', 'low', 'high', 'max'] : []),
+        };
+      })
+      .filter(Boolean);
+
+    const baseUrl = String(llm.baseURL || llm.baseUrl || current.baseUrl || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+    const model = String(llm.model || normalizedModels[0]?.id || current.model || 'deepseek-chat').trim();
+    const dshProviderId = String(llm.dshProviderId || '').trim();
+    const targetProviderId = dshProviderId || String(llm.providerPreset || llm.providerId || 'custom').trim() || 'custom';
+    const apiKey = String(
+      llm.apiKey ||
+      mergedKeys[`dsh:${dshProviderId}`] ||
+      mergedKeys[targetProviderId] ||
+      '',
+    ).trim();
+
+    if (apiKey) {
+      mergedKeys[targetProviderId] = apiKey;
+      if (dshProviderId) mergedKeys[`dsh:${dshProviderId}`] = apiKey;
+    }
+
+    const existingImported = Array.isArray(current.importedProviders) ? current.importedProviders : [];
+    const importedMap = new Map(existingImported.map((p) => [p.id, p]));
+    if (dshProviderId || normalizedModels.length > 0) {
+      const provModels = normalizedModels.length > 0
+        ? normalizedModels
+        : [{ id: model, label: model, supportsThinking: /1214|reasoner/i.test(model), reasoningEfforts: ['off', 'low', 'high'] }];
+      importedMap.set(targetProviderId, {
+        id: targetProviderId,
+        label: String(llm.providerName || dshProviderId || '导入的自定义网关'),
+        badge: '已一键导入',
+        baseUrl,
+        thinkingFormat: String(llm.thinkingFormat || 'deepseek'),
+        defaultModel: model,
+        fastModel: provModels.find((m) => !m.supportsThinking)?.id || model,
+        models: provModels,
+        supportsThinkingParam: (llm.thinkingFormat || 'deepseek') === 'deepseek',
+        supportsOfficialBalance: /api\.deepseek\.com/i.test(baseUrl),
+        importedFromYaml: Boolean(dshProviderId),
+      });
+    }
+
+    const disableThinking = llm.thinkingMode !== undefined
+      ? String(llm.thinkingMode).toLowerCase() === 'off' || llm.thinkingMode === false
+      : (llm.disableThinking !== undefined ? Boolean(llm.disableThinking) : true);
+
+    const next = saveLlmConfig({
+      providerId: targetProviderId,
+      baseUrl,
+      apiKey,
+      model,
+      thinkingFormat: String(llm.thinkingFormat || 'deepseek'),
+      disableThinking,
+      reasoningEffort: disableThinking ? 'off' : String(llm.reasoningEffort || 'low'),
+      importedProviders: Array.from(importedMap.values()),
+      savedKeysByPreset: mergedKeys,
+      fetchedModels: normalizedModels,
+    });
+
+    const srv = parsedJson.server && typeof parsedJson.server === 'object' ? {
+      lanUrl: String(parsedJson.server.lanUrl || '').trim(),
+      publicUrl: String(parsedJson.server.publicUrl || '').trim(),
+      activeUrl: String(parsedJson.server.activeUrl || parsedJson.server.lanUrl || parsedJson.server.publicUrl || '').trim(),
+    } : null;
+
+    return {
+      ok: true,
+      format: 'dsh-trpg-config-v1',
+      filename: filename || 'config.json',
+      selectedProvider: targetProviderId,
+      selectedModel: model,
+      modelCount: normalizedModels.length || 1,
+      hasApiKey: Boolean(apiKey),
+      config: next,
+      server: srv,
+    };
+  }
+
+  // Case 2: Flat JSON (`{ baseURL / baseUrl, apiKey, model }`)
+  if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson) && (parsedJson.baseURL || parsedJson.baseUrl || parsedJson.apiKey || parsedJson.model)) {
+    return importUnifiedConfigText(
+      JSON.stringify({
+        format: 'dsh-trpg-config-v1',
+        llm: parsedJson,
+      }),
+      filename,
+    );
+  }
+
+  // Case 3: Raw DSH `cordis.patch.yml` / `.yaml`
+  const yamlRes = importCordisPatchYamlToConfig(text);
+  return {
+    ...yamlRes,
+    format: 'cordis-patch-yaml',
+    filename: filename || 'cordis.patch.yml',
+    hasApiKey: Boolean(yamlRes.config?.apiKey),
+    server: null,
+  };
+}
+
+export function exportUnifiedConfigObject(serverInfo = {}) {
+  const cfg = loadLlmConfig();
+  const allProvs = getAllAvailableProviders(cfg);
+  const activeProv = allProvs.find((p) => p.id === cfg.providerId) || null;
+  const models = (activeProv?.models || cfg.fetchedModels || [{ id: cfg.model, label: cfg.model }]).map((m) => ({
+    id: m.id,
+    name: m.label || m.id,
+  }));
+  const isDshImported = Boolean(activeProv?.importedFromYaml);
+  return {
+    format: 'dsh-trpg-config-v1',
+    exportedAt: new Date().toISOString(),
+    llm: {
+      providerPreset: isDshImported ? 'custom' : cfg.providerId,
+      ...(isDshImported ? { dshProviderId: cfg.providerId } : {}),
+      providerName: activeProv?.label || cfg.providerId,
+      baseURL: cfg.baseUrl,
+      apiKey: cfg.apiKey || '',
+      model: cfg.model,
+      models,
+      thinkingMode: cfg.disableThinking ? 'off' : 'on',
+      thinkingFormat: cfg.thinkingFormat || 'deepseek',
+      savedKeysByPreset: { ...(cfg.savedKeysByPreset || {}) },
+    },
+    server: {
+      lanUrl: String(serverInfo.lanUrl || '').trim(),
+      publicUrl: String(serverInfo.publicUrl || '').trim(),
+      activeUrl: String(serverInfo.activeUrl || serverInfo.serverUrl || '').trim(),
+    },
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* 2. Live Gateway `/v1/models` Discovery                                      */
 /* -------------------------------------------------------------------------- */

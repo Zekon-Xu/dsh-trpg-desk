@@ -63,7 +63,7 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     getAppInfo() {
       return JSON.stringify({
         packageName: 'io.github.zekonxu.trpgdesk',
-        versionName: '2.3.0',
+        versionName: '2.3.1',
         versionCode: 20100,
         platform: 'android',
       });
@@ -1148,10 +1148,89 @@ test('4b. v2.3.0 Perspective Isolation, Director PIN, Perceived Ledger, Living N
   const mpClient = mpMod.createMultiplayerClient();
   const soloCheck = mpClient.getSnapshot();
   assert.equal(soloCheck.soloCloudSyncAllowed, true);
+
+  // 8. v2.3.1 Unified `dsh-trpg-config-v1` Import/Export + Native `pickConfigFile` Bridge + Server URL Persistence
+  const runnerMod = await import('../apps/android/app/src/main/assets/ai-gm-runner.js');
+  const sampleUnifiedConfig = {
+    format: 'dsh-trpg-config-v1',
+    exportedAt: '2026-12-30T00:00:00Z',
+    llm: {
+      providerPreset: 'custom',
+      dshProviderId: 'mock-gw',
+      providerName: 'Mock LLM Gateway',
+      baseURL: 'https://gateway.example.invalid/v1',
+      apiKey: 'mock-gw-token-12345678',
+      model: 'deepseek-v4.1-flash-1214',
+      models: [
+        { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214' },
+        { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
+      ],
+      thinkingMode: 'off',
+      thinkingFormat: 'deepseek',
+      savedKeysByPreset: {
+        deepseek: 'mock-ds-token-999999',
+        'dsh:mock-gw': 'mock-gw-token-12345678',
+      },
+    },
+    server: {
+      lanUrl: 'http://198.51.100.10:19680',
+      publicUrl: 'http://203.0.113.10/trpg-hub',
+      activeUrl: 'http://198.51.100.10:19680',
+    },
+  };
+  const impRes = runnerMod.importUnifiedConfigText(JSON.stringify(sampleUnifiedConfig), 'mobile-config.json');
+  assert.equal(impRes.ok, true);
+  assert.equal(impRes.format, 'dsh-trpg-config-v1');
+  assert.equal(impRes.selectedProvider, 'mock-gw');
+  assert.equal(impRes.selectedModel, 'deepseek-v4.1-flash-1214');
+  assert.equal(impRes.hasApiKey, true);
+  assert.equal(impRes.config.apiKey, 'mock-gw-token-12345678');
+  assert.equal(impRes.config.disableThinking, true);
+  assert.equal(impRes.config.savedKeysByPreset.deepseek, 'mock-ds-token-999999');
+  assert.equal(impRes.server.lanUrl, 'http://198.51.100.10:19680');
+  assert.equal(impRes.server.publicUrl, 'http://203.0.113.10/trpg-hub');
+
+  // Persist imported server URLs cleanly
+  const mpAfterImport = mpClient.saveImportedServerUrls(impRes.server);
+  assert.equal(mpAfterImport.serverUrl, 'http://198.51.100.10:19680');
+  assert.equal(mpAfterImport.publicUrl, 'http://203.0.113.10/trpg-hub');
+
+  // Export round-trip produces valid `dsh-trpg-config-v1`
+  const exported = runnerMod.exportUnifiedConfigObject(impRes.server);
+  assert.equal(exported.format, 'dsh-trpg-config-v1');
+  assert.equal(exported.llm.model, 'deepseek-v4.1-flash-1214');
+  assert.equal(exported.llm.apiKey, 'mock-gw-token-12345678');
+
+  // Flat JSON compatibility
+  const flatRes = runnerMod.importUnifiedConfigText(JSON.stringify({
+    baseURL: 'https://flat.example.invalid/v1',
+    apiKey: 'mock-flat-token-12345',
+    model: 'qwen3.8-27b',
+  }));
+  assert.equal(flatRes.ok, true);
+  assert.equal(flatRes.config.model, 'qwen3.8-27b');
+
+  // Native `pickConfigFile()` bridge simulation
+  const prevBr2 = globalThis.TrpgAndroidBridge;
+  let pickedPayload = null;
+  globalThis.TrpgAndroidBridge = {
+    pickConfigFile() {
+      globalThis.__onNativeConfigImported(JSON.stringify(sampleUnifiedConfig), 'native-picked.json');
+      return '{"ok":true}';
+    },
+  };
+  try {
+    const pRes = bridgeMod.pickNativeConfigFile((txt, fname) => { pickedPayload = { txt, fname }; });
+    assert.equal(pRes.ok, true);
+    assert.equal(pRes.mode, 'native');
+    assert.equal(pickedPayload.fname, 'native-picked.json');
+  } finally {
+    globalThis.TrpgAndroidBridge = prevBr2;
+  }
 });
 
 test('5. Signed Release APK artifact & clean repository hygiene check', () => {
-  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.3.0.apk');
+  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.3.1.apk');
   assert.ok(fs.existsSync(apkPath), `Signed APK must exist at ${apkPath}`);
   const apkBuf = fs.readFileSync(apkPath);
   assert.ok(apkBuf.length > 50_000, `APK size (${apkBuf.length}) must be substantial`);
@@ -1162,11 +1241,23 @@ test('5. Signed Release APK artifact & clean repository hygiene check', () => {
     'APK must contain valid v2/v3 APK Signing Block ("APK Sig Block 42")',
   );
 
-  // Verify manifest has REQUEST_INSTALL_PACKAGES & zero 战争迷雾 in Android web-src
+  // Verify manifest has REQUEST_INSTALL_PACKAGES, native file chooser + pickConfigFile, zero modal stopPropagation bug, mobile swipe CSS & zero 战争迷雾
   const manifestXml = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
   assert.ok(manifestXml.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest must declare REQUEST_INSTALL_PACKAGES for OTA update');
+  const mainActSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'java', 'io', 'github', 'zekonxu', 'trpgdesk', 'MainActivity.java'), 'utf8');
+  assert.ok(mainActSrc.includes('onShowFileChooser') && mainActSrc.includes('requestPickConfigFile'), 'MainActivity must implement onShowFileChooser and requestPickConfigFile');
+  assert.ok(mainActSrc.includes('"AndroidBridge"'), 'MainActivity must expose AndroidBridge alias alongside TrpgAndroidBridge');
+  const bridgeJavaSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'java', 'io', 'github', 'zekonxu', 'trpgdesk', 'TrpgNativeBridge.java'), 'utf8');
+  assert.ok(bridgeJavaSrc.includes('public String pickConfigFile()'), 'TrpgNativeBridge must expose pickConfigFile()');
+
   const appJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'web-src', 'app.js'), 'utf8');
   assert.ok(!appJsSrc.includes('战争迷雾'), 'Android UI must use 底牌档案 instead of 战争迷雾');
+  assert.ok(!appJsSrc.includes('stopPropagation()'), 'Modal cards must NOT call stopPropagation() which swallows delegated clicks on #app-root');
+  assert.ok(appJsSrc.includes("btn.dataset.action === 'backdrop-close' && e.target !== btn"), 'Backdrop close must check e.target === btn');
+  assert.ok(appJsSrc.includes('top-header-row1') && appJsSrc.includes('h-scroll-strip'), 'Mobile header must use multi-row + horizontal swipe strips');
+
+  const stylesCssSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'web-src', 'styles.css'), 'utf8');
+  assert.ok(stylesCssSrc.includes('.h-scroll-strip') && stylesCssSrc.includes('flex-wrap: nowrap') && stylesCssSrc.includes('-webkit-overflow-scrolling: touch'), 'CSS must implement smooth horizontal swipe strips');
 
   // Verify required entries inside the APK if jar is available
   const javaHome = process.env.JAVA_HOME || 'C:\\Program Files\\Microsoft\\jdk-17.0.19.10-hotspot';

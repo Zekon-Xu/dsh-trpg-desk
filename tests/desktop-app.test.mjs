@@ -119,12 +119,12 @@ test('Desktop data directory isolation & remote endpoint normalization', () => {
   assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-****cdef');
 });
 
-test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.3.0 release zip cleanly', async () => {
+test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.3.1 release zip cleanly', async () => {
   const results = buildDesktopRelease();
   assert.ok(results.length >= 1, 'Expected at least one built desktop target');
   const built = results[0];
   assert.ok(fs.existsSync(built.zipPath), `Expected zip archive at ${built.zipPath}`);
-  assert.ok(built.zipPath.endsWith('v2.3.0.zip'), `Expected v2.3.0 zip filename, got ${built.zipPath}`);
+  assert.ok(built.zipPath.endsWith('v2.3.1.zip'), `Expected v2.3.1 zip filename, got ${built.zipPath}`);
   assert.ok(built.zipBytes > 20_000, 'Expected non-trivial release zip archive');
 
   // Ensure zero compiled .exe binaries leak into tracked apps/desktop/ directory
@@ -274,11 +274,11 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     const remotePort = remoteInfo.port;
     const base = `http://127.0.0.1:${desktopInfo.port}`;
 
-    // 1. Verify HTML shell injection & v2.3.0 title
+    // 1. Verify HTML shell injection & v2.3.1 title
     const htmlResp = await fetch(`${base}/?desktop=1`);
     assert.equal(htmlResp.status, 200);
     const htmlText = await htmlResp.text();
-    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.3.0'));
+    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.3.1'));
     assert.ok(htmlText.includes('/desktop-shell.css'));
     assert.ok(htmlText.includes('/desktop-shell.js'));
 
@@ -292,7 +292,7 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(statusResp.status, 200);
     const statusJson = await statusResp.json();
     assert.equal(statusJson.ok, true);
-    assert.equal(statusJson.version, '2.3.0');
+    assert.equal(statusJson.version, '2.3.1');
     assert.equal(statusJson.mode, 'local');
     assert.equal(statusJson.localEngine.dataDir, localDataDir);
     assert.equal(statusJson.localEngine.llm.thinkingMode, 'off', 'Fast Thinking-OFF mode must be ON by default');
@@ -331,6 +331,47 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(getLlmResp.status, 200);
     const getLlmRaw = await getLlmResp.text();
     assert.ok(!getLlmRaw.includes('sk-testsecretkey9876'), 'Raw API key must never be leaked in GET response');
+
+    // 4b. Verify one-click dsh-trpg-config-v1 config import & export (/api/desktop/config/import & /export)
+    const sampleConfigV1 = {
+      format: 'dsh-trpg-config-v1',
+      exportedAt: '2026-12-30T00:00:00Z',
+      llm: {
+        providerPreset: 'custom',
+        baseURL: 'https://api.example.org/v1',
+        apiKey: 'sk-testimportedkey4321',
+        model: 'deepseek-v4.1-flash-1214',
+        thinkingMode: 'off',
+        thinkingFormat: 'deepseek',
+      },
+      server: {
+        lanUrl: 'http://192.0.2.10:19680',
+        publicUrl: 'http://203.0.113.10/trpg-hub',
+        activeUrl: 'http://192.0.2.10:19680',
+      },
+    };
+    const importCfgResp = await fetch(`${base}/api/desktop/config/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-config-import',
+      },
+      body: JSON.stringify({ rawText: JSON.stringify(sampleConfigV1), filename: 'sample-config.json' }),
+    });
+    assert.equal(importCfgResp.status, 200);
+    const importCfgJson = await importCfgResp.json();
+    assert.equal(importCfgJson.ok, true);
+    assert.equal(importCfgJson.llmApplied, true);
+    assert.equal(importCfgJson.llm.model, 'deepseek-v4.1-flash-1214');
+    assert.ok(importCfgJson.savedTargets.includes('http://192.0.2.10:19680'));
+    assert.ok(importCfgJson.savedTargets.includes('http://203.0.113.10/trpg-hub'));
+
+    const exportCfgResp = await fetch(`${base}/api/desktop/config/export`);
+    assert.equal(exportCfgResp.status, 200);
+    const exportCfgJson = await exportCfgResp.json();
+    assert.equal(exportCfgJson.format, 'dsh-trpg-config-v1');
+    assert.equal(exportCfgJson.llm.model, 'deepseek-v4.1-flash-1214');
+    assert.ok(!JSON.stringify(exportCfgJson).includes('sk-testimportedkey4321'), 'Default export must mask raw API key');
 
     // 5. Create BOTH a SOLO local campaign AND a 2-player MULTIPLAYER room locally to verify Solo-Only Cloud Auto-Sync!
     const localCreateResp = await fetch(`${base}/api/rooms`, {
@@ -540,8 +581,8 @@ test('One-click GitHub online self-updater checks releases, verifies SHA-256 (re
   assert.equal(compareSemver('v2.3.0', '2.3.0'), 0);
   assert.equal(compareSemver('2.2.9', '2.3.0'), -1);
 
-  const builtZipPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-desktop-win-x64-v2.3.0.zip');
-  assert.ok(fs.existsSync(builtZipPath), 'Expected built v2.3.0 desktop zip before updater test');
+  const builtZipPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-desktop-win-x64-v2.3.1.zip');
+  assert.ok(fs.existsSync(builtZipPath), 'Expected built v2.3.1 desktop zip before updater test');
   const zipBuf = fs.readFileSync(builtZipPath);
   const realSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
 
@@ -621,7 +662,7 @@ test('One-click GitHub online self-updater checks releases, verifies SHA-256 (re
     assert.equal(checkResp.status, 200);
     const checkJson = await checkResp.json();
     assert.equal(checkJson.ok, true);
-    assert.equal(checkJson.currentVersion, '2.3.0');
+    assert.equal(checkJson.currentVersion, '2.3.1');
     assert.equal(checkJson.latestVersion, '2.4.0');
     assert.equal(checkJson.hasUpdate, true);
     assert.ok(checkJson.asset && checkJson.asset.name.includes('v2.4.0.zip'));

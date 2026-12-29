@@ -135,19 +135,27 @@ html, body {
   color: var(--text-muted);
 }
 
-/* Top Navigation Header */
+/* Top Navigation Header (Multi-Row + Horizontal Swipe Strip for 360px-412px Phones) */
 .top-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 7px 10px;
-  background: rgba(6, 13, 26, 0.78);
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 9px;
+  background: rgba(6, 13, 26, 0.84);
   backdrop-filter: blur(var(--trpg-blur));
   -webkit-backdrop-filter: blur(var(--trpg-blur));
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
   z-index: 20;
+}
+
+.top-header-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
 }
 
 .brand-group {
@@ -159,8 +167,8 @@ html, body {
 }
 
 .brand-logo {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 7px;
   background: linear-gradient(135deg, rgba(13, 39, 72, 0.85), rgba(22, 62, 108, 0.85));
   border: 1px solid var(--border-bright);
@@ -175,43 +183,69 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  background: rgba(12, 24, 44, 0.62);
+  background: rgba(12, 24, 44, 0.66);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  padding: 3px 8px;
+  padding: 4px 9px;
   color: var(--text-main);
   min-width: 0;
-  max-width: 100%;
+  flex: 1;
   cursor: pointer;
 }
 
 .campaign-picker-title {
-  font-size: 0.96em;
+  font-size: 0.98em;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 165px;
+  max-width: 100%;
+  display: block;
 }
 
 .campaign-picker-sub {
   font-size: 0.78em;
   color: var(--accent-cyan);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  display: block;
 }
 
+/* Universal Smooth Horizontal Swipe Strip (ZERO squeezed/wrapped buttons!) */
+.h-scroll-strip,
 .header-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  width: 100%;
+  padding-bottom: 1px;
+}
+
+.h-scroll-strip::-webkit-scrollbar,
+.header-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.h-scroll-strip > *,
+.header-actions > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .pill-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 5px 9px;
+  padding: 5px 10px;
+  min-height: 30px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
@@ -219,6 +253,7 @@ html, body {
   font-size: 0.88em;
   font-weight: 500;
   cursor: pointer;
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 
@@ -313,9 +348,13 @@ html, body {
 /* Desk Sub-Tabs Strip */
 .desk-tabs-strip {
   display: flex;
-  gap: 5px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
   padding: 6px 9px;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   background: rgba(8, 16, 31, 0.72);
   backdrop-filter: blur(var(--trpg-blur));
   -webkit-backdrop-filter: blur(var(--trpg-blur));
@@ -328,15 +367,27 @@ html, body {
 }
 
 .desk-tab-btn {
-  padding: 5px 10px;
+  padding: 5px 11px;
+  min-height: 30px;
   border-radius: 999px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(12, 24, 44, 0.48);
   color: var(--text-muted);
   font-size: 0.9em;
   font-weight: 500;
+  flex: 0 0 auto;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.inline-error-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(190, 18, 60, 0.22);
+  border: 1px solid rgba(251, 113, 133, 0.65);
+  color: #fecdd3;
+  font-size: 0.9em;
+  font-weight: 500;
 }
 
 .desk-tab-btn.active {

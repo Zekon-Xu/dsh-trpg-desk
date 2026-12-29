@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * TRPG Desk Desktop v2.3.0 — Dual-Backend Standalone Desktop Host (local-host.mjs)
+ * TRPG Desk Desktop v2.3.1 — Dual-Backend Standalone Desktop Host (local-host.mjs)
  *
  * Runs 100% independently of DeepSeek Harness:
  *   1. Local Embedded Mega-Engine Mode ("local"):
@@ -30,7 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkDesktopUpdate, applyDesktopUpdate } from './updater.mjs';
 
 export const DESKTOP_APP_NAME = 'trpg-desk-desktop';
-export const DESKTOP_APP_VERSION = '2.3.0';
+export const DESKTOP_APP_VERSION = '2.3.1';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -375,7 +375,7 @@ function injectDesktopShellIntoHtml(rawHtml) {
   if (/<title>[\s\S]*?<\/title>/i.test(html)) {
     html = html.replace(
       /<title>[\s\S]*?<\/title>/i,
-      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.3.0</title>',
+      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.3.1</title>',
     );
   }
 
@@ -1313,6 +1313,159 @@ export async function createDesktopHost(options = {}) {
         timeoutMs: 8000,
       });
       sendJson(res, resp.statusCode || 200, resp.json || { ok: resp.statusCode === 200 });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/desktop/config/export') {
+      if (!isLoopbackRequest(req)) {
+        sendJson(res, 403, { ok: false, code: 'FORBIDDEN', message: '配置导出仅限本机回环调用。' });
+        return;
+      }
+      const includeSecrets = urlObj.searchParams.get('includeSecrets') === '1';
+      const liveLlm = await queryEffectiveLocalLlmStatus();
+      const rawLlmFile = readJsonSafe(serverLlmPath, {});
+      const savedTargets = Array.isArray(desktopState.savedTargets) ? desktopState.savedTargets : [];
+      const activeUrl = desktopState.remoteUrl || savedTargets[0] || '';
+
+      const exportedLlm = {
+        providerPreset: liveLlm.providerPreset || 'deepseek',
+        dshProviderId: liveLlm.dshProviderId || '',
+        baseURL: liveLlm.baseUrl || 'https://api.deepseek.com/v1',
+        apiKey: includeSecrets ? String(rawLlmFile.apiKey || '') : (liveLlm.apiKeyMasked || ''),
+        model: liveLlm.model || 'deepseek-chat',
+        thinkingMode: liveLlm.thinkingMode === 'on' ? 'on' : 'off',
+        thinkingFormat: rawLlmFile.thinkingFormat || 'deepseek',
+      };
+      if (includeSecrets && rawLlmFile.savedKeysByPreset && typeof rawLlmFile.savedKeysByPreset === 'object') {
+        exportedLlm.savedKeysByPreset = { ...rawLlmFile.savedKeysByPreset };
+      }
+
+      sendJson(res, 200, {
+        format: 'dsh-trpg-config-v1',
+        exportedAt: new Date().toISOString(),
+        source: `${DESKTOP_APP_NAME}@${DESKTOP_APP_VERSION}`,
+        llm: exportedLlm,
+        server: {
+          lanUrl: savedTargets.find((u) => /:\d{4,5}(?:\/|$)/.test(u)) || activeUrl,
+          publicUrl: savedTargets.find((u) => /\/trpg-hub(?:\/|$)/i.test(u)) || '',
+          activeUrl,
+        },
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/desktop/config/import') {
+      if (!requireDesktopWriteHeader(req, res)) return;
+      const body = await readJsonBody(req);
+      let configObj = null;
+      let rawYamlText = '';
+
+      if (typeof body.rawText === 'string' && body.rawText.trim()) {
+        const trimmed = body.rawText.trim();
+        if (trimmed.startsWith('{')) {
+          try {
+            configObj = JSON.parse(trimmed);
+          } catch {
+            sendJson(res, 400, { ok: false, code: 'INVALID_CONFIG_JSON', message: '导入的 JSON 格式无效，请检查文件内容。' });
+            return;
+          }
+        } else {
+          rawYamlText = trimmed;
+        }
+      } else if (body.config && typeof body.config === 'object') {
+        configObj = body.config;
+      } else if (body.format === 'dsh-trpg-config-v1' || body.llm || body.server || body.baseURL || body.baseUrl || body.apiKey) {
+        configObj = body;
+      }
+
+      let llmApplied = false;
+      let serverUrlsAdded = [];
+
+      if (rawYamlText) {
+        const yamlResp = await requestJsonUrl(`${localInternalOrigin}/api/llm-import-yaml`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ yamlText: rawYamlText }),
+          timeoutMs: 8000,
+        });
+        if (yamlResp.statusCode < 200 || yamlResp.statusCode >= 300 || (yamlResp.json && yamlResp.json.ok === false)) {
+          sendJson(res, yamlResp.statusCode || 400, yamlResp.json || { ok: false, message: '解析 cordis.patch.yml 配置失败。' });
+          return;
+        }
+        llmApplied = true;
+      } else if (configObj && typeof configObj === 'object') {
+        const llmSrc = (configObj.llm && typeof configObj.llm === 'object') ? configObj.llm : configObj;
+        const hasLlmFields = Boolean(
+          llmSrc.baseURL || llmSrc.baseUrl || llmSrc.apiKey || llmSrc.model || llmSrc.providerPreset || llmSrc.dshProviderId || llmSrc.savedKeysByPreset,
+        );
+        if (hasLlmFields) {
+          const llmPayload = {
+            providerPreset: llmSrc.providerPreset || (llmSrc.dshProviderId ? 'custom' : 'deepseek'),
+            dshProviderId: llmSrc.dshProviderId || '',
+            providerName: llmSrc.providerName || '',
+            baseUrl: llmSrc.baseURL || llmSrc.baseUrl || '',
+            baseURL: llmSrc.baseURL || llmSrc.baseUrl || '',
+            apiKey: typeof llmSrc.apiKey === 'string' ? llmSrc.apiKey : '',
+            model: llmSrc.model || '',
+            models: Array.isArray(llmSrc.models) ? llmSrc.models : undefined,
+            thinkingMode: llmSrc.thinkingMode === 'on' ? 'on' : 'off',
+            thinkingFormat: llmSrc.thinkingFormat || 'deepseek',
+            savedKeysByPreset: (llmSrc.savedKeysByPreset && typeof llmSrc.savedKeysByPreset === 'object')
+              ? llmSrc.savedKeysByPreset
+              : undefined,
+          };
+          let saveResp = await requestJsonUrl(`${localInternalOrigin}/api/llm-config/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(configObj),
+            timeoutMs: 8000,
+          });
+          if (saveResp.statusCode === 404) {
+            saveResp = await requestJsonUrl(`${localInternalOrigin}/api/llm-config`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(llmPayload),
+              timeoutMs: 8000,
+            });
+          }
+          if (saveResp.statusCode >= 200 && saveResp.statusCode < 300) {
+            llmApplied = true;
+          }
+        }
+
+        const srv = (configObj.server && typeof configObj.server === 'object') ? configObj.server : null;
+        if (srv) {
+          const candidates = [srv.activeUrl, srv.lanUrl, srv.publicUrl]
+            .filter((u) => typeof u === 'string' && u.trim())
+            .map((u) => normalizeRemoteEndpoint(u))
+            .filter(Boolean)
+            .map((ep) => ep.httpBase);
+
+          if (candidates.length > 0) {
+            serverUrlsAdded = Array.from(new Set(candidates));
+            desktopState.savedTargets = Array.from(new Set([
+              ...serverUrlsAdded,
+              ...desktopState.savedTargets,
+            ])).slice(0, 8);
+            desktopState.remoteUrl = serverUrlsAdded[0];
+            persistDesktopState();
+          }
+        }
+      } else {
+        sendJson(res, 400, { ok: false, code: 'EMPTY_CONFIG', message: '未检测到有效的 JSON (dsh-trpg-config-v1) 或 YAML 配置内容。' });
+        return;
+      }
+
+      const updatedLlm = await queryEffectiveLocalLlmStatus();
+      sendJson(res, 200, {
+        ok: true,
+        llmApplied,
+        serverUrlsAdded,
+        remoteUrl: desktopState.remoteUrl,
+        savedTargets: desktopState.savedTargets,
+        llm: updatedLlm,
+        message: `✅ 配置导入成功！${llmApplied ? `模型：${updatedLlm.model || '已更新'}` : ''}${serverUrlsAdded.length > 0 ? ` · 已保存 ${serverUrlsAdded.length} 个远端服务端地址` : ''}`,
+      });
       return;
     }
 

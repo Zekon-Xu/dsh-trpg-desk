@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
     const NPCS_ENDPOINT = '/dsh-trpg/npcs';
     const PERCEIVED_ENDPOINT = '/dsh-trpg/perceived';
     const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
+    const CONFIG_EXPORT_ENDPOINT = '/dsh-trpg/config/export';
+    const CONFIG_IMPORT_ENDPOINT = '/dsh-trpg/config/import';
     const UPDATE_CHECK_ENDPOINT = '/dsh-trpg/update/check';
     const UPDATE_APPLY_ENDPOINT = '/dsh-trpg/update/apply';
     const VAULT_ENDPOINT = '/dsh-trpg/vault';
@@ -86,7 +88,7 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         'nav.label': '跑团台',
-        'page.eyebrow': '跑团台 v2.3 · 深度扮演视角隔离 · 活态世界 NPC 与全景导演',
+        'page.eyebrow': '跑团台 v2.3.1 · 深度扮演视角隔离 · 活态世界 NPC 与全景导演',
         'page.loading': '正在翻存档……',
         'page.errorTitle': '存档没翻出来',
         'page.badResponse': '存档返回的内容不是有效的 JSON。',
@@ -199,7 +201,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         'nav.label': 'TRPG Desk',
-        'page.eyebrow': 'TRPG Desk v2.3 · Deep Roleplay, NPC Board & Perspective Isolation',
+        'page.eyebrow': 'TRPG Desk v2.3.1 · Deep Roleplay, NPC Board & Perspective Isolation',
         'page.loading': 'Loading save…',
         'page.errorTitle': 'Could not load save',
         'page.badResponse': 'The endpoint did not return valid JSON.',
@@ -713,8 +715,11 @@ window.__ModuleLoader__.load({
       '.dt-iframe { width: 100%; height: 520px; border: 0; display: block; }',
       '.dt-model-btn { display: inline-flex; align-items: center; gap: 5px; border-color: var(--dsw-alias-border-selected); background: var(--trpg-layer-bg, var(--dsw-alias-bg-layer-1)); max-width: 100%; }',
       '.dt-model-btn-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 7px; font-size: 0.85em; border: 1px solid var(--dsw-alias-border-selected); color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-interactive-bg-active); white-space: nowrap; }',
-      '.dt-modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(4, 11, 20, 0.66); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 16px 12px; overflow-y: auto; }',
-      '.dt-modal { width: 100%; max-width: 680px; max-height: min(86vh, 820px); display: flex; flex-direction: column; border: 1px solid var(--dsw-alias-border-selected); border-radius: 14px; background: var(--trpg-layer-bg, var(--dsw-alias-bg-layer-1)); backdrop-filter: blur(14px); color: var(--dsw-alias-label-primary); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.38); overflow: hidden; }',
+      '.dt-modal-backdrop { position: fixed; inset: 0; z-index: 10050; background: rgba(4, 11, 20, 0.66); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 16px 12px; overflow-y: auto; }',
+      '.dt-modal { position: relative; z-index: 10051; width: 100%; max-width: 680px; max-height: min(86vh, 820px); display: flex; flex-direction: column; border: 1px solid var(--dsw-alias-border-selected); border-radius: 14px; background: var(--trpg-layer-bg, var(--dsw-alias-bg-layer-1)); backdrop-filter: blur(14px); color: var(--dsw-alias-label-primary); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.38); overflow: hidden; }',
+      '.dt-swipe-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }',
+      '.dt-swipe-row::-webkit-scrollbar { display: none; }',
+      '.dt-swipe-row > * { flex: 0 0 auto; white-space: nowrap; }',
       '.dt-modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 12px 16px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1); }',
       '.dt-modal-body { padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }',
       '.dt-modal-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--dsw-alias-border-l1); background: var(--trpg-card-bg, var(--dsw-alias-bg-base)); }',
@@ -737,30 +742,43 @@ window.__ModuleLoader__.load({
       '.dt-details { margin-top: 8px; }',
       '.dt-details > summary { cursor: pointer; font-size: 0.92em; color: var(--dsw-alias-label-secondary); }',
       '@media (max-width: 768px) {',
-      '  .dt-shell { padding: 16px 12px calc(24px + env(safe-area-inset-bottom, 0px)); }',
-      '  .dt-head { flex-direction: column; align-items: stretch; gap: 10px; }',
-      '  .dt-toptools { width: 100%; min-width: 0; }',
+      '  .dt-shell { padding: 14px 10px calc(24px + env(safe-area-inset-bottom, 0px)); }',
+      '  .dt-head { flex-direction: column; align-items: stretch; gap: 8px; }',
+      '  .dt-toptools { width: 100%; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding: 2px 0 4px; }',
+      '  .dt-toptools::-webkit-scrollbar { display: none; }',
+      '  .dt-toptools > * { flex: 0 0 auto; white-space: nowrap; }',
+      '  .dt-chip-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 4px; }',
+      '  .dt-chip-row::-webkit-scrollbar { display: none; }',
+      '  .dt-chip-row > * { flex: 0 0 auto; white-space: nowrap; }',
+      '  .dt-tags { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }',
+      '  .dt-tags::-webkit-scrollbar { display: none; }',
+      '  .dt-tags > * { flex: 0 0 auto; white-space: nowrap; }',
       '  .dt-deskbar { flex-direction: column; align-items: stretch; gap: 8px; }',
-      '  .dt-deskbar-pick { width: 100%; min-width: 0; }',
-      '  .dt-deskbar-pick .dt-select { flex: 1 1 auto; width: 100%; min-width: 0; }',
-      '  .dt-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; white-space: nowrap; scrollbar-width: none; gap: 6px; margin: 12px -4px 14px; padding: 2px 4px 8px; }',
+      '  .dt-deskbar-pick { width: 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }',
+      '  .dt-deskbar-pick::-webkit-scrollbar { display: none; }',
+      '  .dt-deskbar-pick > * { flex: 0 0 auto; white-space: nowrap; }',
+      '  .dt-deskbar-pick .dt-select { flex: 1 0 160px; min-width: 140px; }',
+      '  .dt-tabs { display: flex; flex-wrap: nowrap; align-items: center; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; white-space: nowrap; scrollbar-width: none; gap: 6px; margin: 10px -4px 12px; padding: 2px 4px 6px; }',
       '  .dt-tabs::-webkit-scrollbar { display: none; }',
-      '  .dt-tab { flex: 0 0 auto; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 8px 14px; touch-action: manipulation; }',
-      '  .dt-btn, .dt-choice-btn, .dt-choice-check, .dt-step-btn, .dt-preset, .dt-chip { min-height: 44px; touch-action: manipulation; }',
+      '  .dt-tab { flex: 0 0 auto; white-space: nowrap; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; padding: 7px 13px; touch-action: manipulation; }',
+      '  .dt-btn, .dt-choice-btn, .dt-choice-check, .dt-step-btn, .dt-preset, .dt-chip { min-height: 40px; touch-action: manipulation; }',
       '  .dt-input, .dt-select, .dt-textarea { font-size: 16px; min-height: 44px; max-width: 100%; }',
       '  .dt-cols, .dt-preset-grid, .dt-beats-grid { grid-template-columns: 1fr; }',
       '  .dt-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }',
       '  .dt-field-row { flex-direction: column; gap: 6px; }',
       '  .dt-field { flex: 1 1 auto; width: 100%; min-width: 0; }',
       '  .dt-attr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }',
-      '  .dt-card, .dt-roller-box { min-width: 0; max-width: 100%; padding: 16px 14px; }',
+      '  .dt-card, .dt-roller-box { min-width: 0; max-width: 100%; padding: 14px 12px; }',
       '  .dt-custom { flex-direction: column; align-items: stretch; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }',
       '  .dt-custom .dt-btn { width: 100%; }',
       '  .dt-iframe { height: 420px; }',
-      '  .dt-model-btn { flex: 1 1 auto; justify-content: center; overflow: hidden; text-overflow: ellipsis; }',
+      '  .dt-model-btn { flex: 0 0 auto; white-space: nowrap; justify-content: center; }',
       '  .dt-modal-backdrop { padding: 10px 8px calc(12px + env(safe-area-inset-bottom, 0px)); align-items: flex-end; }',
       '  .dt-modal { max-height: 90vh; border-radius: 14px; }',
       '  .dt-modal-head, .dt-modal-body, .dt-modal-foot { padding-left: 14px; padding-right: 14px; }',
+      '  .dt-modal-foot { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }',
+      '  .dt-modal-foot::-webkit-scrollbar { display: none; }',
+      '  .dt-modal-foot > * { flex: 0 0 auto; white-space: nowrap; }',
       '  .dt-think-opt, .dt-model-item { min-height: 44px; touch-action: manipulation; }',
       '}',
       '@media (max-width: 480px) {',
@@ -5174,7 +5192,7 @@ window.__ModuleLoader__.load({
     }
 
     function ModelConfigModal(props) {
-      const { open, modelCfg, busy, onClose, onRefresh, onSave } = props;
+      const { open, modelCfg, busy, onClose, onRefresh, onSave, onImportConfig, onExportConfig } = props;
       const saved = (modelCfg && modelCfg.saved) || { providerId: '', modelId: '', thinkingMode: 'off' };
       const providers = (modelCfg && Array.isArray(modelCfg.providers)) ? modelCfg.providers : [];
       const activeSession = (modelCfg && modelCfg.activeSession) || null;
@@ -5185,6 +5203,37 @@ window.__ModuleLoader__.load({
       const [thinkingMode, setThinkingMode] = useState(saved.thinkingMode || 'off');
       const [reasoningEffort, setReasoningEffort] = useState(saved.reasoningEffort || (saved.thinkingMode === 'off' ? 'off' : 'high'));
       const [showManual, setShowManual] = useState(false);
+      const [showPasteImport, setShowPasteImport] = useState(false);
+      const [pasteConfigText, setPasteConfigText] = useState('');
+      const [importBusy, setImportBusy] = useState(false);
+      const fileInputRef = React.useRef ? React.useRef(null) : { current: null };
+
+      async function handleFileSelected(ev) {
+        const file = ev && ev.target && ev.target.files && ev.target.files[0];
+        if (!file || typeof onImportConfig !== 'function') return;
+        setImportBusy(true);
+        try {
+          const textContent = await file.text();
+          await onImportConfig(textContent, file.name || 'config.json');
+        } finally {
+          setImportBusy(false);
+          if (ev && ev.target) ev.target.value = '';
+        }
+      }
+
+      async function handlePasteImport() {
+        if (!pasteConfigText.trim() || typeof onImportConfig !== 'function') return;
+        setImportBusy(true);
+        try {
+          const ok = await onImportConfig(pasteConfigText.trim(), 'pasted-config.json');
+          if (ok) {
+            setPasteConfigText('');
+            setShowPasteImport(false);
+          }
+        } finally {
+          setImportBusy(false);
+        }
+      }
 
       useEffect(() => {
         if (!open) return;
@@ -5275,6 +5324,59 @@ window.__ModuleLoader__.load({
           ),
 
           h('div', { className: 'dt-modal-body' },
+            h('section', null,
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' } },
+                h('span', { className: 'dt-kicker2' }, '一键上传导入 / 导出统一配置（dsh-trpg-config-v1 · cordis.patch.yml · 通用 JSON）'),
+                h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+                  h('input', {
+                    ref: fileInputRef,
+                    type: 'file',
+                    accept: '.json,.yml,.yaml,application/json,text/yaml,text/plain',
+                    style: { display: 'none' },
+                    onChange: handleFileSelected,
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs dt-primary',
+                    disabled: busy || importBusy,
+                    onClick: () => {
+                      if (fileInputRef && fileInputRef.current) fileInputRef.current.click();
+                    },
+                  }, importBusy ? '导入中……' : '📥 一键上传导入配置'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs',
+                    disabled: busy || importBusy,
+                    onClick: () => setShowPasteImport((v) => !v),
+                  }, showPasteImport ? '收起粘贴框' : '📋 粘贴配置 JSON'),
+                  typeof onExportConfig === 'function' ? h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs',
+                    disabled: busy || importBusy,
+                    onClick: onExportConfig,
+                  }, '📤 导出配置') : null,
+                ),
+              ),
+              showPasteImport ? h('div', { className: 'dt-stat-editor', style: { marginBottom: '8px' } },
+                h('textarea', {
+                  className: 'dt-input dt-textarea',
+                  rows: 4,
+                  value: pasteConfigText,
+                  placeholder: '粘贴 dsh-trpg-config-v1 JSON、{ "baseURL": "...", "apiKey": "...", "model": "..." } 或 cordis.patch.yml 内容……',
+                  disabled: importBusy,
+                  onChange: (e) => setPasteConfigText(e.target.value),
+                }),
+                h('div', { className: 'dt-toptools', style: { marginTop: '6px' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs dt-primary',
+                    disabled: importBusy || !pasteConfigText.trim(),
+                    onClick: handlePasteImport,
+                  }, importBusy ? '正在导入……' : '立即解析并导入'),
+                ),
+              ) : null,
+            ),
+
             h('section', null,
               h('div', { className: 'dt-kicker2' }, '一、深度思考与 reasoningEffort 档位控制'),
               isNativeFastModel ? h('div', { className: 'dt-banner dt-banner-good', style: { margin: '6px 0' } },
@@ -5826,19 +5928,49 @@ window.__ModuleLoader__.load({
     function DirectorPinModal(props) {
       const { open, defaultPinHint, busy, error, onSubmit, onClose } = props;
       const [pinInput, setPinInput] = useState('');
+      const [localErr, setLocalErr] = useState('');
+
+      useEffect(() => {
+        if (open) {
+          setPinInput('');
+          setLocalErr('');
+        }
+      }, [open]);
+
       if (!open) return null;
+
+      function handleConfirm(ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (busy) return;
+        const cleanPin = String(pinInput || '').trim();
+        if (!cleanPin) {
+          setLocalErr('请先输入导演模式密码（默认 trpg2026）。');
+          return;
+        }
+        setLocalErr('');
+        onSubmit(cleanPin);
+      }
+
+      const displayError = localErr || error;
+
       return h('div', {
         className: 'dt-modal-backdrop',
         role: 'presentation',
-        onClick: (ev) => { if (ev.target === ev.currentTarget) onClose(); },
+        onClick: (ev) => { if (ev.target === ev.currentTarget && !busy) onClose(); },
       },
-        h('div', { className: 'dt-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '解锁导演模式' },
+        h('form', {
+          className: 'dt-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '解锁导演模式',
+          onSubmit: handleConfirm,
+        },
           h('div', { className: 'dt-modal-head' },
             h('div', null,
               h('div', { className: 'dt-kicker2' }, '全知视角权限验证（默认严格游玩模式防止剧透）'),
               h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '🔒 解锁导演模式'),
             ),
-            h('button', { type: 'button', className: 'dt-btn', onClick: onClose }, '关闭'),
+            h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onClose }, '关闭'),
           ),
           h('div', { className: 'dt-modal-body' },
             h('p', { className: 'dt-label', style: { lineHeight: 1.6 } },
@@ -5848,25 +5980,24 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'password',
                 className: 'dt-input',
+                autoFocus: true,
+                autoComplete: 'current-password',
                 value: pinInput,
                 placeholder: '请输入导演模式 PIN 密码（默认 trpg2026）',
                 disabled: busy,
-                onChange: (e) => setPinInput(e.target.value),
-                onKeyDown: (e) => {
-                  if (e.key === 'Enter' && pinInput.trim()) onSubmit(pinInput.trim());
-                },
+                onChange: (e) => { setPinInput(e.target.value); if (localErr) setLocalErr(''); },
               }),
             ),
-            error ? h('div', { className: 'dt-banner', role: 'alert' }, error) : null,
+            displayError ? h('div', { className: 'dt-banner', role: 'alert', style: { borderColor: 'var(--dsw-alias-state-error-primary, #ef4444)', color: 'var(--dsw-alias-state-error-primary, #ef4444)' } }, `❌ ${displayError}`) : null,
           ),
           h('div', { className: 'dt-modal-foot' },
-            h('button', { type: 'button', className: 'dt-btn', onClick: onClose }, '保持游玩模式'),
+            h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onClose }, '保持游玩模式'),
             h('button', {
-              type: 'button',
+              type: 'submit',
+              'data-action': 'director-pin-confirm',
               className: 'dt-btn dt-primary',
-              disabled: busy || !pinInput.trim(),
-              onClick: () => onSubmit(pinInput.trim()),
-            }, busy ? '校验中……' : '🔓 验证并进入导演模式'),
+              disabled: busy,
+            }, busy ? '校验中……' : '🔓 确认解锁'),
           ),
         ),
       );
@@ -6107,17 +6238,67 @@ window.__ModuleLoader__.load({
           });
           let data = null;
           try { data = await res.json(); } catch (_e) { data = null; }
-          if (!res.ok) throw new Error((data && (data.message || data.error)) || '密码验证失败');
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || '密码错误（默认 trpg2026）');
           setDirectorToken(data.directorToken || '');
           setViewMode('director');
           setDirectorModalOpen(false);
           if (data && data.state) setState(data.state);
-          showToast((data && data.message) || '🔓 已切换至导演模式（全知视角）');
+          showToast('🔓 已进入导演模式');
           triggerRefresh(false);
         } catch (err) {
-          setDirectorAuthErr(err && err.message ? err.message : '密码错误');
+          const errText = err && err.message ? err.message : '密码错误';
+          setDirectorAuthErr(errText);
+          showToast(`❌ 密码错误：${errText}`);
         } finally {
           setDirectorAuthBusy(false);
+        }
+      }
+
+      async function importUnifiedConfigFromText(contentText, filename) {
+        try {
+          const res = await fetch(CONFIG_IMPORT_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'import-config',
+            },
+            body: JSON.stringify({ content: contentText, filename: filename || 'config.json' }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.modelConfig) setModelCfg(data.modelConfig);
+          showToast((data && data.summary) || '✅ 配置已一键导入并生效！');
+          triggerRefresh(true);
+          return true;
+        } catch (err) {
+          showToast(`❌ 导入配置失败：${err && err.message ? err.message : String(err)}`);
+          return false;
+        }
+      }
+
+      async function exportUnifiedConfigDownload() {
+        try {
+          const res = await fetch(CONFIG_EXPORT_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok || !data) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          const textOut = `${JSON.stringify(data, null, 2)}\n`;
+          if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+            const blob = new Blob([textOut], { type: 'application/json;charset=utf-8' });
+            const href = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = href;
+            a.download = `dsh-trpg-config-v1-${new Date().toISOString().slice(0, 10)}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(href), 1500);
+          }
+          showToast('📤 已导出 dsh-trpg-config-v1 配置文件！');
+        } catch (err) {
+          showToast(`❌ 导出配置失败：${err && err.message ? err.message : String(err)}`);
         }
       }
 
@@ -6769,6 +6950,8 @@ window.__ModuleLoader__.load({
               onClose: () => setModelModalOpen(false),
               onRefresh: refreshModelConfig,
               onSave: saveModelConfig,
+              onImportConfig: importUnifiedConfigFromText,
+              onExportConfig: exportUnifiedConfigDownload,
             }),
           ),
         );
@@ -6783,8 +6966,8 @@ window.__ModuleLoader__.load({
             h('header', { className: 'dt-head' },
               h('div', null,
                 h('div', { className: 'dt-eyebrow' }, tr('page.eyebrow')),
-                h('h1', { className: 'dt-title' }, '欢迎来到跑团台 v2.1'),
-                h('div', { className: 'dt-episode' }, '默认主推《云津问剑录》，提供 21+ 套跨题材标准剧本、选项优先零打字 AI 创世与离线云端无缝续接。'),
+                h('h1', { className: 'dt-title' }, '欢迎来到跑团台 v2.3.1'),
+                h('div', { className: 'dt-episode' }, '默认主推《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》，提供 28 套标准剧本、活态世界 NPC 与云端多槽位存档库。'),
               ),
               h('div', { className: 'dt-toptools' },
                 h('button', {
@@ -6797,6 +6980,11 @@ window.__ModuleLoader__.load({
                   className: `dt-btn${tab === 'mp' ? ' dt-primary' : ''}`,
                   onClick: () => setTab('mp'),
                 }, '多人联机参团'),
+                h('button', {
+                  type: 'button',
+                  className: `dt-btn${updateInfo && updateInfo.hasUpdate ? ' dt-primary' : ''}`,
+                  onClick: () => { setUpdateModalOpen(true); if (!updateInfo) checkForPluginUpdate(); },
+                }, updateInfo && updateInfo.hasUpdate ? `🔄 更新 v${updateInfo.latestVersion}` : '🔄 更新'),
                 h('button', { type: 'button', className: 'dt-btn', onClick: () => setAppearanceOpen(true) }, '🎨 外观'),
                 h(ModelConfigButton, { modelCfg, onClick: () => setModelModalOpen(true) }),
                 h('button', { type: 'button', className: 'dt-btn', onClick: goBack }, tr('page.back')),
@@ -6828,6 +7016,17 @@ window.__ModuleLoader__.load({
                 onDeleteCampaign: deleteCampaignById,
               }),
             h(AppearanceModal, { open: appearanceOpen, appearance, onChange: setAppearance, onToast: showToast, onClose: () => setAppearanceOpen(false) }),
+            h(UpdateModal, {
+              open: updateModalOpen,
+              updateInfo,
+              checking: updateChecking,
+              applying: updateApplying,
+              result: updateResult,
+              error: updateErr,
+              onCheck: checkForPluginUpdate,
+              onApply: runPluginUpdate,
+              onClose: () => setUpdateModalOpen(false),
+            }),
             h(ModelConfigModal, {
               open: modelModalOpen,
               modelCfg,
@@ -6835,6 +7034,8 @@ window.__ModuleLoader__.load({
               onClose: () => setModelModalOpen(false),
               onRefresh: refreshModelConfig,
               onSave: saveModelConfig,
+              onImportConfig: importUnifiedConfigFromText,
+              onExportConfig: exportUnifiedConfigDownload,
             }),
             h('div', { className: 'dt-fontcredit' }, tr('page.fontcredit')),
           ),
@@ -7004,7 +7205,7 @@ window.__ModuleLoader__.load({
                   if (viewMode === 'director') lockToPlayerMode();
                   else { setDirectorAuthErr(''); setDirectorModalOpen(true); }
                 },
-              }, viewMode === 'director' ? '🎭 切回游玩模式' : '🔒 导演模式'),
+              }, viewMode === 'director' ? '🔓 导演模式' : '🎭 游玩模式 · 🔒'),
               h('button', {
                 type: 'button',
                 className: `dt-btn${updateInfo && updateInfo.hasUpdate ? ' dt-primary' : ''}`,
@@ -7175,6 +7376,8 @@ window.__ModuleLoader__.load({
             onClose: () => setModelModalOpen(false),
             onRefresh: refreshModelConfig,
             onSave: saveModelConfig,
+            onImportConfig: importUnifiedConfigFromText,
+            onExportConfig: exportUnifiedConfigDownload,
           }),
           h('div', { className: 'dt-footer' }, tr('page.note')),
           h('div', { className: 'dt-fontcredit' }, tr('page.fontcredit')),

@@ -405,6 +405,8 @@ export function createMultiplayerHost(options) {
     }
     const base = {
       serverUrl: raw && typeof raw.serverUrl === 'string' ? raw.serverUrl.trim() : '',
+      lanUrl: raw && typeof raw.lanUrl === 'string' ? raw.lanUrl.trim() : '',
+      publicUrl: raw && typeof raw.publicUrl === 'string' ? raw.publicUrl.trim() : '',
       nickname: raw && typeof raw.nickname === 'string' ? raw.nickname.trim().slice(0, 40) : '',
       clientId: raw && typeof raw.clientId === 'string' && raw.clientId.trim()
         ? raw.clientId.trim()
@@ -1094,6 +1096,27 @@ export function createMultiplayerHost(options) {
   /* ------------------------------------------------------------------------ */
   /* 对外业务方法                                                               */
   /* ------------------------------------------------------------------------ */
+
+  function saveServerUrls({ activeUrl, lanUrl, publicUrl } = {}) {
+    if (typeof lanUrl === 'string') {
+      config.lanUrl = lanUrl.trim() ? normalizeServerUrl(lanUrl) : '';
+    }
+    if (typeof publicUrl === 'string') {
+      config.publicUrl = publicUrl.trim() ? normalizeServerUrl(publicUrl) : '';
+    }
+    const chosen = typeof activeUrl === 'string' && activeUrl.trim()
+      ? normalizeServerUrl(activeUrl)
+      : (config.lanUrl || config.publicUrl || '');
+    if (chosen) {
+      config.serverUrl = chosen;
+    }
+    persistConfig();
+    return {
+      serverUrl: config.serverUrl,
+      lanUrl: config.lanUrl || '',
+      publicUrl: config.publicUrl || '',
+    };
+  }
 
   async function connectServer({ serverUrl, nickname, autoSync = true, autoSyncOnBoot, autoSyncSolo } = {}) {
     if (typeof nickname === 'string' && nickname.trim()) {
@@ -1853,6 +1876,8 @@ export function createMultiplayerHost(options) {
     return {
       ok: true,
       serverUrl: config.serverUrl,
+      lanUrl: config.lanUrl || '',
+      publicUrl: config.publicUrl || '',
       nickname: config.nickname,
       clientId: config.clientId,
       connected: Boolean(config.serverUrl && !offlineDetached),
@@ -1905,6 +1930,7 @@ export function createMultiplayerHost(options) {
 
   return {
     getStatus,
+    saveServerUrls,
     connectServer,
     syncHandshake,
     reconnectAndSync,

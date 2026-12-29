@@ -1,5 +1,5 @@
 /**
- * TRPG Desk Desktop v2.3.0 — One-Click GitHub Online Self-Updater (updater.mjs)
+ * TRPG Desk Desktop v2.3.1 — One-Click GitHub Online Self-Updater (updater.mjs)
  *
  * Pure zero-dependency Node.js module:
  *   - Checks https://api.github.com/repos/Zekon-Xu/dsh-trpg-desk/releases/latest
@@ -124,7 +124,7 @@ function httpGetBufferOnce(urlString, options = {}) {
     const proxyUrl = resolveProxyUrl(parsed);
 
     const headers = {
-      'User-Agent': `TRPGDesk-Desktop/${options.currentVersion || '2.3.0'}`,
+      'User-Agent': `TRPGDesk-Desktop/${options.currentVersion || '2.3.1'}`,
       ...(options.headers || {}),
     };
 
@@ -234,7 +234,7 @@ function selectDesktopAssetForPlatform(assets, platform = process.platform) {
 }
 
 export async function checkDesktopUpdate(options = {}) {
-  const currentVersion = normalizeVersionTag(options.currentVersion || '2.3.0');
+  const currentVersion = normalizeVersionTag(options.currentVersion || '2.3.1');
   const repo = (options.repo || process.env.TRPG_UPDATE_REPO || DEFAULT_UPDATE_REPO).trim();
   const apiUrl = options.apiUrl
     || process.env.TRPG_UPDATE_API_URL
@@ -382,7 +382,7 @@ export function extractZipBufferSafe(zipBuf, destDir) {
 }
 
 export async function applyDesktopUpdate(options = {}) {
-  const currentVersion = normalizeVersionTag(options.currentVersion || '2.3.0');
+  const currentVersion = normalizeVersionTag(options.currentVersion || '2.3.1');
   const check = options.checkResult || await checkDesktopUpdate({
     currentVersion,
     repo: options.repo,

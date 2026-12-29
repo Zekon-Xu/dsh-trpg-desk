@@ -223,6 +223,8 @@ export const MAP_ENDPOINT = '/dsh-trpg/map';
 export const NPCS_ENDPOINT = '/dsh-trpg/npcs';
 export const PERCEIVED_ENDPOINT = '/dsh-trpg/perceived';
 export const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
+export const CONFIG_EXPORT_ENDPOINT = '/dsh-trpg/config/export';
+export const CONFIG_IMPORT_ENDPOINT = '/dsh-trpg/config/import';
 export const UPDATE_CHECK_ENDPOINT = '/dsh-trpg/update/check';
 export const UPDATE_APPLY_ENDPOINT = '/dsh-trpg/update/apply';
 export const VAULT_ENDPOINT = '/dsh-trpg/vault';
@@ -2669,7 +2671,8 @@ export function apply(ctx, config = {}) {
           return;
         }
 
-        const verified = verifyDirectorPin(state, body.pin);
+        const candidatePin = body.pin !== undefined ? body.pin : body.password;
+        const verified = verifyDirectorPin(state, candidatePin);
         if (!verified || verified.ok !== true) {
           sendJson(res, 403, {
             ok: false,
@@ -3057,6 +3060,88 @@ export function apply(ctx, config = {}) {
         sendJson(res, 400, {
           ok: false,
           code: (error && error.code) || 'VAULT_DELETE_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CONFIG_EXPORT_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET');
+          sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: '只能 GET。' });
+          return;
+        }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const includeKeys = url.searchParams.get('includeKeys') === '1';
+        const mpSt = mpHost.getStatus();
+        const exported = await modelConfig.exportUnifiedConfig({
+          serverInfo: {
+            serverUrl: mpSt.serverUrl || '',
+            lanUrl: mpSt.lanUrl || '',
+            publicUrl: mpSt.publicUrl || '',
+          },
+          includeKeys,
+        });
+        sendJson(res, 200, exported);
+      } catch (error) {
+        sendJson(res, 500, {
+          ok: false,
+          code: (error && error.code) || 'CONFIG_EXPORT_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CONFIG_IMPORT_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'import-config')) return;
+        let body;
+        try {
+          body = await readJsonBody(req, 512 * 1024);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const rawInput = body.config !== undefined ? body.config : (body.content !== undefined ? body.content : body);
+        const imported = modelConfig.importUnifiedConfig(rawInput, typeof body.filename === 'string' ? body.filename : '');
+        let serverSaved = null;
+        if (imported.server && (imported.server.activeUrl || imported.server.lanUrl || imported.server.publicUrl)) {
+          try {
+            serverSaved = mpHost.saveServerUrls(imported.server);
+          } catch {
+            serverSaved = null;
+          }
+        }
+        const currentAgent = findCurrentAgent();
+        if (currentAgent) {
+          await modelConfig.applyModelAndThinkingConfig(currentAgent);
+        }
+        const fullModelCfg = await modelConfig.getFullStatus(currentAgent);
+        sendJson(res, 200, {
+          ok: true,
+          formatDetected: imported.formatDetected,
+          summary: `✅ 已导入配置（${imported.formatDetected} · ${imported.saved.providerId || '自动'}/${imported.saved.modelId || '自动'}${serverSaved && serverSaved.serverUrl ? ` · 服务器 ${serverSaved.serverUrl}` : ''}）`,
+          modelConfig: fullModelCfg,
+          server: serverSaved,
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          ok: false,
+          code: (error && error.code) || 'CONFIG_IMPORT_FAILED',
           message: error && error.message ? error.message : String(error),
         });
       }

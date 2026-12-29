@@ -1059,6 +1059,189 @@ export class LlmConfigStore {
 
     return this.getFullModalPayload();
   }
+
+  /**
+   * Export unified `dsh-trpg-config-v1` JSON bundle for 1-click import on Android APK / Desktop / Plugin.
+   */
+  exportPortableConfig(options = {}) {
+    const eff = this.getEffectiveConfig();
+    const cat = this.getDiscoveredCatalog();
+    const activeProv = eff.dshProviderId
+      ? cat.providers.find((p) => p.id === eff.dshProviderId)
+      : null;
+
+    const savedKeys = {
+      ...(this.config.savedKeysByPreset && typeof this.config.savedKeysByPreset === 'object'
+        ? this.config.savedKeysByPreset
+        : {}),
+    };
+    if (eff.apiKey) {
+      const slot = eff.dshProviderId ? `dsh:${eff.dshProviderId}` : (eff.providerPreset || 'deepseek');
+      if (!savedKeys[slot]) savedKeys[slot] = eff.apiKey;
+    }
+
+    const redact = options.redactKeys === true;
+    const finalSavedKeys = {};
+    for (const [k, v] of Object.entries(savedKeys)) {
+      if (typeof v === 'string' && v.trim()) {
+        finalSavedKeys[k] = redact ? maskApiKey(v) : v;
+      }
+    }
+
+    const modelsList = activeProv && Array.isArray(activeProv.models) && activeProv.models.length
+      ? activeProv.models.map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+          ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+          ...(m.supportsThinking ? { supportsThinking: true, reasoningEfforts: m.reasoningEfforts || { low: 'low', high: 'high', max: 'max', off: null } } : {}),
+        }))
+      : [{ id: eff.model, name: eff.model }];
+
+    return {
+      format: 'dsh-trpg-config-v1',
+      exportedAt: new Date().toISOString(),
+      llm: {
+        providerPreset: eff.providerPreset || (eff.dshProviderId ? 'custom' : 'deepseek'),
+        dshProviderId: eff.dshProviderId || '',
+        providerName: activeProv ? (activeProv.label || activeProv.id) : (eff.providerPreset || 'Custom Gateway'),
+        baseURL: eff.baseUrl,
+        apiKey: redact ? maskApiKey(eff.apiKey || '') : (eff.apiKey || ''),
+        model: eff.model,
+        models: modelsList,
+        thinkingMode: eff.thinkingMode || 'off',
+        reasoningEffort: eff.reasoningEffort || 'off',
+        thinkingFormat: eff.thinkingFormat || 'deepseek',
+        savedKeysByPreset: finalSavedKeys,
+      },
+      ...(options.serverUrls ? { server: options.serverUrls } : {}),
+    };
+  }
+
+  /**
+   * Import unified `dsh-trpg-config-v1` JSON, flat `{ baseURL, apiKey, model }` JSON,
+   * OR raw `cordis.patch.yml` YAML seamlessly!
+   */
+  importPortableConfig(rawInput) {
+    let payload = rawInput;
+    if (typeof rawInput === 'string') {
+      const trimmed = rawInput.trim();
+      if (!trimmed) {
+        const err = new Error('导入的配置内容为空。');
+        err.status = 400;
+        err.code = 'EMPTY_CONFIG';
+        throw err;
+      }
+      if (trimmed.startsWith('{')) {
+        try {
+          payload = JSON.parse(trimmed);
+        } catch {
+          const err = new Error('配置文件 JSON 解析失败，请检查格式。');
+          err.status = 400;
+          err.code = 'INVALID_CONFIG_JSON';
+          throw err;
+        }
+      } else {
+        return { format: 'cordis-yaml', ...this.importCordisYaml(trimmed, { applyDefault: true }) };
+      }
+    }
+
+    if (payload && typeof payload === 'object') {
+      if (typeof payload.yaml === 'string' && payload.yaml.trim()) {
+        return { format: 'cordis-yaml', ...this.importCordisYaml(payload.yaml, { applyDefault: true }) };
+      }
+      if (typeof payload.rawText === 'string' && payload.rawText.trim()) {
+        return this.importPortableConfig(payload.rawText);
+      }
+      if (typeof payload.jsonText === 'string' && payload.jsonText.trim()) {
+        return this.importPortableConfig(payload.jsonText);
+      }
+    }
+
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      const err = new Error('导入配置格式无效（需为 dsh-trpg-config-v1 JSON、扁平 JSON 或 cordis.patch.yml）。');
+      err.status = 400;
+      err.code = 'INVALID_CONFIG_OBJECT';
+      throw err;
+    }
+
+    const llm = (payload.llm && typeof payload.llm === 'object') ? payload.llm : payload;
+    const baseUrl = normalizeBaseUrl(llm.baseURL || llm.baseUrl || '');
+    const model = typeof llm.model === 'string' && llm.model.trim() ? llm.model.trim() : '';
+    const dshProviderId = typeof llm.dshProviderId === 'string' ? llm.dshProviderId.trim() : '';
+    const providerPreset = typeof llm.providerPreset === 'string' && llm.providerPreset.trim()
+      ? llm.providerPreset.trim()
+      : (dshProviderId ? 'custom' : 'deepseek');
+    const thinkingMode = llm.thinkingMode === 'on' ? 'on' : 'off';
+    const reasoningEffort = typeof llm.reasoningEffort === 'string' ? llm.reasoningEffort.trim() : (thinkingMode === 'on' ? 'low' : 'off');
+    const thinkingFormat = typeof llm.thinkingFormat === 'string' && llm.thinkingFormat.trim()
+      ? llm.thinkingFormat.trim()
+      : 'deepseek';
+
+    const rawModels = Array.isArray(llm.models) ? llm.models : [];
+    if (dshProviderId && rawModels.length > 0) {
+      const normalizedModels = rawModels
+        .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && m.id.trim())
+        .map((m) => {
+          const hasEff = Boolean(m.reasoningEfforts && typeof m.reasoningEfforts === 'object') || m.supportsThinking === true;
+          return {
+            id: m.id.trim(),
+            name: (typeof m.name === 'string' && m.name.trim()) ? m.name.trim() : m.id.trim(),
+            label: (typeof m.label === 'string' && m.label.trim()) ? m.label.trim() : ((typeof m.name === 'string' && m.name.trim()) ? m.name.trim() : m.id.trim()),
+            contextWindow: Number.isFinite(Number(m.contextWindow)) ? Number(m.contextWindow) : null,
+            maxTokens: Number.isFinite(Number(m.maxTokens)) ? Number(m.maxTokens) : null,
+            input: Array.isArray(m.input) ? m.input.map(String) : ['text'],
+            supportsThinking: hasEff,
+            reasoningEfforts: hasEff ? (m.reasoningEfforts || { low: 'low', high: 'high', max: 'max', off: null }) : null,
+            efforts: hasEff ? ['off', 'low', 'high', 'max'] : ['off'],
+          };
+        });
+
+      if (normalizedModels.length > 0) {
+        const existingProviders = Array.isArray(this.importedBundle?.providers) ? this.importedBundle.providers.slice() : [];
+        const provEntry = {
+          id: dshProviderId,
+          label: (typeof llm.providerName === 'string' && llm.providerName.trim()) ? llm.providerName.trim() : dshProviderId,
+          profileName: 'imported-config',
+          api: 'openai-completions',
+          baseUrl,
+          apiKeyEnv: '',
+          thinkingFormat,
+          models: normalizedModels,
+        };
+        const idx = existingProviders.findIndex((p) => p && p.id === dshProviderId);
+        if (idx >= 0) existingProviders[idx] = provEntry;
+        else existingProviders.push(provEntry);
+
+        this.importedBundle = {
+          importedAt: new Date().toISOString(),
+          agentDefault: { provider: dshProviderId, model: model || normalizedModels[0].id, reasoningEffort: null },
+          providers: existingProviders,
+          suppressedProviders: Array.isArray(this.importedBundle?.suppressedProviders) ? this.importedBundle.suppressedProviders : [],
+        };
+        safeWriteJson(this.importedYamlPath, this.importedBundle);
+      }
+    }
+
+    const updated = this.updateConfig({
+      providerPreset,
+      dshProviderId,
+      baseUrl,
+      apiKey: typeof llm.apiKey === 'string' ? llm.apiKey : undefined,
+      savedKeysByPreset: (llm.savedKeysByPreset && typeof llm.savedKeysByPreset === 'object') ? llm.savedKeysByPreset : undefined,
+      model: model || undefined,
+      thinkingMode,
+      reasoningEffort,
+      thinkingFormat,
+    });
+
+    return {
+      format: payload.format || 'dsh-trpg-config-v1',
+      modelCount: rawModels.length || 1,
+      server: (payload.server && typeof payload.server === 'object') ? payload.server : null,
+      config: updated,
+    };
+  }
 }
 
 /**

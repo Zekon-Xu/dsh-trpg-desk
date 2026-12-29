@@ -21,7 +21,7 @@ import { verifyDirectorPin, DEFAULT_DIRECTOR_PIN } from './engine-core/director-
 import * as worldPresetsModule from './engine-core/world-presets.js';
 
 export const SERVICE_NAME = 'dsh-trpg-server';
-export const SERVICE_VERSION = '2.3.0';
+export const SERVICE_VERSION = '2.3.1';
 export const SUBPATH_PREFIX = '/trpg-hub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -520,6 +520,49 @@ export function createTrpgServer(options = {}) {
       sendJson(res, 200, {
         ok: true,
         ...payload,
+      });
+      return;
+    }
+
+    // GET /api/llm-config/export (Export unified `dsh-trpg-config-v1` JSON — requires Admin/LAN or Director PIN)
+    if (req.method === 'GET' && pathname === '/api/llm-config/export') {
+      const dirPin = extractDirectorPin(req, urlObj);
+      const dirPinOk = Boolean(dirPin) && safeCompareStrings(dirPin, DEFAULT_DIRECTOR_PIN);
+      if (!isAdminAuthorized(req, urlObj) && !dirPinOk) {
+        const err = new Error('导出含密钥配置需要管理员口令（x-admin-pin）、导演密码或局域网直连。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      const redactKeys = urlObj.searchParams.get('redactKeys') === '1';
+      const exported = llmStore.exportPortableConfig({
+        redactKeys,
+        serverUrls: {
+          activeUrl: `http://${req.headers.host || '127.0.0.1:19680'}`,
+        },
+      });
+      sendJson(res, 200, exported, {
+        'Content-Disposition': 'attachment; filename="trpg-config-v1.json"',
+      });
+      return;
+    }
+
+    // POST /api/llm-config/import (One-click import `dsh-trpg-config-v1` JSON, flat JSON, or `cordis.patch.yml`)
+    if (req.method === 'POST' && pathname === '/api/llm-config/import') {
+      const body = await readJsonBody(req);
+      const dirPin = extractDirectorPin(req, urlObj, body);
+      const dirPinOk = Boolean(dirPin) && safeCompareStrings(dirPin, DEFAULT_DIRECTOR_PIN);
+      if (adminPin && !isAdminAuthorized(req, urlObj, body) && !dirPinOk) {
+        const err = new Error('导入模型配置需要管理员口令（x-admin-pin）或导演密码。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      const imported = llmStore.importPortableConfig(body);
+      sendJson(res, 200, {
+        ok: true,
+        imported,
+        ...llmStore.getFullModalPayload(),
       });
       return;
     }

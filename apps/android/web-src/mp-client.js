@@ -54,6 +54,8 @@ export function createMultiplayerClient(callbacks = {}) {
   const saved = storageGetJson(MP_STORAGE_KEY, null) || {};
   const state = {
     serverUrl: normalizeServerUrl(saved.serverUrl || ''),
+    lanUrl: normalizeServerUrl(saved.lanUrl || ''),
+    publicUrl: normalizeServerUrl(saved.publicUrl || ''),
     nickname: String(saved.nickname || '移动端旅人').trim() || '移动端旅人',
     clientId: saved.clientId || makeClientId(),
     connectedHealth: null,
@@ -77,11 +79,23 @@ export function createMultiplayerClient(callbacks = {}) {
   function persist() {
     storageSetJson(MP_STORAGE_KEY, {
       serverUrl: state.serverUrl,
+      lanUrl: state.lanUrl,
+      publicUrl: state.publicUrl,
       nickname: state.nickname,
       clientId: state.clientId,
       activeRoom: state.activeRoom,
       offlineDetached: state.offlineDetached,
     });
+  }
+
+  function saveImportedServerUrls({ lanUrl = '', publicUrl = '', activeUrl = '' } = {}) {
+    if (lanUrl) state.lanUrl = normalizeServerUrl(lanUrl);
+    if (publicUrl) state.publicUrl = normalizeServerUrl(publicUrl);
+    const chosen = normalizeServerUrl(activeUrl || lanUrl || publicUrl || state.serverUrl);
+    if (chosen) state.serverUrl = chosen;
+    persist();
+    emitUpdate('server-urls-imported');
+    return getSnapshot();
   }
 
   function emitUpdate(reason = 'updated') {
@@ -885,6 +899,7 @@ export function createMultiplayerClient(callbacks = {}) {
 
   return {
     getSnapshot,
+    saveImportedServerUrls,
     testAndConnect,
     performSyncHandshake,
     reconnectAndSyncNow,

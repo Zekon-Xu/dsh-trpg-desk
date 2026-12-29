@@ -1092,7 +1092,7 @@ body[data-embed="1"] .topbar { padding: 7px 10px; margin-bottom: 10px; }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* Mobile Portrait Touch & GPU Responsive Adaptation */
+/* Mobile Portrait Multi-Row (分行) + Horizontal Swipe Strips (左右滑动展示) */
 @media (max-width: 920px) {
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inspector-grid, .claim-grid { grid-template-columns: 1fr; }
@@ -1104,7 +1104,73 @@ body[data-embed="1"] .topbar { padding: 7px 10px; margin-bottom: 10px; }
   .hud-card, .topbar { backdrop-filter: none; -webkit-backdrop-filter: none; }
   .app-shell { padding: 8px 10px calc(30px + env(safe-area-inset-bottom, 0px)); }
   .hud-input, .hud-select, .hud-textarea { font-size: 16px; }
-  .trpg-tab, .btn { min-height: 42px; }
+
+  /* Clean 3-tier Topbar: Row 1 Brand, Row 2 Mode Switch (swipeable), Row 3 Actions (swipeable) */
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+    padding: 9px 10px;
+  }
+  .mode-switch,
+  .topbar-actions,
+  .play-header-tools,
+  .forge-hero-actions,
+  .chip-bar,
+  .toolbar,
+  .quick-rooms,
+  .roster-strip,
+  .row-actions,
+  .trpg-tabs {
+    display: flex;
+    flex-wrap: nowrap !important;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    width: 100%;
+    padding-bottom: 2px;
+  }
+  .mode-switch::-webkit-scrollbar,
+  .topbar-actions::-webkit-scrollbar,
+  .play-header-tools::-webkit-scrollbar,
+  .forge-hero-actions::-webkit-scrollbar,
+  .chip-bar::-webkit-scrollbar,
+  .toolbar::-webkit-scrollbar,
+  .quick-rooms::-webkit-scrollbar,
+  .roster-strip::-webkit-scrollbar,
+  .row-actions::-webkit-scrollbar,
+  .trpg-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mode-switch > *,
+  .topbar-actions > *,
+  .play-header-tools > *,
+  .forge-hero-actions > *,
+  .chip-bar > *,
+  .toolbar > *,
+  .quick-rooms > *,
+  .roster-strip > *,
+  .row-actions > *,
+  .trpg-tabs > * {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .play-header-top,
+  .section-header,
+  .forge-hero {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .trpg-tab { min-height: 40px; padding: 6px 12px; }
+  .btn { min-height: 38px; padding: 6px 11px; }
+  .btn-sm { min-height: 36px; padding: 5px 10px; }
+  .filter-chip { min-height: 34px; display: inline-flex; align-items: center; padding: 4px 11px; }
 }
 
 @media (max-width: 600px) {

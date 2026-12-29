@@ -193,15 +193,15 @@ public final class TrpgNativeBridge {
         try {
             JSONObject info = new JSONObject();
             info.put("packageName", activity.getPackageName());
-            info.put("versionName", "2.3.0");
-            info.put("versionCode", 20300);
+            info.put("versionName", "2.3.1");
+            info.put("versionCode", 20301);
             info.put("platform", "android");
             info.put("sdkInt", Build.VERSION.SDK_INT);
             info.put("manufacturer", Build.MANUFACTURER);
             info.put("model", Build.MODEL);
             return info.toString();
         } catch (Exception e) {
-            return "{\"platform\":\"android\",\"versionName\":\"2.3.0\"}";
+            return "{\"platform\":\"android\",\"versionName\":\"2.3.1\"}";
         }
     }
 
@@ -667,6 +667,12 @@ public final class TrpgNativeBridge {
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":" + jsQuote(e.getMessage() == null ? "INSTALL_FAILED" : e.getMessage()) + "}";
         }
+    }
+
+    @JavascriptInterface
+    public String pickConfigFile() {
+        activity.runOnUiThread(activity::requestPickConfigFile);
+        return "{\"ok\":true}";
     }
 
     @JavascriptInterface

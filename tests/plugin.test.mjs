@@ -542,7 +542,7 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
   const hudPkg = JSON.parse(fs.readFileSync(path.join(PKG_HUD, 'package.json'), 'utf8'));
 
   assert.equal(trpgPkg.name, '@local/dsh-trpg-desk');
-  assert.equal(trpgPkg.version, '2.3.0');
+  assert.equal(trpgPkg.version, '2.3.1');
   assert.equal(trpgPkg.engines.dsh, '>=0.3.0-rc.2 <0.5.0');
   assert.ok(trpgPkg.files.includes('model-config.js'), 'dsh-trpg-desk must bundle model-config.js');
   assert.ok(trpgPkg.files.includes('updater.js'), 'dsh-trpg-desk must bundle updater.js');
@@ -2719,9 +2719,16 @@ test('v2.3.0 Director Mode PIN auth (trpg2026), strict Play Mode perspective iso
     const newPinRes = await harness.requestJson('/dsh-trpg/director-auth', {
       method: 'POST',
       headers: { 'x-dsh-trpg-action': 'director-auth' },
-      body: { subAction: 'unlock', pin: 'secret99' },
+      body: { subAction: 'unlock', password: 'secret99' },
     });
     assert.equal(newPinRes.status, 200);
+
+    // 14.4b Static client.js regression checks for Director PIN modal confirm UX (v2.3.1)
+    const clientSrc = fs.readFileSync(path.join(PKG_TRPG, 'client.js'), 'utf8');
+    assert.match(clientSrc, /'data-action':\s*'director-pin-confirm'/, 'Director PIN confirm button must carry data-action');
+    assert.match(clientSrc, /onSubmit:\s*handleConfirm/, 'DirectorPinModal must submit via native <form> onSubmit');
+    assert.match(clientSrc, /\.dt-modal-backdrop\s*\{[^}]*z-index:\s*10050/, 'Modal backdrop z-index must sit above host chrome');
+    assert.ok(clientSrc.includes('🔓 已进入导演模式') && clientSrc.includes('❌ 密码错误'), 'Director PIN must emit clear success/error toast');
 
     // 14.5 Dual-layer perceivedBy ledger: record claimed stats via /dsh-trpg/perceived
     const percRes = await harness.requestJson('/dsh-trpg/perceived', {
@@ -3146,7 +3153,7 @@ test('v2.3.0 One-click GitHub online self-updater: check, SHA-256 verify, mismat
     const chk = await harness.requestJson('/dsh-trpg/update/check');
     assert.equal(chk.status, 200);
     assert.equal(chk.data.hasUpdate, true);
-    assert.equal(chk.data.currentVersion, '2.3.0');
+    assert.equal(chk.data.currentVersion, '2.3.1');
     assert.equal(chk.data.latestVersion, '2.4.0');
 
     // 18.2 Bad SHA-256 MUST abort upgrade with 422 before calling CLI!
@@ -3184,6 +3191,112 @@ test('v2.3.0 One-click GitHub online self-updater: check, SHA-256 verify, mismat
     await harness.cleanup();
     fs.rmSync(mockDshHome, { recursive: true, force: true });
     await new Promise((r) => mockReleaseServer.close(r));
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 19. v2.3.1 Mobile Swipe Strips CSS & Unified Config Import/Export          */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.1 Mobile multi-row horizontal swipe strips CSS & unified dsh-trpg-config-v1 import/export (zero key leaks)', async () => {
+  const clientSrc = fs.readFileSync(path.join(PKG_TRPG, 'client.js'), 'utf8');
+  assert.ok(clientSrc.includes('.dt-swipe-row'), 'Must define horizontal swipe strip CSS helper');
+  assert.match(clientSrc, /\.dt-toptools\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/, 'Mobile .dt-toptools must be horizontal swipe strip');
+  assert.match(clientSrc, /\.dt-chip-row\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/, 'Mobile .dt-chip-row must be horizontal swipe strip');
+  assert.ok(clientSrc.includes('📥 一键上传导入配置') && clientSrc.includes('📤 导出配置'), 'ModelConfigModal must expose one-click import & export');
+
+  const harness = await createPluginHarness();
+  try {
+    const unifiedPayload = {
+      format: 'dsh-trpg-config-v1',
+      exportedAt: '2026-12-30T00:00:00Z',
+      llm: {
+        providerPreset: 'custom',
+        dshProviderId: 'gateway-demo',
+        providerName: 'Demo LLM Gateway',
+        baseURL: 'https://example.invalid/v1',
+        apiKey: 'sk-mock-secret-value-never-returned-in-get',
+        model: 'deepseek-v4.1-flash-1214',
+        models: [
+          { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek-V4.1-Flash-1214' },
+          { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
+        ],
+        thinkingMode: 'off',
+        thinkingFormat: 'deepseek',
+        savedKeysByPreset: {
+          deepseek: 'sk-mock-official-key',
+          'dsh:gateway-demo': 'sk-mock-secret-value-never-returned-in-get',
+        },
+      },
+      server: {
+        lanUrl: 'http://203.0.113.10:19680',
+        publicUrl: 'https://example.invalid/trpg-hub',
+        activeUrl: 'http://203.0.113.10:19680',
+      },
+    };
+
+    // 19.1 Import dsh-trpg-config-v1 JSON
+    const imp1 = await harness.requestJson('/dsh-trpg/config/import', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'import-config' },
+      body: { content: JSON.stringify(unifiedPayload), filename: 'mobile-config.json' },
+    });
+    assert.equal(imp1.status, 200);
+    assert.equal(imp1.data.formatDetected, 'dsh-trpg-config-v1');
+    assert.equal(imp1.data.modelConfig.saved.providerId, 'gateway-demo');
+    assert.equal(imp1.data.modelConfig.saved.modelId, 'deepseek-v4.1-flash-1214');
+    assert.equal(imp1.data.modelConfig.saved.thinkingMode, 'off');
+    assert.equal(imp1.data.server.serverUrl, 'http://203.0.113.10:19680');
+
+    // Verify GET /dsh-trpg/model-config NEVER leaks raw apiKey!
+    const mCfg = await harness.requestJson('/dsh-trpg/model-config');
+    assert.equal(mCfg.status, 200);
+    const mCfgJson = JSON.stringify(mCfg.data);
+    assert.equal(mCfgJson.includes('sk-mock-secret-value-never-returned-in-get'), false, 'Raw apiKey must NEVER appear in GET /model-config');
+    assert.equal(mCfgJson.includes('sk-mock-official-key'), false, 'Saved preset keys must NEVER appear in GET /model-config');
+    assert.equal(mCfg.data.imported.hasApiKey, true);
+    assert.ok(mCfg.data.imported.savedPresetsWithKey.includes('deepseek'));
+
+    // Verify GET /dsh-trpg/config/export roundtrip (default strips keys)
+    const exp = await harness.requestJson('/dsh-trpg/config/export');
+    assert.equal(exp.status, 200);
+    assert.equal(exp.data.format, 'dsh-trpg-config-v1');
+    assert.equal(exp.data.llm.dshProviderId, 'gateway-demo');
+    assert.equal(exp.data.llm.model, 'deepseek-v4.1-flash-1214');
+    assert.equal(exp.data.llm.apiKey, undefined);
+    assert.equal(exp.data.server.activeUrl, 'http://203.0.113.10:19680');
+
+    // 19.2 Import raw cordis.patch.yml
+    const patchYaml = [
+      '- id: llm-pi-ai',
+      '  providers:',
+      '    acme-gw:',
+      '      displayName: Acme Gateway',
+      '      models:',
+      '        - id: acme-fast-1',
+      '          name: Acme Fast 1',
+    ].join('\n');
+    const impYaml = await harness.requestJson('/dsh-trpg/config/import', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'import-config' },
+      body: { content: patchYaml, filename: 'cordis.patch.yml' },
+    });
+    assert.equal(impYaml.status, 200);
+    assert.equal(impYaml.data.formatDetected, 'cordis-patch-yaml');
+    assert.equal(impYaml.data.modelConfig.saved.providerId, 'acme-gw');
+    assert.equal(impYaml.data.modelConfig.saved.modelId, 'acme-fast-1');
+
+    // 19.3 Import flat { baseURL, apiKey, model } JSON
+    const impFlat = await harness.requestJson('/dsh-trpg/config/import', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'import-config' },
+      body: { content: JSON.stringify({ baseURL: 'https://api.example.invalid/v1', apiKey: 'sk-flat-test', model: 'deepseek-chat' }), filename: 'flat.json' },
+    });
+    assert.equal(impFlat.status, 200);
+    assert.equal(impFlat.data.formatDetected, 'flat-json');
+    assert.equal(impFlat.data.modelConfig.saved.modelId, 'deepseek-chat');
+  } finally {
+    await harness.cleanup();
   }
 });
 

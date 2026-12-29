@@ -101,8 +101,8 @@ export function getAppInfo() {
   }
   return {
     packageName: 'io.github.zekonxu.trpgdesk',
-    versionName: '2.3.0',
-    versionCode: 20300,
+    versionName: '2.3.1',
+    versionCode: 20301,
     platform: 'web-preview',
   };
 }
@@ -632,4 +632,23 @@ export function installDownloadedApk(filename) {
     }
   }
   return { ok: false, error: 'NATIVE_BRIDGE_UNAVAILABLE' };
+}
+
+export function pickNativeConfigFile(onImported) {
+  const g = typeof window !== 'undefined' ? window : globalThis;
+  g.__onNativeConfigImported = (text, filename) => {
+    if (typeof onImported === 'function') {
+      onImported(String(text || ''), String(filename || 'config.json'));
+    }
+  };
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.pickConfigFile === 'function') {
+    try {
+      bridge.pickConfigFile();
+      return { ok: true, mode: 'native' };
+    } catch (err) {
+      return { ok: false, mode: 'native-error', error: err && err.message ? err.message : String(err) };
+    }
+  }
+  return { ok: false, mode: 'web-input' };
 }
