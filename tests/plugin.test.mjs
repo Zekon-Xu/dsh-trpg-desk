@@ -37,7 +37,15 @@ async function createPluginHarness(options = {}) {
   const systemSections = [];
   const skills = [];
 
+  const optionalServices = new Map();
+  if (options.llm) optionalServices.set('llm', options.llm);
+  if (options.agentDefaultModel) optionalServices.set('agentDefaultModel', options.agentDefaultModel);
+
   const ctx = {
+    get(name) {
+      if (optionalServices.has(name)) return optionalServices.get(name);
+      return ctx[name];
+    },
     effect(fn) {
       const cleanup = fn();
       if (typeof cleanup === 'function') disposers.push(cleanup);
@@ -74,6 +82,7 @@ async function createPluginHarness(options = {}) {
 
   applyTrpgDesk(ctx, {
     statePath,
+    dshHomeDir: options.dshHomeDir,
     autoReconnect: options.autoReconnect ?? false,
   });
 
@@ -112,15 +121,36 @@ async function createPluginHarness(options = {}) {
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-  function addMockAgent(id = `session-${randomUUID().slice(0, 8)}`) {
+  function addMockAgent(id = `session-${randomUUID().slice(0, 8)}`, initialModel = null) {
     const followups = [];
+    const modelSelections = [];
+    let currentSelection = initialModel
+      ? { ...initialModel }
+      : { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high' };
+
     const agent = {
       id,
       status: 'idle',
       session: { header: { cwd: tempDir, createdAt: Date.now() } },
+      model: {
+        current() {
+          return currentSelection ? { ...currentSelection } : undefined;
+        },
+        select(nextSel) {
+          currentSelection = { ...nextSel };
+          modelSelections.push({ ...nextSel });
+        },
+      },
+      modelSelections,
+      setRawSelection(sel) {
+        currentSelection = sel ? { ...sel } : null;
+      },
       followups,
       followup(msg) {
-        followups.push(msg);
+        followups.push({
+          ...msg,
+          _observedModelAtFollowup: currentSelection ? { ...currentSelection } : null,
+        });
       },
     };
     agentsList.push(agent);
@@ -177,11 +207,16 @@ function buildServerWsFrame(opcode, payloadBuf) {
     header = Buffer.alloc(2);
     header[0] = 0x80 | opcode;
     header[1] = len;
-  } else {
+  } else if (len < 65536) {
     header = Buffer.alloc(4);
     header[0] = 0x80 | opcode;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
 }
@@ -505,8 +540,9 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
   const hudPkg = JSON.parse(fs.readFileSync(path.join(PKG_HUD, 'package.json'), 'utf8'));
 
   assert.equal(trpgPkg.name, '@local/dsh-trpg-desk');
-  assert.equal(trpgPkg.version, '1.2.0');
+  assert.equal(trpgPkg.version, '2.0.0');
   assert.equal(trpgPkg.engines.dsh, '>=0.3.0-rc.2 <0.5.0');
+  assert.ok(trpgPkg.files.includes('model-config.js'), 'dsh-trpg-desk must bundle model-config.js');
   assert.ok(!trpgPkg.files.some((f) => f.includes('data')), 'dsh-trpg-desk must not bundle data/');
   assert.equal(fs.existsSync(path.join(PKG_TRPG, 'data')), false);
 
@@ -1298,5 +1334,700 @@ test('mobile DSH adaptation: env/sandbox dataDir fallback, FUSE atomic write fal
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+/* -------------------------------------------------------------------------- */
+/* 7. Native DSH Model / Provider Selector & Thinking-Off Enforcement (v1.3)  */
+/* -------------------------------------------------------------------------- */
+
+test('native DSH model/provider discovery (zero secret leaks), thinkingMode="off" default, per-turn enforcement, and top-bar button placement', async () => {
+  const fakeDshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-fake-home-'));
+  const desktopProfileDir = path.join(fakeDshHome, 'profiles', 'desktop');
+  fs.mkdirSync(desktopProfileDir, { recursive: true });
+
+  // Write a mock cordis.patch.yml containing both provider/model metadata AND sensitive fields that MUST be stripped
+  fs.writeFileSync(path.join(desktopProfileDir, 'cordis.patch.yml'), [
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config:',
+    '    provider: gateway-alpha',
+    '    model: deepseek-v4.1-flash',
+    '- id: llm-pi-ai',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    '    providers:',
+    '      gateway-alpha:',
+    '        displayName: Alpha Gateway',
+    '        apiKey: sk-live-SUPER-SECRET-TOKEN-999',
+    '        apiKeyEnv: ALPHA_PRIVATE_KEY_ENV',
+    '        baseURL: https://user:topsecretpass@llm.example.org/v1',
+    '        models:',
+    '          - id: deepseek-v4.1-flash',
+    '            name: DeepSeek-V4.1-Flash',
+    '            reasoningEfforts:',
+    '              off: null',
+    '              low: low',
+    '              high: high',
+    '          - id: deepseek-reasoner',
+    '            name: DeepSeek-Reasoner-Only',
+    '            reasoningEfforts:',
+    '              high: high',
+    '              max: max',
+  ].join('\n'), 'utf8');
+
+  const mockLlm = {
+    listProviders() {
+      return [{ id: 'deepseek', name: 'DeepSeek Official' }];
+    },
+    async listModels(providerId) {
+      if (providerId === 'deepseek') {
+        return [
+          { provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' },
+          { provider: 'deepseek', id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+          { provider: 'deepseek', id: 'deepseek-reasoner', name: 'DeepSeek-Reasoner' },
+        ];
+      }
+      return [];
+    },
+    async resolveModelInfo(providerId, modelId) {
+      if (modelId === 'deepseek-reasoner') {
+        return {
+          provider: providerId,
+          id: modelId,
+          name: 'DeepSeek-Reasoner',
+          reasoning: {
+            efforts: [{ id: 'high', name: 'High' }, { id: 'max', name: 'Max' }],
+            defaultEffort: 'high',
+          },
+        };
+      }
+      return {
+        provider: providerId,
+        id: modelId,
+        name: modelId,
+        reasoning: {
+          efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+          defaultEffort: 'high',
+        },
+      };
+    },
+    async resolveCallConfig(sel) {
+      if (sel.model === 'deepseek-reasoner' && sel.reasoningEffort === 'off') {
+        throw new Error('UNSUPPORTED_REASONING_EFFORT');
+      }
+      return sel;
+    },
+  };
+
+  const mpHub = await createMockMpHub();
+  const harness = await createPluginHarness({
+    dshHomeDir: fakeDshHome,
+    llm: mockLlm,
+  });
+
+  try {
+    // 7.1 GET /dsh-trpg/model-config defaults to thinkingMode: "off" and strips all secrets
+    const getCfg = await harness.requestJson('/dsh-trpg/model-config');
+    assert.equal(getCfg.status, 200);
+    assert.equal(getCfg.data.ok, true);
+    assert.equal(getCfg.data.saved.thinkingMode, 'off');
+    assert.equal(getCfg.data.saved.providerId, '');
+    assert.equal(getCfg.data.saved.modelId, '');
+
+    const rawJson = JSON.stringify(getCfg.data);
+    assert.equal(rawJson.includes('SUPER-SECRET-TOKEN'), false, 'Must never leak apiKey');
+    assert.equal(rawJson.includes('ALPHA_PRIVATE_KEY_ENV'), false, 'Must never leak apiKeyEnv');
+    assert.equal(rawJson.includes('topsecretpass'), false, 'Must never leak URL credentials');
+
+    const dsProv = getCfg.data.providers.find((p) => p.id === 'deepseek');
+    const alphaProv = getCfg.data.providers.find((p) => p.id === 'gateway-alpha');
+    assert.ok(dsProv, 'Runtime ctx.llm provider discovered');
+    assert.ok(alphaProv, 'Profile cordis.patch.yml provider discovered');
+    assert.equal(alphaProv.label, 'Alpha Gateway');
+
+    const reasonerModel = dsProv.models.find((m) => m.id === 'deepseek-reasoner');
+    assert.ok(reasonerModel);
+    assert.equal(reasonerModel.isReasoningOnly, true);
+    assert.equal(reasonerModel.fastSiblingModelId, 'deepseek-flash');
+
+    // 7.2 POST /dsh-trpg/model-config enforces CSRF header and immediately syncs active session
+    const csrfBlocked = await harness.requestJson('/dsh-trpg/model-config', {
+      method: 'POST',
+      body: { thinkingMode: 'off' },
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    const agent = harness.addMockAgent('session-trpg-fast', {
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      reasoningEffort: 'high',
+    });
+
+    const saveCfg = await harness.requestJson('/dsh-trpg/model-config', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'save-model-config' },
+      body: {
+        providerId: 'gateway-alpha',
+        modelId: 'deepseek-v4.1-flash',
+        thinkingMode: 'off',
+      },
+    });
+    assert.equal(saveCfg.status, 200);
+    assert.equal(saveCfg.data.saved.providerId, 'gateway-alpha');
+    assert.equal(saveCfg.data.saved.modelId, 'deepseek-v4.1-flash');
+    assert.equal(saveCfg.data.saved.thinkingMode, 'off');
+    assert.equal(saveCfg.data.activeSession.applied, true);
+    assert.equal(saveCfg.data.activeSession.currentProvider, 'gateway-alpha');
+    assert.equal(saveCfg.data.activeSession.currentModel, 'deepseek-v4.1-flash');
+    assert.equal(saveCfg.data.activeSession.currentThinking, 'off');
+    assert.equal(agent.model.current().reasoningEffort, 'off');
+
+    // 7.3 Automatic Per-Turn Enforcement #1: 4-Step Wizard AI GM wakeup
+    agent.setRawSelection({ provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' });
+    const wizWake = await harness.requestJson('/dsh-trpg/campaigns/wizard', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'wizard-campaign' },
+      body: {
+        genre: 'fantasy',
+        title: '极速推演测试团',
+        rulesTemplate: 'narrative',
+        wakeGm: true,
+      },
+    });
+    assert.equal(wizWake.status, 201);
+    assert.equal(wizWake.data.wokeGm, true);
+    assert.equal(agent.followups.length, 1);
+    assert.deepEqual(agent.followups[0]._observedModelAtFollowup, {
+      provider: 'gateway-alpha',
+      model: 'deepseek-v4.1-flash',
+      reasoningEffort: 'off',
+    });
+
+    // Write a scene with choices so we can test single-player /choose & multiplayer turn_dispatched
+    await harness.tools.get('trpg_update').execute({
+      action: 'scene',
+      act: '第一幕',
+      title: '十字路口',
+      state: '进行中',
+      context: '前方出现两条岔道。',
+      choices: ['走左道', '走右道'],
+      choiceContexts: ['左道安静', '右道有火光'],
+    }, { agent });
+
+    // 7.4 Automatic Per-Turn Enforcement #2: Single-player POST /dsh-trpg/choose
+    agent.setRawSelection({ provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' });
+    const st1 = (await harness.requestJson('/dsh-trpg/state')).data;
+    const chooseRes = await harness.requestJson('/dsh-trpg/choose', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'choose' },
+      body: {
+        campaignId: st1.campaign.id,
+        revision: st1.revision,
+        indexes: [0],
+        texts: ['走左道'],
+      },
+    });
+    assert.equal(chooseRes.status, 200);
+    assert.equal(agent.followups.length, 2);
+    assert.deepEqual(agent.followups[1]._observedModelAtFollowup, {
+      provider: 'gateway-alpha',
+      model: 'deepseek-v4.1-flash',
+      reasoningEffort: 'off',
+    });
+
+    // Clear pendingChoice via new scene, then test Automatic Per-Turn Enforcement #3: Multiplayer Host-GM turn_dispatched
+    await harness.tools.get('trpg_update').execute({
+      action: 'scene',
+      act: '第二幕',
+      title: '联机营地',
+      state: '进行中',
+      context: '篝火噼啪作响。',
+      choices: ['守夜', '休息'],
+      choiceContexts: ['保持警戒', '恢复体力'],
+    }, { agent });
+
+    await harness.requestJson('/dsh-trpg/mp/connect', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-connect' },
+      body: { serverUrl: mpHub.url, nickname: '极速房主' },
+    });
+    await harness.requestJson('/dsh-trpg/mp/create-room', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-create-room' },
+      body: { turnMode: 'instant' },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    agent.setRawSelection({ provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' });
+    const st2 = (await harness.requestJson('/dsh-trpg/state')).data;
+    const mpSubmit = await harness.requestJson('/dsh-trpg/choose', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'choose' },
+      body: {
+        revision: st2.revision,
+        indexes: [0],
+        texts: ['守夜'],
+      },
+    });
+    assert.equal(mpSubmit.status, 200);
+    assert.equal(mpSubmit.data.dispatched, true);
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(agent.followups.length, 3);
+    assert.deepEqual(agent.followups[2]._observedModelAtFollowup, {
+      provider: 'gateway-alpha',
+      model: 'deepseek-v4.1-flash',
+      reasoningEffort: 'off',
+    });
+
+    // 7.5 Verify Top-Bar Button Placement in client.js: ModelConfigButton sits immediately to the LEFT of tr('page.back')
+    const clientSrc = fs.readFileSync(path.join(PKG_TRPG, 'client.js'), 'utf8');
+    const placementRegex = /h\(ModelConfigButton,\s*\{\s*modelCfg,\s*onClick:\s*\(\)\s*=>\s*setModelModalOpen\(true\)\s*\}\),\s*h\('button',\s*\{\s*type:\s*'button',\s*className:\s*'dt-btn',\s*onClick:\s*goBack\s*\},\s*tr\('page\.back'\)\)/g;
+    const placementMatches = clientSrc.match(placementRegex) || [];
+    assert.ok(
+      placementMatches.length >= 2,
+      'ModelConfigButton must appear immediately to the LEFT of page.back (回到对话) in top header action bars',
+    );
+  } finally {
+    await harness.cleanup();
+    await mpHub.close();
+    fs.rmSync(fakeDshHome, { recursive: true, force: true });
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 8. v2.0.0: 20 Built-in World Presets & `+` AI Dynamic World Forging        */
+/* -------------------------------------------------------------------------- */
+
+test('v2.0 20 built-in standard campaigns gallery, 1-click preset launch, and AI dynamic forge_world', async () => {
+  const harness = await createPluginHarness();
+  try {
+    // 8.1 GET /dsh-trpg/presets lists all 20 built-in campaigns
+    const presetsRes = await harness.requestJson('/dsh-trpg/presets');
+    assert.equal(presetsRes.status, 200);
+    assert.equal(presetsRes.data.ok, true);
+    assert.equal(presetsRes.data.presets.length, 20);
+
+    // 8.2 1-click launch Preset #1 (infinite-station) with custom protagonist override
+    const launchInf = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: {
+        presetId: 'infinite-station',
+        protagonistName: '楚轩然',
+      },
+    });
+    assert.equal(launchInf.status, 201);
+    assert.equal(launchInf.data.ok, true);
+    assert.equal(launchInf.data.mode, 'preset');
+    assert.equal(launchInf.data.state.player.name, '楚轩然');
+    assert.equal(launchInf.data.state.economy.currencyName, '轮回点');
+    assert.equal(launchInf.data.state.directorConfig.resurrectionLaw, 'hub-exchange-revive');
+    assert.ok(Array.isArray(launchInf.data.state.scene.partyBeats) && launchInf.data.state.scene.partyBeats.length >= 2);
+    assert.equal(launchInf.data.state.blueprint.endings.length, 6);
+    assert.ok(launchInf.data.state.skillTree['gene-unlock'], 'Bespoke world skillTree loaded');
+
+    // 8.3 1-click launch Preset #6 (urban-romance) verifying distinct worldview currency, attributes & story-armor
+    const launchRom = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'urban-romance' },
+    });
+    assert.equal(launchRom.status, 201);
+    assert.equal(launchRom.data.state.economy.currencyName, '星光生活金');
+    assert.equal(launchRom.data.state.directorConfig.partyEcology, 'pure-coop');
+    assert.equal(launchRom.data.state.directorConfig.resurrectionLaw, 'story-armor');
+    assert.equal(launchRom.data.state.party.length, 3);
+
+    // 8.4 `+` AI Custom World Forging (mode: 'forge') + trpg_update action='forge_world'
+    const agent = harness.addMockAgent('session-forge-gm');
+    const forgeInit = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'forge-campaign' },
+      body: {
+        mode: 'forge',
+        title: '深海发条列车',
+        genreTag: '海底蒸汽悬疑',
+        worldIdea: '海底一万米高压轨道列车都市，以深海荧光珍珠为货币，蒸汽义肢与声呐秘术并存。',
+        protagonistName: '诺亚',
+        resurrectionLaw: 'realistic-no-resurrection',
+        wakeGm: true,
+      },
+    });
+    assert.equal(forgeInit.status, 201);
+    assert.equal(forgeInit.data.mode, 'forge');
+    assert.equal(forgeInit.data.wokeGm, true);
+    assert.equal(agent.followups.length, 1);
+    assert.equal(agent.followups[0]._observedModelAtFollowup.reasoningEffort, 'off');
+    assert.match(agent.followups[0].content[0].text, /forge_world/);
+
+    // AI GM executes trpg_update action="forge_world" to dynamically mint custom attributes, currency, shop & skills
+    const updateTool = harness.tools.get('trpg_update');
+    await updateTool.execute({
+      action: 'forge_world',
+      worldFramework: {
+        worldId: 'abyss-clockwork-train',
+        worldTitle: '深海发条列车',
+        genreTag: '海底蒸汽悬疑',
+        attributesSchema: [
+          { key: 'pressure_adapt', label: '深潜耐压', defaultVal: 14, desc: '承受高压水密事故的能力' },
+          { key: 'clockwork', label: '发条机巧', defaultVal: 15, desc: '拆解齿轮机关与蒸汽核心' },
+          { key: 'sonar_sense', label: '声呐灵觉', defaultVal: 13, desc: '在幽暗海渊捕捉异响' },
+          { key: 'parley', label: '车厢交涉', defaultVal: 12, desc: '周旋于头等舱权贵与尾舱走私客之间' },
+        ],
+        vitalsSchema: [
+          { key: 'hull_hp', label: '潜水服完整度', value: 90, max: 90, hp: true },
+          { key: 'oxygen', label: '高压氧储备', value: 100, max: 100 },
+        ],
+        economyPreset: {
+          currencyName: '荧光深海珠',
+          currencySymbol: '珠',
+          startingBalance: 420,
+          tokenName: '列车长金车票',
+          shopItems: [
+            { tplId: 'abyss-oxy', name: '浓缩氦氧应急罐', category: 'consumable', rarity: 'common', price: 60, effectText: '恢复40点高压氧储备' },
+            { tplId: 'abyss-wrench', name: '声波谐振棘轮扳手', category: 'equipment', rarity: 'rare', price: 160, equipSlot: 'weapon', rollBonus: 2, targetSkills: ['gear-hack'], effectText: '发条机巧检定+2' },
+            { tplId: 'abyss-manual', name: '《海渊蒸汽阀门图谱》', category: 'skillbook', rarity: 'rare', price: 150, targetSkills: ['gear-hack'], effectText: '研读后提升发条破译或+1技能点' },
+            { tplId: 'abyss-box', name: '沉船密封黄铜匣', category: 'mystery_pack', rarity: 'epic', price: 200, effectText: '随机开出深海遗物卡' },
+          ],
+        },
+        skillTreePreset: [
+          {
+            id: 'abyss-tech',
+            label: '深海蒸汽工艺',
+            skills: [
+              { id: 'gear-hack', name: '齿轮密锁破译', description: '拆解列车水密门与发条陷阱' },
+              { id: 'sonar-scan', name: '回声定位勘测', description: '隔墙听辨车厢外深海巨兽与伏兵' },
+            ],
+          },
+        ],
+        directorOverrides: {
+          resurrectionLaw: 'realistic-no-resurrection',
+          partyEcology: 'fog-recruitment',
+        },
+      },
+    }, { agent });
+
+    const forgedState = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(forgedState.economy.currencyName, '荧光深海珠');
+    assert.equal(forgedState.economy.balance, 420);
+    assert.ok(forgedState.skillTree['gear-hack'], 'Dynamically forged skill exists in state.skillTree');
+    assert.ok(forgedState.shop.stock.some((s) => s.tplId === 'abyss-wrench'), 'Dynamically forged shop item stocked');
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 9. v2.0.0: Fog-of-War Masking, Reveal, Party Ecology & Resurrection Laws   */
+/* -------------------------------------------------------------------------- */
+
+test('v2.0 Fog-of-War secret masking (never leaks truth before reveal), partyEcology, and worldview resurrectionLaw', async () => {
+  const harness = await createPluginHarness();
+  try {
+    await harness.requestJson('/dsh-trpg/campaigns/wizard', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'wizard-campaign' },
+      body: {
+        genre: 'mystery',
+        title: '迷雾档案与生死铁律测试',
+        rulesTemplate: 'd20-light',
+        characterMode: 'prefill',
+        protagonist: { name: '夏洛', role: '调查官' },
+        wakeGm: false,
+      },
+    });
+
+    // Switch partyEcology to fog-recruitment & keep resurrectionLaw = realistic-no-resurrection
+    const dirSave = await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: {
+        subAction: 'save',
+        directorConfig: {
+          partyEcology: 'fog-recruitment',
+          resurrectionLaw: 'realistic-no-resurrection',
+          fogOfWar: { maskHiddenSecrets: true, maskExactAffinity: true },
+        },
+      },
+    });
+    assert.equal(dirSave.status, 200);
+
+    const updateTool = harness.tools.get('trpg_update');
+    const statusTool = harness.tools.get('trpg_status');
+
+    // Create two companions: ally-1 (with unrevealed secret & undercover faction) and ally-2
+    await updateTool.execute({
+      action: 'character',
+      create: true,
+      actor: 'ally-1',
+      name: '叶微澜',
+      publicRole: '温和的随行民俗学者',
+      faction: 'undercover-traitor',
+      hiddenSecrets: [
+        {
+          id: 'sec-mole-01',
+          category: 'identity',
+          hint: '她对古钟楼地下密道的暗门位置似乎过于熟稔。',
+          truth: 'CLASSIFIED_TRUTH_UNDERCOVER_ENVOY_77',
+          revealed: false,
+        },
+      ],
+    });
+    await updateTool.execute({
+      action: 'character',
+      create: true,
+      actor: 'ally-2',
+      name: '雷恩',
+      publicRole: '老练护卫',
+      faction: 'ally',
+    });
+
+    // 9.1 Player GET /dsh-trpg/state MUST NOT contain unrevealed truth or hidden traitor faction!
+    const maskedRes = await harness.requestJson('/dsh-trpg/state');
+    assert.equal(maskedRes.status, 200);
+    const maskedJsonStr = JSON.stringify(maskedRes.data);
+    assert.equal(maskedJsonStr.includes('CLASSIFIED_TRUTH_UNDERCOVER_ENVOY_77'), false, 'Player state must NEVER leak unrevealed secret truth');
+    assert.equal(maskedJsonStr.includes('undercover-traitor'), false, 'Player state must mask unrevealed traitor faction');
+    const maskedAlly1 = maskedRes.data.party.find((m) => m.id === 'ally-1');
+    assert.equal(maskedAlly1.faction, 'unknown');
+    assert.equal(maskedAlly1.relationship.numericMasked, true);
+    assert.equal(maskedAlly1.relationship.affinity, null);
+    assert.equal(maskedAlly1.hiddenSecrets[0].revealed, false);
+
+    // 9.2 AI GM calling trpg_status view="gm_secrets" DOES see the real truth & faction
+    const gmSecretsStr = await statusTool.execute({ view: 'gm_secrets' });
+    assert.equal(gmSecretsStr.includes('CLASSIFIED_TRUTH_UNDERCOVER_ENVOY_77'), true);
+    assert.equal(gmSecretsStr.includes('undercover-traitor'), true);
+
+    // 9.3 Unlock secret via trpg_update action="reveal" -> now player UI receives the truth!
+    await updateTool.execute({
+      action: 'reveal',
+      actor: 'ally-1',
+      secretId: 'sec-mole-01',
+      newPublicRole: '守夜司潜伏密使',
+    });
+    const afterReveal = (await harness.requestJson('/dsh-trpg/state')).data;
+    const revealedAlly1 = afterReveal.party.find((m) => m.id === 'ally-1');
+    assert.equal(revealedAlly1.hiddenSecrets[0].revealed, true);
+    assert.equal(revealedAlly1.hiddenSecrets[0].truth, 'CLASSIFIED_TRUTH_UNDERCOVER_ENVOY_77');
+    assert.equal(revealedAlly1.publicRole, '守夜司潜伏密使');
+
+    // 9.4 Worldview Resurrection Law Enforcement:
+    // Under realistic-no-resurrection, dead character CANNOT be revived, while mia_exited CAN be recalled!
+    await updateTool.execute({
+      action: 'character',
+      actor: 'ally-2',
+      lifeStatus: 'dead',
+    });
+    await assert.rejects(
+      () => updateTool.execute({ action: 'character', actor: 'ally-2', revive: true }),
+      /严禁复活|RESURRECTION_FORBIDDEN/,
+    );
+
+    await updateTool.execute({
+      action: 'character',
+      actor: 'ally-1',
+      lifeStatus: 'mia_exited',
+      status: '追查线索失联暂离',
+    });
+    await updateTool.execute({
+      action: 'character',
+      actor: 'ally-1',
+      recall: true,
+    });
+    const afterMiaRecall = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(afterMiaRecall.party.find((m) => m.id === 'ally-1').lifeStatus, 'active');
+
+    // Switching worldview law to mystic-revival allows reviving dead ally-2 with a mystic mark!
+    await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: {
+        subAction: 'save',
+        directorConfig: { resurrectionLaw: 'mystic-revival' },
+      },
+    });
+    await updateTool.execute({
+      action: 'character',
+      actor: 'ally-2',
+      revive: true,
+    });
+    const afterMysticRevive = (await harness.requestJson('/dsh-trpg/state')).data;
+    const revivedAlly2 = afterMysticRevive.party.find((m) => m.id === 'ally-2');
+    assert.equal(revivedAlly2.lifeStatus, 'active');
+    assert.ok(revivedAlly2.tags.some((t) => t.includes('逆命')));
+
+    // Under pure-coop, betrayal to turned_hostile is blocked
+    await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: {
+        subAction: 'save',
+        directorConfig: { partyEcology: 'pure-coop' },
+      },
+    });
+    await assert.rejects(
+      () => updateTool.execute({ action: 'character', actor: 'ally-2', lifeStatus: 'turned_hostile' }),
+      /纯粹合作|pure-coop/,
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 10. v2.0.0: Manual Roll, Shop, 54-Card Poker/Decks, Skills & 6-Ending NG+  */
+/* -------------------------------------------------------------------------- */
+
+test('v2.0 inline manual roll with skill/assist/card breakdown & Thinking-Off wakeup, shop, 54-card poker, skills, and 6-ending NG+ reset', async () => {
+  const harness = await createPluginHarness();
+  try {
+    const agent = harness.addMockAgent('session-v2-full', {
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      reasoningEffort: 'high',
+    });
+
+    // Launch a built-in campaign
+    const launched = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'infinite-station' },
+    });
+    assert.equal(launched.status, 201);
+    const firstSkillId = Object.keys(launched.data.state.skillTree)[0];
+    assert.ok(firstSkillId);
+
+    // 10.1 Allocate 2 free skill points via POST /dsh-trpg/skills
+    const skRes = await harness.requestJson('/dsh-trpg/skills', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'skill-action' },
+      body: { subAction: 'allocate', skillId: firstSkillId, delta: 2 },
+    });
+    assert.equal(skRes.status, 200);
+    assert.ok(skRes.data.state.skillTree[firstSkillId].level >= 2);
+
+    // 10.2 Buy & auto-equip an equipment item from shop via POST /dsh-trpg/shop
+    const equipStock = skRes.data.state.shop.stock.find((s) => s.category === 'equipment') || skRes.data.state.shop.stock[0];
+    const buyRes = await harness.requestJson('/dsh-trpg/shop', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'shop-action' },
+      body: { subAction: 'buy', stockId: equipStock.stockId, autoEquip: true },
+    });
+    assert.equal(buyRes.status, 200);
+    assert.ok(buyRes.data.state.economy.balance < skRes.data.state.economy.balance);
+
+    // 10.3 Draw 5 cards from 54-card Poker deck + draw an Ability card + flip Coin & Fortune Stick
+    const pokerDraw = await harness.requestJson('/dsh-trpg/cards', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'card-action' },
+      body: { subAction: 'poker-draw', count: 5 },
+    });
+    assert.equal(pokerDraw.status, 200);
+    assert.equal(pokerDraw.data.state.randomizers.poker.hand.length, 5);
+    assert.equal(pokerDraw.data.state.randomizers.poker.drawPile.length, 49);
+    assert.ok(pokerDraw.data.state.randomizers.poker.lastEvaluation.comboLabel);
+
+    const abDraw = await harness.requestJson('/dsh-trpg/cards', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'card-action' },
+      body: { subAction: 'deck-draw', deckType: 'ability', count: 1 },
+    });
+    assert.equal(abDraw.status, 200);
+    const abilityHand = abDraw.data.state.randomizers.decks.ability.hand;
+    assert.ok(abilityHand.length >= 1);
+    const cardToPlayId = abilityHand[0].instanceId || abilityHand[0].id;
+
+    const coinRes = await harness.requestJson('/dsh-trpg/cards', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'card-action' },
+      body: { subAction: 'coin' },
+    });
+    assert.equal(coinRes.status, 200);
+    assert.ok(coinRes.data.state.randomizers.lastCoin);
+
+    // 10.4 AI GM calls trpg_roll in default manual mode -> stages pendingRoll without rolling silently!
+    const rollTool = harness.tools.get('trpg_roll');
+    const pendingMsg = await rollTool.execute({
+      expression: '1d20',
+      dc: 13,
+      label: launched.data.state.skillTree[firstSkillId].name,
+      skillId: firstSkillId,
+      stakesSuccess: '成功突入列车控制室',
+      stakesFail: '触发高压电弧警报',
+    }, { agent });
+    assert.match(pendingMsg, /待玩家亲手掷骰/);
+
+    const stWithPending = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.ok(stWithPending.pendingRoll, 'state.pendingRoll must be staged for player visual roll');
+    assert.equal(stWithPending.pendingRoll.dc, 13);
+
+    // 10.5 Player clicks manual roll in Overview with companion assist & ability card boost!
+    const assistAllyId = stWithPending.party[0].id;
+    const manualRollRes = await harness.requestJson('/dsh-trpg/roll-manual', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manual-roll' },
+      body: {
+        subAction: 'roll',
+        assistActorId: assistAllyId,
+        abilityCardIds: [cardToPlayId],
+      },
+    });
+    assert.equal(manualRollRes.status, 200);
+    assert.equal(manualRollRes.data.state.pendingRoll, null);
+    assert.ok(manualRollRes.data.roll);
+    assert.ok(Array.isArray(manualRollRes.data.roll.breakdown) && manualRollRes.data.roll.breakdown.length >= 3);
+    assert.match(manualRollRes.data.roll.formulaText, /vs DC/);
+
+    // Spend 1 Fate Reroll point, then confirm & wake AI GM (verifying Thinking-Off enforcement!)
+    const fateBefore = manualRollRes.data.state.directorConfig.rollConfig.fateRerolls.current;
+    const rerollRes = await harness.requestJson('/dsh-trpg/roll-manual', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manual-roll' },
+      body: { subAction: 'reroll' },
+    });
+    assert.equal(rerollRes.status, 200);
+    assert.equal(rerollRes.data.roll.rerolledWithFate, true);
+    assert.equal(rerollRes.data.state.directorConfig.rollConfig.fateRerolls.current, fateBefore - 1);
+
+    agent.setRawSelection({ provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high' });
+    const confirmWake = await harness.requestJson('/dsh-trpg/roll-manual', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manual-roll' },
+      body: { subAction: 'confirm-wakeup' },
+    });
+    assert.equal(confirmWake.status, 200);
+    assert.equal(confirmWake.data.wokeGm, true);
+    assert.equal(agent.followups.length, 1);
+    assert.equal(agent.followups[0]._observedModelAtFollowup.reasoningEffort, 'off');
+    assert.match(agent.followups[0].content[0].text, /^【玩家亲手掷骰结果】/);
+
+    // 10.6 Unlock True Ending -> NG+ Reset keeps 6-ending codex progress & increments runCount!
+    const updateTool = harness.tools.get('trpg_update');
+    await updateTool.execute({
+      action: 'ending',
+      endingKey: 'true',
+      title: '斩碎轮回银球',
+      text: '小队挣脱主神樊笼，重返真实星空。',
+    }, { agent });
+
+    const finishedState = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(finishedState.campaign.status, 'finished');
+    assert.equal(finishedState.blueprint.unlockedEndings.includes('true'), true);
+
+    const ngPlus = await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: { subAction: 'reset-ng-plus' },
+    });
+    assert.equal(ngPlus.status, 200);
+    assert.equal(ngPlus.data.state.blueprint.runCount, 2);
+    assert.equal(ngPlus.data.state.blueprint.unlockedEndings.includes('true'), true);
+    assert.equal(ngPlus.data.state.campaign.status, 'playing');
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 
 

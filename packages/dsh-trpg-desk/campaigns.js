@@ -1,52 +1,102 @@
 /**
- * 跑团台 · 多团目录与四步向导创团
+ * 跑团台 v2.0.0 · 多团目录、20 套标准剧本一键实例化、AI 自适应创世与四步向导创团
  *
  * <dataDir>/campaigns/index.json   团目录（id → 相对 dataDir 的存档文件）
  * <dataDir>/campaigns/active.json  最近正在查看/使用的团
  *
- * - 若 fallbackStatePath（如 <dataDir>/campaign.json）已存在，首次启动自动纳管进目录；
+ * - 若 fallbackStatePath（如 <dataDir>/campaign.json）已存在，首次启动自动无损纳管进目录（不改写 revision）；
  * - 若无任何存档文件（全新安装），自动初始化空目录 { campaigns: [], defaultCampaignId: "" }，绝不抛 STATE_MISSING。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicWriteJson, readState, writeState } from './engine.js';
+import {
+  atomicWriteJson,
+  ensureWorldPresetsLoaded,
+  hydrateCampaignState,
+  normalizeDirectorConfig,
+  readState,
+  syncWorldFrameworkToSystems,
+  writeState,
+} from './engine.js';
 
 const CATALOG_VERSION = 1;
 export const DEFAULT_STORY_DIRECTION =
-  '以玩家主角为中心的故事。按场景和在场情况分配戏份，不必每轮所有人都说话；不在场的角色不给台词。恋爱自由但不强行配对，不写露骨内容；角色均为成年人。';
+  '以玩家主角为中心展开群像互动跑团。采用正式跑团剧场分镜（【GM 场面】与【角色名 · 动作/神态】「台词」），在场同伴每拍具备自主行动与性格反应，不在场角色不强行插话；恋爱自由但不强行配对，不写露骨内容；登场角色均为成年人。';
 
 export const GENRE_PRESETS = {
-  fantasy: { label: '奇幻冒险', premiseHint: '边境古城近来频现迷雾与失踪委托，一封署名不明的羊皮信将旅人引向废弃钟楼。' },
-  cyberpunk: { label: '赛博都市', premiseHint: '霓虹雨夜的下城区，一段加密记忆芯片在黑市流转，巨企安保已封锁第三街区。' },
-  mystery: { label: '悬疑调查', premiseHint: '暴风雨切断了海岛庄园与外界的联络，午夜钟声响起后，收藏室里的关键证物不翼而飞。' },
-  xianxia: { label: '仙侠江湖', premiseHint: '山门大比前夕，尘封多年的古碑忽然浮现裂纹，山下客栈聚集了各怀心思的江湖客。' },
-  space: { label: '太空歌剧', premiseHint: '远航勘探船在未知星域接收到古老跃迁信标的求救脉冲，休眠舱逐一唤醒船员。' },
-  custom: { label: '自定义题材', premiseHint: '' },
+  fantasy: {
+    label: '奇幻冒险',
+    resurrectionLaw: 'mystic-revival',
+    revealStyle: 'gradual-iceberg',
+    premiseHint: '边境古城近来频现迷雾与失踪委托，一封署名不明的羊皮信将旅人引向废弃钟楼。',
+  },
+  cyberpunk: {
+    label: '赛博都市',
+    resurrectionLaw: 'hub-exchange-revive',
+    revealStyle: 'gradual-iceberg',
+    premiseHint: '霓虹雨夜的下城区，一段加密记忆芯片在黑市流转，巨企安保已封锁第三街区。',
+  },
+  mystery: {
+    label: '悬疑调查',
+    resurrectionLaw: 'realistic-no-resurrection',
+    revealStyle: 'mystery-box',
+    premiseHint: '暴风雨切断了海岛庄园与外界的联络，午夜钟声响起后，收藏室里的关键证物不翼而飞。',
+  },
+  xianxia: {
+    label: '仙侠江湖',
+    resurrectionLaw: 'mystic-revival',
+    revealStyle: 'gradual-iceberg',
+    premiseHint: '山门大比前夕，尘封多年的古碑忽然浮现裂纹，山下客栈聚集了各怀心思的江湖客。',
+  },
+  space: {
+    label: '太空歌剧',
+    resurrectionLaw: 'hub-exchange-revive',
+    revealStyle: 'open-sandbox',
+    premiseHint: '远航勘探船在未知星域接收到古老跃迁信标的求救脉冲，休眠舱逐一唤醒船员。',
+  },
+  infinite: {
+    label: '无限流闯关',
+    resurrectionLaw: 'hub-exchange-revive',
+    revealStyle: 'infinite-flow',
+    premiseHint: '银白中枢空间倒计时归零，传送光柱将小队投向第一场未知试炼副本。',
+  },
+  cozy: {
+    label: '日常养老与恋爱',
+    resurrectionLaw: 'story-armor',
+    revealStyle: 'detail-microscope',
+    premiseHint: '搬进海风或星光环绕的新屋檐第一天，性格迥异的同伴与室友推开了门。',
+  },
+  custom: {
+    label: '自定义题材',
+    resurrectionLaw: 'mystic-revival',
+    revealStyle: 'gradual-iceberg',
+    premiseHint: '',
+  },
 };
 
 export const RULES_TEMPLATES = {
   narrative: {
     id: 'narrative',
     label: '纯叙事无数值',
-    guide: '专注剧情抉择、人物关系与线索推理；角色卡不设生命值与复杂加值，仅在戏剧性悬念处按需进行简单命运掷骰。',
+    guide: '专注剧情抉择、人物关系与线索推理；角色卡不设生命值与复杂加值，仅在戏剧性悬念处按需进行命运掷骰。',
   },
   'd20-light': {
     id: 'd20-light',
     label: 'D20 轻检定 + HP/资源',
-    guide: '采用 1d20 + 修正值对比 DC 的轻量检定（支持优势/劣势），角色拥有生命值（HP）与精力/资源条。',
+    guide: '采用 1d20 + 技能/属性修正对比 DC 的可视化检定（支持优势/劣势、能力卡助推与同伴援护），角色拥有生命值与精力条。',
   },
   'custom-bars': {
     id: 'custom-bars',
     label: '自定义属性与资源条',
-    guide: '使用自定义资源条（customStats，如生命/理智/灵力/信用点等）记录状态，配合灵活骰式判定。',
+    guide: '使用专属世界观资源条（customStats，如生命/理智/灵力/惬意值等）记录状态，配合可视化检定。',
   },
 };
 
 const PACING_LABELS = {
   fast: '快节奏强推进（迅速切入冲突与关键抉择，少铺垫）',
   balanced: '均衡叙事与探索（剧情张力、线索调查与人物互动兼顾）',
-  immersive: '细腻慢热沉浸（注重环境氛围、人物细节与日常余韵）',
+  immersive: '细腻慢热沉浸（注重环境氛围、人物微表情与日常余韵）',
 };
 
 function nowIso() {
@@ -134,7 +184,7 @@ export function resolveInDataDir(dataDir, file) {
 /**
  * 保证团目录存在：
  * - 若已有非空目录，直接加载并校验活跃团；
- * - 若 fallbackStatePath 存在，将其纳管进目录（不改写原存档文件）；
+ * - 若 fallbackStatePath 存在，将其无损纳管进目录（不改写原存档文件）；
  * - 若尚无任何存档（全新安装），创建空目录 { campaigns: [], defaultCampaignId: "" }。
  */
 export function ensureCatalog(dataDir, fallbackStatePath = path.join(dataDir, 'campaign.json')) {
@@ -195,6 +245,8 @@ export function listCampaigns(dataDir, fallbackStatePath) {
     try {
       const state = readState(resolveInDataDir(dataDir, entry.file));
       const campaign = state.campaign || {};
+      const bp = state.blueprint || {};
+      const wf = state.worldFramework || {};
       return {
         id: entry.id,
         title: campaign.title || entry.id,
@@ -206,6 +258,10 @@ export function listCampaigns(dataDir, fallbackStatePath) {
         revision: Number.isInteger(state.revision) ? state.revision : 0,
         protagonist: state.player && state.player.name ? state.player.name : '',
         rulesTemplate: state.flags && state.flags.rulesTemplate ? state.flags.rulesTemplate : '',
+        genreTag: wf.genreTag || (state.flags && state.flags.genreLabel) || '',
+        presetId: campaign.presetId || (state.flags && state.flags.presetId) || '',
+        runCount: Number(bp.runCount) || 1,
+        unlockedEndingsCount: Array.isArray(bp.unlockedEndings) ? bp.unlockedEndings.length : 0,
       };
     } catch (error) {
       return {
@@ -288,15 +344,292 @@ export function adoptCampaignFile(dataDir, id, relativeFile, fallbackStatePath) 
   return cleanId;
 }
 
-function allocateCampaignId(catalog) {
+function allocateCampaignId(catalog, prefix = 'run') {
+  const cleanPrefix = safeId(prefix) || 'run';
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    const candidate = `run-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    const candidate = `${cleanPrefix}-${randomUUID().replace(/-/g, '').slice(0, 6)}`;
     if (!catalog.campaigns.some((item) => item.id === candidate)) {
       return candidate;
     }
   }
   throw new Error('新团 id 生成失败，请重试。');
 }
+
+/* -------------------------------------------------------------------------- */
+/* 20 套内置标准剧本库与 `+` AI 自适应创世                                      */
+/* -------------------------------------------------------------------------- */
+
+export async function listWorldPresets() {
+  const mod = await ensureWorldPresetsLoaded();
+  if (mod && typeof mod.listPresetSummaries === 'function') {
+    return mod.listPresetSummaries();
+  }
+  if (mod && Array.isArray(mod.BUILT_IN_CAMPAIGNS)) {
+    return mod.BUILT_IN_CAMPAIGNS.map((p) => ({
+      id: p.id,
+      index: p.index,
+      genreTag: p.genreTag,
+      icon: p.icon,
+      badge: p.badge,
+      title: p.title,
+      subtitle: p.subtitle,
+      tagline: p.tagline,
+    }));
+  }
+  return [];
+}
+
+export async function createPresetCampaign(dataDir, input = {}, fallbackStatePath) {
+  const catalog = ensureCatalog(dataDir, fallbackStatePath);
+  const presetId = cleanText(input.presetId || input.id, 64);
+  if (!presetId) {
+    const err = new Error('请选择要开启的标准剧本（presetId）。');
+    err.code = 'PRESET_ID_REQUIRED';
+    throw err;
+  }
+
+  const mod = await ensureWorldPresetsLoaded();
+  if (!mod || typeof mod.instantiatePresetCampaign !== 'function') {
+    const err = new Error('内置剧本库模块尚未就绪。');
+    err.code = 'PRESET_ENGINE_UNAVAILABLE';
+    throw err;
+  }
+
+  const id = allocateCampaignId(catalog, presetId.slice(0, 18));
+  const protoOverride = {};
+  if (cleanText(input.protagonistName, 40)) protoOverride.name = cleanText(input.protagonistName, 40);
+  if (cleanText(input.protagonistRole, 40)) protoOverride.role = cleanText(input.protagonistRole, 40);
+  const overrides = {
+    ...(input.overrides && typeof input.overrides === 'object' ? input.overrides : {}),
+    campaignId: id,
+    ...(cleanText(input.title, 80) ? { title: cleanText(input.title, 80) } : {}),
+    ...(Object.keys(protoOverride).length > 0 ? { protagonist: protoOverride } : {}),
+  };
+
+  const state = mod.instantiatePresetCampaign(presetId, overrides);
+  if (!state || typeof state !== 'object') {
+    const err = new Error(`找不到内置标准剧本：${presetId}`);
+    err.code = 'PRESET_NOT_FOUND';
+    throw err;
+  }
+
+  state.campaign = {
+    ...(state.campaign || {}),
+    id,
+    presetId,
+    ...(cleanText(input.title, 80) ? { title: cleanText(input.title, 80) } : {}),
+  };
+
+  hydrateCampaignState(state);
+
+  // 应用预设初始技能等级（若预设定义了 initialSkillLevels）
+  const initSkillLevels = state.player && state.player.initialSkillLevels;
+  if (initSkillLevels && typeof initSkillLevels === 'object' && state.skillTree) {
+    for (const [skId, lv] of Object.entries(initSkillLevels)) {
+      if (state.skillTree[skId] && Number.isFinite(Number(lv))) {
+        const clampedLv = Math.max(0, Math.min(5, Math.trunc(Number(lv))));
+        state.skillTree[skId].level = Math.max(state.skillTree[skId].level, clampedLv);
+        state.skillTree[skId].bonus = state.skillTree[skId].level;
+      }
+    }
+  }
+
+  const openingPrompt = [
+    '【跑团台 · 标准剧本已开场】',
+    `玩家已从剧本库一键开启《${state.campaign.title}》（${state.campaign.episode || '第一幕'}），存档内已载入专属世界观属性面板、${state.economy.currencyName}商城、专属技能树、6 大多结局骨架、同伴迷雾底牌与第一幕互动选项。`,
+    '请先调用 `trpg_status`（以及需要查看同伴隐藏底牌时调 `trpg_status view="gm_secrets"`）确认当前局面，用正式跑团剧场分镜（【GM 场面】+【角色名 · 神态】「台词」）简短欢迎玩家入场，提醒玩家可直接在「总览」点选第一幕行动！',
+  ].join('\n');
+
+  state.flags = {
+    ...(state.flags || {}),
+    presetId,
+    openingPrompt,
+  };
+
+  const file = `campaigns/${id}.json`;
+  const statePath = resolveInDataDir(dataDir, file);
+  const written = writeState(statePath, state);
+  catalog.campaigns.push({ id, file });
+  if (!catalog.defaultCampaignId) catalog.defaultCampaignId = id;
+  writeCatalog(dataDir, catalog);
+  writeActiveId(dataDir, id);
+
+  return {
+    campaign: {
+      id,
+      presetId,
+      title: written.campaign.title,
+      episode: written.campaign.episode,
+      edition: written.campaign.edition,
+    },
+    state: written,
+    openingPrompt,
+  };
+}
+
+export function buildFallbackWorldForgePrompt(input = {}) {
+  const title = cleanText(input.title, 60) || 'AI 自适应创世新团';
+  const genreTag = cleanText(input.genreTag || input.genre, 30) || '自由脑洞题材';
+  const worldIdea = cleanText(input.worldIdea || input.premise, 2400) || '请根据题材构建一个充满张力与探索欲的原创跑团世界。';
+  const protoName = cleanText(input.protagonistName, 40);
+  const protoRole = cleanText(input.protagonistRole, 40);
+
+  return [
+    '【跑团台 · AI 自适应创世与系统锻造指令】',
+    `玩家新建了自定义跑团《${title}》（题材：${genreTag}），核心世界脑洞如下：`,
+    `「${worldIdea}」`,
+    protoName ? `主角设想：${protoName}${protoRole ? `（${protoRole}）` : ''}` : '主角设想：请结合世界观创建一名有代入感的主角卡。',
+    '',
+    '请作为全景跑团导演（AI GM），按顺序立即调用工具完成【世界观专属系统锻造】与【第一幕剧场开场】：',
+    '1. 调用 `trpg_update action="forge_world"`，传入贴合该世界观的 `worldFramework` 对象，至少包含：',
+    '   - `worldTitle`、`genreTag`',
+    '   - `attributesSchema`：4~5 项世界专属核心属性（`[{ key, label, defaultVal, desc }]`）',
+    '   - `vitalsSchema`：2~3 条世界专属状态资源条（`[{ key, label, value, max, hp }]`，决不千篇一律！）',
+    '   - `economyPreset`：专属货币 `currencyName`、`currencySymbol`、`startingBalance` 与 8~10 件该世界特色 `shopCatalog` 商品（含 `consumable`、`equipment`、`skillbook`、`mystery_pack`）',
+    '   - `skillTreePreset`：4 大贴合世界观的技能分支类别与 12 项具体技能（`[{ id, label, skills: [{ id, name, description }] }]`）',
+    '   - `blueprint`：`corePremise`、`centralConflict`、4 条 `routeBranches` 以及 6 大多结局骨架 `endings`（`true`/`heroic`/`bittersweet`/`twist`/`bond`/`doom`）',
+    '   - `directorOverrides`：贴合世界法则的 `revealStyle`、`resurrectionLaw`（如写实无复活 `realistic-no-resurrection`、超凡复苏 `mystic-revival`、主神兑换 `hub-exchange-revive` 或日常免死 `story-armor`）、`partyEcology` 与终局 `boss`！',
+    '2. 调用 `trpg_update action="character" create=true` 创建主角卡（`actor="pc"`）以及 2~3 位性格鲜明、带有 `publicRole` 与未揭晓战争迷雾底牌 `hiddenSecrets: [{ category, hint, truth, revealed: false }]` 的同行伙伴！',
+    '3. 调用 `trpg_update action="scene"` 写入第一幕正式互动场景：',
+    '   - `context` 必须采用**正式跑团剧场分镜体**（`【GM 场面】` + `【角色名 · 动作/神态】「台词」`），严禁剧透未解锁的 `hiddenSecrets.truth`！',
+    '   - 提供 `partyBeats` 数组呈现每位在场同伴本拍的自主微行动与发言；',
+    '   - 提供 4 个高区分度 `choices` 与等长的 `choiceContexts`！',
+  ].join('\n');
+}
+
+export async function createCustomForgedCampaign(dataDir, input = {}, fallbackStatePath) {
+  const catalog = ensureCatalog(dataDir, fallbackStatePath);
+  const worldIdea = cleanText(input.worldIdea || input.premise, 2400);
+  const genreTag = cleanText(input.genreTag || input.genre, 30) || '自定义世界';
+  const title = cleanText(input.title, 60) || (worldIdea ? worldIdea.slice(0, 18) : `${genreTag}新剧本`);
+  const episode = cleanText(input.episode, 60) || '第一幕 · 创世序章';
+
+  const mod = await ensureWorldPresetsLoaded();
+  const openingPrompt = (mod && typeof mod.buildAiWorldForgePrompt === 'function')
+    ? mod.buildAiWorldForgePrompt({ ...input, title, genreTag, worldIdea })
+    : buildFallbackWorldForgePrompt({ ...input, title, genreTag, worldIdea });
+
+  const id = allocateCampaignId(catalog, 'forge');
+  const file = `campaigns/${id}.json`;
+  const statePath = resolveInDataDir(dataDir, file);
+  const now = nowIso();
+
+  const protoName = cleanText(input.protagonistName, 40);
+  const protoRole = cleanText(input.protagonistRole, 40);
+
+  const directorCfg = normalizeDirectorConfig({
+    ...(input.partyEcology ? { partyEcology: input.partyEcology } : {}),
+    ...(input.resurrectionLaw ? { resurrectionLaw: input.resurrectionLaw } : {}),
+    worldAndPacing: {
+      ...(input.revealStyle ? { revealStyle: input.revealStyle } : {}),
+      worldLore: {
+        genre: genreTag,
+        coreRules: worldIdea || '',
+      },
+    },
+    romanceAndParty: {
+      ...(input.romanceMode ? { romanceMode: input.romanceMode } : {}),
+    },
+  });
+
+  const state = hydrateCampaignState({
+    schemaVersion: 1,
+    revision: 0,
+    createdAt: now,
+    campaign: {
+      id,
+      title,
+      episode,
+      edition: `${genreTag} · AI 动态锻造规则 v2.0`,
+      status: 'draft',
+      statusLabel: '待 AI 锻造开场',
+      tagline: worldIdea || '等待 AI 主持人按世界观动态锻造专属面板、商城、技能树与第一幕场景。',
+      storyDirection: cleanText(input.storyDirection, 1200) || DEFAULT_STORY_DIRECTION,
+    },
+    directorConfig: directorCfg,
+    scene: {
+      id: 'forge-opening',
+      act: episode,
+      title: '正在锻造专属世界法则与第一幕剧场……',
+      state: '待开场',
+      summary: worldIdea || '已提交自定义世界构想，等待 AI 主持人锻造世界框架并拉开序幕。',
+      goal: '由 AI 主持人调用 forge_world 动态生成专属属性、商城与技能树，并开启第一幕群像互动。',
+      context: [
+        `【世界构想】${worldIdea || title}`,
+        '若尚未自动唤醒主持人，可点击上方「复制开场口令」粘贴到对话发送，AI 将立即为你锻造整套专属世界规则、商城货架、技能树、同伴迷雾底牌与第一幕互动场景！',
+      ].join('\n\n'),
+      partyBeats: [],
+      choices: [],
+      choiceContexts: [],
+      selectionMode: 'single',
+    },
+    player: protoName ? {
+      id: 'pc',
+      name: protoName,
+      role: protoRole || '主角',
+      status: '正常',
+      lifeStatus: 'active',
+      conditions: [],
+      abilities: [],
+      items: [],
+      skills: [],
+      tags: [],
+    } : null,
+    party: [],
+    clues: [],
+    clock: null,
+    log: [{
+      seq: 1,
+      kind: 'system',
+      title: 'AI 自适应创世立项',
+      text: `《${title}》（${genreTag}）已建立，准备动态锻造世界观专属面板、商城与技能树。`,
+      time: now,
+    }],
+    rolls: [],
+    flags: {
+      forgeMode: true,
+      genreLabel: genreTag,
+      openingPrompt,
+    },
+    choiceHistory: [],
+    ending: null,
+  });
+
+  const written = writeState(statePath, state);
+  catalog.campaigns.push({ id, file });
+  if (!catalog.defaultCampaignId) catalog.defaultCampaignId = id;
+  writeCatalog(dataDir, catalog);
+  writeActiveId(dataDir, id);
+
+  return {
+    campaign: {
+      id,
+      title,
+      episode,
+      edition: written.campaign.edition,
+    },
+    state: written,
+    openingPrompt,
+  };
+}
+
+export function buildWorldReforgePrompt(state, customNote = '') {
+  const title = (state && state.campaign && state.campaign.title) || '当前跑团';
+  const lore = (state && state.directorConfig && state.directorConfig.worldAndPacing && state.directorConfig.worldAndPacing.worldLore) || {};
+  const tagline = (state && state.campaign && state.campaign.tagline) || '';
+  return [
+    '【跑团台 · 按当前世界观重铸商城·技能树·属性面板】',
+    `请针对当前跑团《${title}》（题材：${lore.genre || '当前世界'}｜核心设定：${lore.coreRules || tagline || '以当前存档剧情为准'}${customNote ? `｜玩家补充要求：${customNote}` : ''}），立即调用 \`trpg_update action="forge_world"\` 动态升级贴合本世界观的 \`worldFramework\`：`,
+    '- 定制 4~5 项贴合世界设定的 `attributesSchema` 与 2~3 条 `vitalsSchema`；',
+    '- 定制该世界专属货币名称 `economyPreset.currencyName` 及 8~10 件特色商品 `economyPreset.shopCatalog`；',
+    '- 定制 4 大分支共 12 项贴合世界背景的 `skillTreePreset`（系统会自动保留/退还玩家已有技能点）；',
+    '- 保留现有剧情进度、线索与同伴记忆不变，完成后简短汇报新锻造的世界专属商城与技能树亮点！',
+  ].join('\n');
+}
+
+/* -------------------------------------------------------------------------- */
+/* 基础新建团与四步向导创团                                                     */
+/* -------------------------------------------------------------------------- */
 
 export function createCampaign(dataDir, input = {}, fallbackStatePath) {
   const catalog = ensureCatalog(dataDir, fallbackStatePath);
@@ -315,7 +648,7 @@ export function createCampaign(dataDir, input = {}, fallbackStatePath) {
   const file = `campaigns/${id}.json`;
   const statePath = resolveInDataDir(dataDir, file);
   const now = nowIso();
-  const state = {
+  const state = hydrateCampaignState({
     schemaVersion: 1,
     revision: 0,
     createdAt: now,
@@ -340,6 +673,7 @@ export function createCampaign(dataDir, input = {}, fallbackStatePath) {
         '这是一个刚开张的新团。还没有主角，没有队友，也没有线索。故事从哪里开始，还没有定。',
         '可以在下面写一句想怎么开场，或者回到对话里，对 GM 说说你想要一个什么样的故事。',
       ].join('\n\n'),
+      partyBeats: [],
       choices: [],
       choiceContexts: [],
       selectionMode: 'single',
@@ -359,7 +693,7 @@ export function createCampaign(dataDir, input = {}, fallbackStatePath) {
     flags: {},
     choiceHistory: [],
     ending: null,
-  };
+  });
 
   const written = writeState(statePath, state);
   catalog.campaigns.push({ id, file });
@@ -438,7 +772,9 @@ export function buildWizardOpeningPrompt(spec) {
     charLines.push('- 建卡方式：由 AI GM 开场互动建卡。请结合世界观引子给出鲜活的开场切入，并用 `trpg_update action=character create=true actor="pc"` 创建/完善主角卡（或在第一幕选项中让玩家拍板姓名、身份与特质）。');
   }
   if (companionHint) {
-    charLines.push(`- 同伴构想：${companionHint}（需要登场时可用 trpg_update action=character create=true actor="ally-1" 创建同队角色）。`);
+    charLines.push(`- 同伴构想：${companionHint}（需要登场时可用 trpg_update action=character create=true actor="ally-1" 创建同队角色，并为同伴写入表象身份 publicRole 与战争迷雾底牌 hiddenSecrets）。`);
+  } else {
+    charLines.push('- 群像同伴：建议安排 1~3 位性格鲜明、有独立动机与未揭晓迷雾底牌（hiddenSecrets）的同行伙伴登场，避免主角唱独角戏。');
   }
 
   return [
@@ -461,9 +797,9 @@ export function buildWizardOpeningPrompt(spec) {
     `- 叙事约定：${storyDirection}`,
     '',
     '【请立即执行的开场步骤】',
-    '1. 调用 `trpg_status` 读取当前新团存档；',
-    '2. 按上面的建卡方式，调用 `trpg_update action=character create=true` 创建或完善主角卡（以及在场同伴，如有）；',
-    '3. 调用 `trpg_update action=scene` 写入第一幕的正式互动场景（含 `act`、`title`、`summary`、`goal`、`state:"进行中"`，以及 3–5 个鲜明的可选行动 `choices`，**必须同时提供详实的 `context` 与等长的 `choiceContexts`**）；',
+    '1. 调用 `trpg_status` 读取当前新团存档（可选调用 `trpg_update action="forge_world"` 或 `action="blueprint"` 设定贴合本世界的专属货币商城、技能树与 6 大结局骨架）；',
+    '2. 按上面的建卡方式，调用 `trpg_update action=character create=true` 创建或完善主角卡及在场同伴（同伴若有隐藏秘密请写入 `hiddenSecrets` 并保持 `revealed:false`，切勿在正文提前剧透！）；',
+    '3. 调用 `trpg_update action=scene` 写入第一幕的正式互动场景：采用正式跑团剧场分镜（`【GM 场面】` + `【角色名 · 动作/神态】「台词」`），同步附上 `partyBeats` 在场同伴微行动数组，以及 3–5 个鲜明的可选行动 `choices`（**必须同时提供详实的 `context` 与等长的 `choiceContexts`**）；',
     '4. 调用 `trpg_update action=log kind="opening"` 记下第一条开场战报，并在对话中呈现富有画面感的开场演出，最后提示玩家可在左侧「跑团台 · 总览」直接点选行动。',
   ].join('\n');
 }
@@ -530,6 +866,7 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
       realm: '',
       school: protagonistSpec.school || '',
       status: '正常',
+      lifeStatus: 'active',
       conditions: [],
       abilities: [],
       items: [],
@@ -570,7 +907,21 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
   const statePath = resolveInDataDir(dataDir, file);
   const now = nowIso();
 
-  const state = {
+  const pacingSpeedNum = pacingKey === 'fast' ? 4 : (pacingKey === 'immersive' ? 2 : 3);
+  const directorCfg = normalizeDirectorConfig({
+    resurrectionLaw: input.resurrectionLaw || genrePreset.resurrectionLaw || 'mystic-revival',
+    partyEcology: input.partyEcology || 'pure-coop',
+    worldAndPacing: {
+      revealStyle: input.revealStyle || genrePreset.revealStyle || 'gradual-iceberg',
+      pacingSpeed: pacingSpeedNum,
+      worldLore: {
+        genre: genreLabel,
+        coreRules: premise,
+      },
+    },
+  });
+
+  const state = hydrateCampaignState({
     schemaVersion: 1,
     revision: 0,
     createdAt: now,
@@ -584,6 +935,7 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
       tagline: premise,
       storyDirection,
     },
+    directorConfig: directorCfg,
     scene: {
       id: 'opening',
       act: '第一幕 · 序章',
@@ -599,6 +951,7 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
           ? `主角「${player.name}」（${player.role}）已准备就绪，正在等待主持人写入第一幕互动选项。`
           : '已通过创团向导设定世界观与规则。若尚未自动唤醒主持人，可点击上方「复制开场口令」粘贴到对话中立刻开场。',
       ].join('\n\n'),
+      partyBeats: [],
       choices: [],
       choiceContexts: [],
       selectionMode: 'single',
@@ -628,7 +981,7 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
     },
     choiceHistory: [],
     ending: null,
-  };
+  });
 
   const written = writeState(statePath, state);
   catalog.campaigns.push({ id, file });

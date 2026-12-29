@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-trpg-desk",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "通用跑团台：管理多团跨会话存档、四步向导创团、总览点选与自由行动、AI 主持人工具（读档/掷骰/写档）与多人联机协同。",
+  "description": "跑团台 v2.0.0：20套跨题材标准剧本一键开玩、AI自适应世界观锻造（专属属性/商城/技能树/6大结局）、战争迷雾同伴档案与感情线、总览可视化亲手掷骰、54张扑克与三系卡牌、全景导演调控台、原生模型与关闭深度思考极速模式、多人联机协同。",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -20,8 +20,10 @@
     "index.js",
     "campaigns.js",
     "engine.js",
+    "model-config.js",
     "mp-host.js",
     "client.js",
+    "systems/*.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

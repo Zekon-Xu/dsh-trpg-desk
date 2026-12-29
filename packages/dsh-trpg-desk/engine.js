@@ -1,11 +1,102 @@
 /**
- * 跑团台 · 持久规则引擎（骰式判定、角色/场景/线索/日志与选择记录）
- * 纯 Node 模块：读取/写入存档 JSON、掷骰、应用状态变更、生成状态摘要。
- * 不依赖宿主框架包，方便单测，也方便面板与联机桥通过 HTTP 读写同一份存档。
+ * 跑团台 v2.0.0 · 持久规则与全景导演引擎
+ * 纯 Node ES 模块：
+ * - Android Bionic / FUSE 兼容的同目录原子读写
+ * - 全景导演配置、多结局剧本骨架、战争迷雾档案、阵营生态、世界观生死复活法则
+ * - 经济商城、结构化背包、54 张宿命扑克、三大跑团卡组、幸运小工具、动态技能树
+ * - 手动可视化检定状态机（pendingRoll -> resolveManualRoll）与动态世界观锻造（forge_world）
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomInt } from 'node:crypto';
+import {
+  BOSS_ARCHETYPES,
+  DEFAULT_DIRECTOR_CONFIG,
+  DICE_SYSTEMS,
+  DIFFICULTY_TIERS,
+  DIRECTOR_PRESETS,
+  ENDING_ARCHETYPES,
+  EVENT_CATEGORIES,
+  LIFE_STATUS_META,
+  PACING_SPEED_LABELS,
+  PARTY_ECOLOGY_MODES,
+  RESURRECTION_LAWS,
+  REVEAL_STYLES,
+  ROMANCE_MODES,
+  advanceBossClock,
+  advanceTurnCounters,
+  applyDirectorPreset,
+  compileDirectorSystemPrompt,
+  createPendingRoll,
+  ensureBlueprint,
+  ensurePartyDossiers,
+  listAvailableCompanionAssists,
+  maskStateForPlayer,
+  normalizeDirectorConfig,
+  normalizePartyBeats,
+  resetRunKeepEndings,
+  resolveManualRoll,
+  revealCharacterSecret,
+  reviveOrRecallCharacter,
+  rollRandomEventIfDue,
+  transitionActorLifeStatus,
+  unlockEnding,
+  updateBlueprint,
+  updateCompanionRelationship,
+} from './systems/director-config.js';
+import {
+  CURRENCY_PRESETS,
+  ITEM_CATEGORY_META,
+  RARITY_META,
+  adjustCurrency,
+  allocateSkillPoint,
+  buyShopItem,
+  discardPoker,
+  drawCard,
+  drawFortuneStick,
+  drawPoker,
+  ensureRichSystems,
+  evaluatePokerHand,
+  flipCoin,
+  getEffectiveDeckCatalogs,
+  getEffectiveItemCatalog,
+  getEffectiveShopDiscount,
+  getEffectiveSkillCatalog,
+  grantInventoryItem,
+  grantProgression,
+  listActiveSkills,
+  playCard,
+  refreshShop,
+  resetDeck,
+  sellInventoryItem,
+  setCurrencyPreset,
+  shufflePoker,
+  spinCrisisWheel,
+  syncPlayerLegacyAliases,
+  syncWorldFrameworkToSystems,
+  toggleEquipItem,
+  useInventoryItem,
+} from './systems/items-economy-skills.js';
+
+import {
+  BUILT_IN_CAMPAIGNS,
+  applyWorldFramework,
+  buildAiWorldForgePrompt,
+  instantiatePresetCampaign,
+  listPresetSummaries,
+  normalizeWorldFramework,
+} from './systems/world-presets.js';
+
+export async function ensureWorldPresetsLoaded() {
+  return {
+    BUILT_IN_CAMPAIGNS,
+    applyWorldFramework,
+    buildAiWorldForgePrompt,
+    instantiatePresetCampaign,
+    listPresetSummaries,
+    normalizeWorldFramework,
+  };
+}
 
 const MAX_DICE = 24;
 const MAX_SIDES = 1000;
@@ -76,6 +167,311 @@ function getMaxSeq(entries) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* 世界观框架桥接与无损状态水合                                                */
+/* -------------------------------------------------------------------------- */
+
+function bridgeWorldFrameworkAliases(state) {
+  if (!state || typeof state !== 'object') return;
+  const wf = state.worldFramework;
+  if (!wf || typeof wf !== 'object') return;
+
+  if (wf.economyPreset && typeof wf.economyPreset === 'object') {
+    if (Array.isArray(wf.economyPreset.shopItems) && !Array.isArray(wf.economyPreset.shopCatalog)) {
+      wf.economyPreset.shopCatalog = wf.economyPreset.shopItems;
+    }
+    if (Array.isArray(wf.shopItems) && !Array.isArray(wf.shopCatalog)) {
+      wf.shopCatalog = wf.shopItems;
+    }
+  } else if (Array.isArray(wf.shopItems) && !Array.isArray(wf.shopCatalog)) {
+    wf.shopCatalog = wf.shopItems;
+  }
+
+  if (!state.directorConfig && wf.directorOverrides && typeof wf.directorOverrides === 'object') {
+    const ov = wf.directorOverrides;
+    state.directorConfig = normalizeDirectorConfig({
+      ...ov,
+      worldAndPacing: {
+        ...(ov.worldAndPacing || {}),
+        ...(ov.revealStyle ? { revealStyle: ov.revealStyle } : {}),
+        ...(ov.pacingSpeed !== undefined ? { pacingSpeed: ov.pacingSpeed } : {}),
+        ...(ov.stageClearRewards !== undefined ? { stageClearRewards: ov.stageClearRewards } : {}),
+        ...(ov.worldLore ? { worldLore: ov.worldLore } : {}),
+      },
+      randomness: {
+        ...(ov.randomness || {}),
+        ...(ov.difficultyTier ? { difficultyTier: ov.difficultyTier } : {}),
+        ...(ov.chaosLevel !== undefined ? { chaosLevel: ov.chaosLevel } : {}),
+      },
+    });
+  }
+
+  if (state.player && typeof state.player === 'object') {
+    if (Array.isArray(wf.attributesSchema) && wf.attributesSchema.length > 0) {
+      if (!state.player.attributes || typeof state.player.attributes !== 'object' || Object.keys(state.player.attributes).length === 0) {
+        const attrs = {};
+        for (const def of wf.attributesSchema) {
+          if (!def || typeof def !== 'object') continue;
+          const label = String(def.label || def.key || '').trim();
+          if (!label) continue;
+          attrs[label] = Number.isFinite(Number(def.defaultVal)) ? Math.trunc(Number(def.defaultVal)) : 12;
+        }
+        if (Object.keys(attrs).length > 0) {
+          state.player.attributes = attrs;
+        }
+      }
+    }
+    if (Array.isArray(wf.vitalsSchema) && wf.vitalsSchema.length > 0) {
+      const hasLegacyHp = state.player.hp !== undefined && state.player.maxHp !== undefined;
+      const hasCustom = Array.isArray(state.player.customStats) && state.player.customStats.length > 0;
+      if (!hasLegacyHp && !hasCustom) {
+        state.player.customStats = wf.vitalsSchema
+          .filter((v) => v && typeof v === 'object' && (v.label || v.key))
+          .map((v, idx) => {
+            const max = Number.isFinite(Number(v.max)) ? Math.trunc(Number(v.max)) : 100;
+            const val = Number.isFinite(Number(v.value)) ? Math.trunc(Number(v.value)) : max;
+            return {
+              key: String(v.key || `vital-${idx + 1}`),
+              label: String(v.label || v.key),
+              value: val,
+              max,
+              ...(v.hp === true || idx === 0 ? { hp: true } : {}),
+            };
+          });
+      }
+    }
+  }
+}
+
+/**
+ * 幂等无损补齐 v2.0 全部跑团系统字段（不递增 revision，不破坏旧存档任何字段）。
+ */
+export function hydrateCampaignState(state) {
+  if (!state || typeof state !== 'object' || state.empty === true) return state;
+  bridgeWorldFrameworkAliases(state);
+
+  // 兼容数组格式的 player.skillTree / state.skillTree 转为按 id 索引的对象树
+  const convertArraySkillTree = (arr) => {
+    const mapObj = {};
+    for (const sk of arr) {
+      if (sk && typeof sk === 'object' && sk.id) {
+        mapObj[sk.id] = { ...sk };
+      }
+    }
+    return mapObj;
+  };
+  if (Array.isArray(state.skillTree)) {
+    state.skillTree = convertArraySkillTree(state.skillTree);
+  } else if (!state.skillTree && state.player && Array.isArray(state.player.skillTree)) {
+    state.skillTree = convertArraySkillTree(state.player.skillTree);
+  }
+
+  state.directorConfig = normalizeDirectorConfig(state.directorConfig);
+  ensureRichSystems(state);
+  ensureBlueprint(state);
+  ensurePartyDossiers(state);
+
+  // 归一化商城货架字段别名与卡牌动作属性别名
+  if (state.shop && Array.isArray(state.shop.stock)) {
+    state.shop.stock = state.shop.stock.map((s, idx) => ({
+      ...s,
+      stockId: s.stockId || s.id || `shop-${s.tplId || idx + 1}`,
+      tplId: s.tplId || s.id || `item-${idx + 1}`,
+      categoryLabel: s.categoryLabel || (ITEM_CATEGORY_META[s.category] && ITEM_CATEGORY_META[s.category].label) || s.category,
+      rarityLabel: s.rarityLabel || (RARITY_META[s.rarity] && RARITY_META[s.rarity].label) || s.rarity,
+    }));
+  }
+  if (state.economy && Array.isArray(state.economy.ledger)) {
+    state.economy.ledger = state.economy.ledger.map((tx, idx) => ({
+      ...tx,
+      id: tx.id || `tx-${idx + 1}`,
+      delta: tx.delta !== undefined ? tx.delta : (Number(tx.amount) || 0),
+      reason: tx.reason || tx.note || '收支记录',
+      balanceAfter: tx.balanceAfter !== undefined ? tx.balanceAfter : state.economy.balance,
+    }));
+  }
+  if (state.randomizers && state.randomizers.decks) {
+    const normalizeCardItem = (c) => {
+      if (!c || typeof c !== 'object') return c;
+      const out = { ...c, tplId: c.tplId || c.id };
+      if (out.advantage === true && !out.rollMode) out.rollMode = 'advantage';
+      if (out.dcShift !== undefined && out.dcDelta === undefined) out.dcDelta = Number(out.dcShift) || 0;
+      if (Number(out.bonusCurrency) > 0 && out.grantGold === undefined) out.grantGold = Number(out.bonusCurrency);
+      if (typeof out.bonusSkill === 'string' && out.bonusSkill.trim() && !out.skillBonuses) {
+        out.skillBonuses = { [out.bonusSkill.trim()]: 1 };
+      }
+      return out;
+    };
+    for (const dKey of ['identity', 'ability', 'item']) {
+      const deck = state.randomizers.decks[dKey];
+      if (deck && typeof deck === 'object') {
+        if (Array.isArray(deck.drawPile)) deck.drawPile = deck.drawPile.map(normalizeCardItem);
+        if (Array.isArray(deck.hand)) deck.hand = deck.hand.map(normalizeCardItem);
+        if (Array.isArray(deck.discardPile)) deck.discardPile = deck.discardPile.map(normalizeCardItem);
+      }
+    }
+  }
+
+  if (state.scene && typeof state.scene === 'object') {
+    if (Array.isArray(state.scene.partyBeats)) {
+      state.scene.partyBeats = normalizePartyBeats(state.scene.partyBeats, state);
+    } else {
+      state.scene.partyBeats = [];
+    }
+  }
+  return state;
+}
+
+/**
+ * 面向前端玩家视图的战争迷雾脱敏投影（克隆后处理，绝不污染原对象或磁盘文件）：
+ * - 剥离未解锁的 hiddenSecrets[].truth 与隐藏阵营
+ * - 按 fogOfWar.maskExactAffinity 遮罩精确好感度数值并生成态度观察标签
+ * - 遮罩未点亮结局的剧透尾声与隐藏条件（保留结局标题、类型徽章、提示与收敛度百分比）
+ * - 附带当前世界观生效的技能树分类、商品分类与可用同伴援护元数据供前端直接渲染
+ */
+export function projectPlayerState(rawState, options = {}) {
+  if (!rawState || typeof rawState !== 'object' || rawState.empty === true) return rawState;
+  const working = JSON.parse(JSON.stringify(rawState));
+  hydrateCampaignState(working);
+
+  const endingTitlesByKey = new Map();
+  if (working.blueprint && Array.isArray(working.blueprint.endings)) {
+    for (const e of working.blueprint.endings) {
+      if (e && e.key) endingTitlesByKey.set(e.key, e.title || e.label || e.key);
+    }
+  }
+
+  const masked = maskStateForPlayer(working, options);
+  if (masked.blueprint && Array.isArray(masked.blueprint.endings)) {
+    masked.blueprint.endings = masked.blueprint.endings.map((e) => ({
+      ...e,
+      title: e.title || endingTitlesByKey.get(e.key) || e.label,
+    }));
+  }
+
+  const skillCatalog = getEffectiveSkillCatalog(working);
+  masked.systemMeta = {
+    skillCategories: skillCatalog.categories,
+    skills: skillCatalog.skills,
+    effectiveShopDiscount: getEffectiveShopDiscount(working),
+    availableAssists: listAvailableCompanionAssists(working),
+    currencyPresets: CURRENCY_PRESETS,
+    itemCategories: ITEM_CATEGORY_META,
+    rarities: RARITY_META,
+    directorPresets: Object.values(DIRECTOR_PRESETS).map((p) => ({
+      id: p.id,
+      label: p.label,
+      description: p.description,
+    })),
+    eventCategories: EVENT_CATEGORIES,
+    difficultyTiers: DIFFICULTY_TIERS,
+    revealStyles: REVEAL_STYLES,
+    pacingLabels: PACING_SPEED_LABELS,
+    bossArchetypes: BOSS_ARCHETYPES,
+    diceSystems: DICE_SYSTEMS,
+    romanceModes: ROMANCE_MODES,
+    partyEcologyModes: PARTY_ECOLOGY_MODES,
+    resurrectionLaws: RESURRECTION_LAWS,
+    lifeStatusMeta: LIFE_STATUS_META,
+    endingArchetypes: ENDING_ARCHETYPES,
+  };
+
+  return masked;
+}
+
+function fallbackApplyWorldFramework(state, rawFramework = {}) {
+  const wf = rawFramework && typeof rawFramework === 'object' ? JSON.parse(JSON.stringify(rawFramework)) : {};
+  state.worldFramework = {
+    ...(state.worldFramework && typeof state.worldFramework === 'object' ? state.worldFramework : {}),
+    ...wf,
+  };
+  if (wf.directorOverrides && typeof wf.directorOverrides === 'object') {
+    const ov = wf.directorOverrides;
+    state.directorConfig = normalizeDirectorConfig({
+      ...(state.directorConfig || {}),
+      ...ov,
+      worldAndPacing: {
+        ...((state.directorConfig && state.directorConfig.worldAndPacing) || {}),
+        ...(ov.worldAndPacing || {}),
+        ...(ov.revealStyle ? { revealStyle: ov.revealStyle } : {}),
+        ...(ov.pacingSpeed !== undefined ? { pacingSpeed: ov.pacingSpeed } : {}),
+        ...(ov.worldLore ? { worldLore: ov.worldLore } : {}),
+      },
+      randomness: {
+        ...((state.directorConfig && state.directorConfig.randomness) || {}),
+        ...(ov.randomness || {}),
+        ...(ov.difficultyTier ? { difficultyTier: ov.difficultyTier } : {}),
+        ...(ov.chaosLevel !== undefined ? { chaosLevel: ov.chaosLevel } : {}),
+      },
+    });
+  }
+  if (wf.blueprint && typeof wf.blueprint === 'object') {
+    ensureBlueprint(state, wf.blueprint);
+  }
+  if (wf.startingPlayer && typeof wf.startingPlayer === 'object' && !state.player) {
+    state.player = {
+      id: 'pc',
+      status: '正常',
+      conditions: [],
+      abilities: [],
+      items: [],
+      skills: [],
+      tags: [],
+      ...JSON.parse(JSON.stringify(wf.startingPlayer)),
+    };
+  }
+  if (Array.isArray(wf.startingParty) && wf.startingParty.length > 0 && (!Array.isArray(state.party) || state.party.length === 0)) {
+    state.party = JSON.parse(JSON.stringify(wf.startingParty));
+  }
+  if (wf.openingScene && typeof wf.openingScene === 'object') {
+    state.scene = {
+      ...(state.scene || {}),
+      ...JSON.parse(JSON.stringify(wf.openingScene)),
+    };
+  }
+  bridgeWorldFrameworkAliases(state);
+  syncWorldFrameworkToSystems(state);
+  hydrateCampaignState(state);
+  return state;
+}
+
+export function applyDynamicWorldFramework(state, rawFramework, options = {}) {
+  const prevSpent = state && state.economy && Number.isFinite(Number(state.economy.totalSpent))
+    ? Number(state.economy.totalSpent)
+    : 0;
+  const hasExplicitStartingBalance = Boolean(
+    rawFramework
+    && typeof rawFramework === 'object'
+    && (
+      rawFramework.startingBalance !== undefined
+      || (rawFramework.economyPreset && rawFramework.economyPreset.startingBalance !== undefined)
+    ),
+  );
+  const effectiveOptions = {
+    ...(prevSpent === 0 && hasExplicitStartingBalance ? { resetBalance: true } : {}),
+    ...options,
+  };
+  if (typeof applyWorldFramework === 'function') {
+    applyWorldFramework(state, rawFramework, effectiveOptions);
+  } else {
+    fallbackApplyWorldFramework(state, rawFramework);
+  }
+  const forgedBespokeStock = state.shop && Array.isArray(state.shop.stock) && state.shop.stock.length > 0
+    ? JSON.parse(JSON.stringify(state.shop.stock))
+    : null;
+  bridgeWorldFrameworkAliases(state);
+  syncWorldFrameworkToSystems(state);
+  if (forgedBespokeStock && forgedBespokeStock.length > 0) {
+    const seenTpls = new Set(forgedBespokeStock.map((s) => s && (s.tplId || s.id)).filter(Boolean));
+    const extras = (state.shop.stock || []).filter((s) => s && !seenTpls.has(s.tplId));
+    state.shop.stock = forgedBespokeStock.length >= 8
+      ? forgedBespokeStock
+      : [...forgedBespokeStock, ...extras.slice(0, 8 - forgedBespokeStock.length)];
+  }
+  hydrateCampaignState(state);
+  return state;
+}
+
+/* -------------------------------------------------------------------------- */
 /* 存档读写                                                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -129,7 +525,7 @@ export function writeState(statePath, state) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 骰子                                                                         */
+/* 骰子与手动可视化检定                                                         */
 /* -------------------------------------------------------------------------- */
 
 /**
@@ -248,12 +644,59 @@ export function rollExpression(expression, mode = 'normal') {
   };
 }
 
+export function addRollSummary(entryOrResult) {
+  if (!entryOrResult) return '';
+  if (entryOrResult.pending === true && entryOrResult.pendingRoll) {
+    return entryOrResult.summaryText || `🎲 ${entryOrResult.pendingRoll.actor} · ${entryOrResult.pendingRoll.label}（待玩家在总览亲手掷骰｜DC ${entryOrResult.pendingRoll.dc}）`;
+  }
+  const entry = entryOrResult.entry || entryOrResult;
+  const verdict = entry.success === null || entry.success === undefined
+    ? ''
+    : entry.success
+      ? (entry.critical ? '｜大成功！' : '｜成功')
+      : (entry.fumble ? '｜大失败……' : '｜失败');
+  const dcText = entry.dc === null || entry.dc === undefined ? '' : `｜DC ${entry.dc}`;
+  return `🎲 ${entry.actor} · ${entry.label}\n${entry.detail}${dcText}${verdict}`;
+}
+
 export function rollAndRecord(statePath, args = {}) {
   const state = readState(statePath);
-  const expression = args.expression;
-  if (typeof expression !== 'string' || !expression.trim()) {
-    throw new Error('必须提供 expression，例如 1d20+5。');
+  hydrateCampaignState(state);
+
+  const triggerMode = state.directorConfig && state.directorConfig.rollConfig
+    ? state.directorConfig.rollConfig.triggerMode
+    : 'manual';
+  const shouldStageManual = args.forceAuto !== true && (
+    args.manual === true
+    || triggerMode === 'manual'
+    || (triggerMode === 'semi-auto' && args.important === true)
+  );
+
+  if (shouldStageManual) {
+    if (args.expression !== undefined && (typeof args.expression !== 'string' || !args.expression.trim())) {
+      throw new Error('必须提供有效的 expression，例如 1d20+5。');
+    }
+    if (typeof args.expression === 'string' && args.expression.trim()) {
+      parseNotation(args.expression);
+    }
+    const pending = createPendingRoll(state, args);
+    const skillText = pending.skillName ? `｜匹配技能：${pending.skillName} Lv.${pending.skillLevel}(+${pending.skillBonus})` : '';
+    const summaryText = [
+      `🎲 ${pending.actor} · ${pending.label}（待玩家亲手掷骰｜${pending.expression}｜目标 DC ${pending.dc}${skillText}）`,
+      `已向玩家「总览」面板发起手动可视化检定请求（pendingRoll: ${pending.id}）。请在此处停在千钧一发的悬念瞬间，严禁在后台私自替玩家掷出点数或提前判定成败；请提示玩家在「总览」亲手点击【🎲 亲手掷骰！】（可选能力卡助推、同伴援护或命运重投）后再根据确认结果推进剧情！`,
+    ].join('\n');
+    const next = writeState(statePath, state);
+    return {
+      pending: true,
+      pendingRoll: pending,
+      entry: null,
+      summaryText,
+      revision: next.revision,
+      state: next,
+    };
   }
+
+  const expression = typeof args.expression === 'string' && args.expression.trim() ? args.expression : '1d20';
   const rolled = rollExpression(expression, args.mode || 'normal');
   const dc = Number.isFinite(args.dc) ? Math.trunc(args.dc) : null;
   let success = null;
@@ -287,8 +730,11 @@ export function rollAndRecord(statePath, args = {}) {
   rolls.push(entry);
   if (rolls.length > MAX_ROLL_LOG) state.rolls = rolls.slice(-MAX_ROLL_LOG);
   else state.rolls = rolls;
+  if (state.directorConfig && state.directorConfig.rollConfig) {
+    state.directorConfig.rollConfig.turnsSinceLastRoll = 0;
+  }
   const next = writeState(statePath, state);
-  return { entry, revision: next.revision, state: next };
+  return { pending: false, entry, summaryText: addRollSummary(entry), revision: next.revision, state: next };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -315,7 +761,10 @@ function findActor(state, query) {
     });
   }
   for (const member of Array.isArray(state.party) ? state.party : []) {
-    candidates.push({ actor: member, aliases: [member.id, member.name, member.role, member.title].filter(Boolean) });
+    candidates.push({ actor: member, aliases: [member.id, member.name, member.role, member.publicRole, member.title].filter(Boolean) });
+  }
+  for (const npc of Array.isArray(state.npcs) ? state.npcs : []) {
+    candidates.push({ actor: npc, aliases: [npc.id, npc.name, npc.role, npc.publicRole].filter(Boolean) });
   }
   for (const candidate of candidates) {
     for (const alias of candidate.aliases) {
@@ -342,16 +791,6 @@ function toInt(value, field) {
   return Math.trunc(toNumber(value, field));
 }
 
-function addRollSummary(entry) {
-  const verdict = entry.success === null
-    ? ''
-    : entry.success
-      ? (entry.critical ? '｜大成！' : '｜成功')
-      : (entry.fumble ? '｜翻车……' : '｜失败');
-  const dcText = entry.dc === null ? '' : `｜DC ${entry.dc}`;
-  return `🎲 ${entry.actor} · ${entry.label}\n${entry.detail}${dcText}${verdict}`;
-}
-
 function applyCharacter(state, args) {
   const rulesTemplate = state && state.flags && typeof state.flags.rulesTemplate === 'string'
     ? state.flags.rulesTemplate
@@ -371,6 +810,7 @@ function applyCharacter(state, args) {
       realm: typeof args.realm === 'string' ? args.realm.trim() : '',
       school: typeof args.school === 'string' ? args.school.trim() : '',
       status: '正常',
+      lifeStatus: 'active',
       conditions: [],
       abilities: [],
       items: [],
@@ -382,6 +822,7 @@ function applyCharacter(state, args) {
       base.maxHp = 10;
     }
     state.player = base;
+    bridgeWorldFrameworkAliases(state);
   } else if (state.player && args.create === true && actorQuery && !isProtagonistQuery) {
     let existing = null;
     try {
@@ -397,16 +838,20 @@ function applyCharacter(state, args) {
       const member = {
         id: state.party.some((m) => m && m.id === safePartyId) ? `ally-${nextIdx}-${Date.now().toString(36)}` : safePartyId,
         name: memberName,
-        role: typeof args.role === 'string' ? args.role.trim() : '',
+        role: typeof args.role === 'string' ? args.role.trim() : (typeof args.publicRole === 'string' ? args.publicRole.trim() : ''),
+        publicRole: typeof args.publicRole === 'string' ? args.publicRole.trim() : (typeof args.role === 'string' ? args.role.trim() : ''),
         path: typeof args.path === 'string' ? args.path.trim() : '',
         realm: typeof args.realm === 'string' ? args.realm.trim() : '',
         school: typeof args.school === 'string' ? args.school.trim() : '',
+        faction: typeof args.faction === 'string' ? args.faction.trim() : 'ally',
         status: '正常',
+        lifeStatus: 'active',
         conditions: [],
         abilities: [],
         items: [],
         skills: [],
         tags: [],
+        hiddenSecrets: Array.isArray(args.hiddenSecrets) ? args.hiddenSecrets : [],
       };
       if (rulesTemplate !== 'narrative' && rulesTemplate !== 'custom-bars') {
         member.hp = 10;
@@ -417,7 +862,9 @@ function applyCharacter(state, args) {
   }
 
   const actor = findActor(state, actorQuery);
+  const isPlayerActor = state.player === actor;
   const before = { hp: actor.hp, qi: actor.qi };
+
   for (const field of ['maxHp', 'maxQi', 'guard', 'resolve']) {
     if (typeof args[field] === 'number') actor[field] = toInt(args[field], field);
   }
@@ -429,17 +876,30 @@ function applyCharacter(state, args) {
   if (typeof actor.maxHp === 'number' && typeof actor.hp === 'number') actor.hp = clamp(Number(actor.hp) || 0, 0, actor.maxHp);
   if (typeof actor.maxQi === 'number' && typeof actor.qi === 'number') actor.qi = clamp(Number(actor.qi) || 0, 0, actor.maxQi);
   if (typeof args.realm === 'string' && args.realm.trim()) actor.realm = args.realm.trim();
-  else if (state.player === actor && typeof args.realm === 'string') actor.realm = '';
+  else if (isPlayerActor && typeof args.realm === 'string') actor.realm = '';
   if (typeof args.status === 'string' && args.status.trim()) actor.status = args.status.trim();
   if (typeof args.note === 'string') actor.note = args.note;
   if (Array.isArray(args.conditions)) actor.conditions = args.conditions.map(String);
   if (Array.isArray(args.pages)) actor.pages = args.pages.map(String);
   if (Array.isArray(args.tags)) actor.tags = args.tags.map(String).filter(Boolean);
   if (Array.isArray(args.skills)) actor.skills = args.skills.map(String).filter(Boolean);
+  if (args.attributes && typeof args.attributes === 'object' && !Array.isArray(args.attributes)) {
+    actor.attributes = { ...(actor.attributes || {}), ...args.attributes };
+  }
+  if (Array.isArray(args.abilities)) {
+    actor.abilities = args.abilities
+      .filter((ab) => ab && typeof ab === 'object' && ab.name)
+      .map((ab) => ({
+        name: String(ab.name).trim(),
+        ...(ab.cost ? { cost: String(ab.cost).trim() } : {}),
+        ...(ab.text || ab.desc ? { text: String(ab.text || ab.desc).trim() } : {}),
+      }));
+  }
   if (Array.isArray(args.customStats)) {
     actor.customStats = args.customStats
       .filter((item) => item && typeof item === 'object' && typeof item.label === 'string' && Number.isFinite(Number(item.value)))
       .map((item) => ({
+        ...(item.key ? { key: String(item.key) } : {}),
         label: item.label.trim(),
         value: Number(item.value),
         ...(Number.isFinite(Number(item.max)) ? { max: Number(item.max) } : {}),
@@ -449,16 +909,46 @@ function applyCharacter(state, args) {
   }
   if (typeof args.name === 'string' && args.name.trim()) actor.name = args.name.trim();
   if (typeof args.role === 'string' && args.role.trim()) actor.role = args.role.trim();
+  if (typeof args.publicRole === 'string' && args.publicRole.trim()) {
+    actor.publicRole = args.publicRole.trim();
+    actor.apparentIdentity = actor.publicRole;
+    if (!actor.role) actor.role = actor.publicRole;
+  }
+  if (typeof args.faction === 'string' && args.faction.trim() && !isPlayerActor) {
+    actor.faction = args.faction.trim();
+  }
+  if (Array.isArray(args.hiddenSecrets) && !isPlayerActor) {
+    actor.hiddenSecrets = args.hiddenSecrets;
+  }
   if (typeof args.path === 'string' && args.path.trim()) actor.path = args.path.trim();
   if (typeof args.school === 'string' && args.school.trim()) actor.school = args.school.trim();
   if (typeof args.quote === 'string') actor.quote = args.quote;
 
   if (typeof args.addItem === 'string' && args.addItem.trim()) {
-    if (!Array.isArray(actor.items)) actor.items = [];
-    if (!actor.items.includes(args.addItem.trim())) actor.items.push(args.addItem.trim());
+    const trimmedItem = args.addItem.trim();
+    if (isPlayerActor) {
+      grantInventoryItem(state, {
+        tplId: `story-${trimmedItem}`,
+        name: trimmedItem,
+        category: 'equipment',
+        rarity: 'common',
+        price: 25,
+        effectText: '剧情获取物品',
+        consumable: false,
+      }, 1);
+    } else {
+      if (!Array.isArray(actor.items)) actor.items = [];
+      if (!actor.items.includes(trimmedItem)) actor.items.push(trimmedItem);
+    }
   }
   if (typeof args.removeItem === 'string' && args.removeItem.trim()) {
-    if (Array.isArray(actor.items)) actor.items = actor.items.filter((item) => item !== args.removeItem.trim());
+    const rmName = args.removeItem.trim();
+    if (isPlayerActor && Array.isArray(state.inventory)) {
+      state.inventory = state.inventory.filter((it) => it && it.name !== rmName && it.id !== rmName);
+      syncPlayerLegacyAliases(state);
+    } else if (Array.isArray(actor.items)) {
+      actor.items = actor.items.filter((item) => item !== rmName);
+    }
   }
 
   const parts = [];
@@ -468,10 +958,102 @@ function applyCharacter(state, args) {
   if (args.removeItem) parts.push(`移除 ${args.removeItem}`);
   if (args.conditions !== undefined) parts.push(`状态 ${JSON.stringify(actor.conditions || [])}`);
   if (args.status !== undefined) parts.push(`处境 ${actor.status}`);
+
+  // 世界观生死与复活法则校验
+  if (args.revive === true || args.recall === true) {
+    const revRes = reviveOrRecallCharacter(state, actor.id || actor.name, {
+      payHubCost: args.payHubCost === true,
+      mutationTrait: args.mutationTrait,
+      allowRedeemHostile: args.allowRedeemHostile === true,
+    });
+    parts.push(revRes.summary);
+  } else if (typeof args.lifeStatus === 'string' && args.lifeStatus.trim()) {
+    const lifeRes = transitionActorLifeStatus(state, actor.id || actor.name, args.lifeStatus.trim(), {
+      payHubCost: args.payHubCost === true,
+      mutationTrait: args.mutationTrait,
+      reason: args.status,
+    });
+    parts.push(lifeRes.summary);
+  } else {
+    ensurePartyDossiers(state);
+  }
+
+  // 同伴感情线、信赖度、阶段与「记住的瞬间」更新
+  const hasRelPatch = !isPlayerActor && (
+    args.affinity !== undefined
+    || args.affinityDelta !== undefined
+    || args.trust !== undefined
+    || args.trustDelta !== undefined
+    || args.romanceStage !== undefined
+    || args.addMemory !== undefined
+  );
+  if (hasRelPatch) {
+    const relRes = updateCompanionRelationship(state, actor.id || actor.name, args);
+    parts.push(relRes.summary);
+  }
+
   return {
     actor: actor.name,
     message: parts.length ? parts.join('；') : '已更新角色卡。',
   };
+}
+
+function applyInlineRewardsAndBoss(state, args, notes = []) {
+  if (Number.isFinite(Number(args.goldDelta)) && Number(args.goldDelta) !== 0) {
+    const tx = adjustCurrency(state, Number(args.goldDelta), {
+      reason: args.rewardReason || args.title || '剧情结算',
+      allowNegative: true,
+    });
+    notes.push(`${state.economy.currencyName} ${tx.delta >= 0 ? `+${tx.delta}` : tx.delta}（当前 ${tx.balance}）`);
+  }
+  if (Number.isFinite(Number(args.tokenDelta)) && Number(args.tokenDelta) !== 0) {
+    const tx = adjustCurrency(state, 0, {
+      tokenDelta: Number(args.tokenDelta),
+      reason: args.rewardReason || args.title || '徽章结算',
+      allowNegative: true,
+    });
+    notes.push(`${state.economy.tokenName} ${tx.tokenDelta >= 0 ? `+${tx.tokenDelta}` : tx.tokenDelta}（当前 ${tx.tokens}）`);
+  }
+  if (Number(args.xpDelta) > 0 || Number(args.skillPointsDelta) > 0 || Number(args.statPointsDelta) > 0) {
+    const prog = grantProgression(state, {
+      xp: Number(args.xpDelta) || 0,
+      skillPoints: Number(args.skillPointsDelta) || 0,
+      statPoints: Number(args.statPointsDelta) || 0,
+      reason: args.rewardReason || '剧情成长奖励',
+    });
+    notes.push(prog.summary);
+  }
+  if (typeof args.grantItem === 'string' && args.grantItem.trim()) {
+    const granted = grantInventoryItem(state, {
+      tplId: args.grantItem.trim(),
+      name: args.grantItem.trim(),
+      category: args.itemCategory || 'consumable',
+      rarity: args.itemRarity || 'rare',
+      price: Number(args.itemPrice) || 45,
+      rollBonus: Number(args.itemRollBonus) || 0,
+      effectText: args.itemEffectText || '剧情赐予物品',
+      consumable: (args.itemCategory || 'consumable') !== 'equipment',
+    }, Number(args.grantQty) || 1);
+    notes.push(`获得物品「${granted.name}」`);
+  } else if (args.grantItem && typeof args.grantItem === 'object') {
+    const granted = grantInventoryItem(state, args.grantItem, Number(args.grantQty) || 1);
+    notes.push(`获得物品「${granted.name}」`);
+  }
+  if (typeof args.drawDeck === 'string' && args.drawDeck.trim()) {
+    const drawn = drawCard(state, args.drawDeck.trim(), Number(args.drawCount) || 1);
+    notes.push(`抽取${drawn.deckLabel}：${drawn.drawn.map((c) => c.name || c.label).join('、')}`);
+  }
+  if (args.doomDelta !== undefined || args.bossPhase !== undefined || args.bossWeakness !== undefined || args.bossName !== undefined) {
+    const bossRes = advanceBossClock(state, {
+      delta: Number(args.doomDelta) || 0,
+      currentPhase: args.bossPhase,
+      weakness: args.bossWeakness,
+      name: args.bossName,
+      title: args.bossTitle,
+    });
+    notes.push(`大Boss「${bossRes.boss.name}」阶段 ${bossRes.boss.currentPhase}/${bossRes.boss.phases}（倒计时 ${bossRes.boss.doomClock.value}/${bossRes.boss.doomClock.max}）`);
+  }
+  return notes;
 }
 
 export function applyUpdate(statePath, args = {}) {
@@ -479,6 +1061,8 @@ export function applyUpdate(statePath, args = {}) {
   const action = args.action;
   if (typeof action !== 'string') throw new Error('缺少 action。');
   const state = readState(statePath);
+  hydrateCampaignState(state);
+
   let message = '';
   let extra = {};
 
@@ -497,6 +1081,7 @@ export function applyUpdate(statePath, args = {}) {
     message = `已记入战报 #${seq}。`;
     extra = { logSeq: seq };
   } else if (action === 'scene') {
+    const prevAct = state.scene && state.scene.act ? state.scene.act : '';
     const scene = state.scene && typeof state.scene === 'object' ? state.scene : {};
     if (args.id !== undefined) scene.id = String(args.id);
     if (args.act !== undefined) scene.act = String(args.act);
@@ -539,17 +1124,42 @@ export function applyUpdate(statePath, args = {}) {
     } else {
       scene.choiceContexts = [];
     }
+    if (Array.isArray(args.partyBeats)) {
+      scene.partyBeats = normalizePartyBeats(args.partyBeats, state);
+    } else if (!args.keepPartyBeats) {
+      scene.partyBeats = [];
+    }
+
     state.scene = scene;
     if (state.campaign && state.campaign.status === 'draft') {
       state.campaign.status = 'playing';
       state.campaign.statusLabel = '进行中';
     }
     delete state.pendingChoice;
-    message = `当前场景已更新：${scene.title || scene.id || '未命名场景'}${scene.choices && scene.choices.length ? `（${scene.choices.length} 个选项${scene.selectionMode === 'multiple' ? '，可多选' : '，单选'}）` : ''}。`;
-    extra = { sceneId: scene.id || null };
+
+    const actChanged = Boolean(prevAct && scene.act && prevAct !== scene.act);
+    const turnInfo = advanceTurnCounters(state, {
+      turns: 1,
+      replenishFateOnAct: actChanged,
+    });
+    const evtRes = rollRandomEventIfDue(state);
+    const rewardNotes = applyInlineRewardsAndBoss(state, args, []);
+
+    const eventSuffix = evtRes && evtRes.triggered && evtRes.triggeredEvent
+      ? `｜⚡触发突发事件：【${evtRes.triggeredEvent.categoryLabel}】《${evtRes.triggeredEvent.title}》`
+      : '';
+    const rewardSuffix = rewardNotes.length ? `｜${rewardNotes.join('；')}` : '';
+
+    message = `当前场景已更新：${scene.title || scene.id || '未命名场景'}${scene.choices && scene.choices.length ? `（${scene.choices.length} 个选项${scene.selectionMode === 'multiple' ? '，可多选' : '，单选'}）` : ''}${eventSuffix}${rewardSuffix}。`;
+    extra = {
+      sceneId: scene.id || null,
+      turn: turnInfo.turn,
+      ...(evtRes && evtRes.triggeredEvent ? { triggeredEvent: evtRes.triggeredEvent } : {}),
+    };
   } else if (action === 'character') {
     const result = applyCharacter(state, args);
-    message = `已更新 ${result.actor}：${result.message}`;
+    const rewardNotes = applyInlineRewardsAndBoss(state, args, []);
+    message = `已更新 ${result.actor}：${result.message}${rewardNotes.length ? `（${rewardNotes.join('；')}）` : ''}`;
   } else if (action === 'clue') {
     const title = requireString(args, 'title');
     const detail = requireString(args, 'detail');
@@ -564,6 +1174,7 @@ export function applyUpdate(statePath, args = {}) {
       clue.detail = detail;
     }
     if (typeof args.status === 'string' && args.status.trim()) clue.status = args.status.trim();
+    if (typeof args.foundAt === 'string' && args.foundAt.trim()) clue.foundAt = args.foundAt.trim();
     message = updated ? `线索「${title}」已更新。` : `线索「${title}」已记入线索簿。`;
     extra = { clueId: clue.id, updated };
   } else if (action === 'clock') {
@@ -582,16 +1193,88 @@ export function applyUpdate(statePath, args = {}) {
     if (!state.flags || typeof state.flags !== 'object') state.flags = {};
     state.flags[key] = args.value === undefined ? null : args.value;
     message = `已记录旗标 ${key}。`;
+  } else if (action === 'reveal') {
+    const revealed = revealCharacterSecret(state, args);
+    if (!Array.isArray(state.log)) state.log = [];
+    const seq = getMaxSeq(state.log) + 1;
+    state.log.push({
+      seq,
+      kind: 'event',
+      title: `🔓 身份/心意揭晓 · ${revealed.actor}`,
+      text: revealed.banner,
+      time: nowIso(),
+    });
+    message = revealed.banner;
+    extra = { revealed };
+  } else if (action === 'blueprint') {
+    const bp = updateBlueprint(state, args);
+    message = `已更新多结局剧本骨架与路线收敛度（已点亮结局 ${bp.unlockedEndings.length}/${bp.endings.length}）。`;
+    extra = { unlockedEndings: bp.unlockedEndings };
+  } else if (action === 'economy') {
+    const notes = [];
+    if (args.currencyPreset) {
+      const eco = setCurrencyPreset(state, args.currencyPreset);
+      notes.push(`货币切换为 ${eco.currencyName}(${eco.currencySymbol})`);
+    }
+    applyInlineRewardsAndBoss(state, args, notes);
+    if (args.refreshShop === true) {
+      refreshShop(state, { free: true, tier: args.shopTier });
+      notes.push('商店货架已更新');
+    }
+    message = notes.length ? `已执行经济与成长结算：${notes.join('；')}。` : '经济与成长状态已确认。';
+    extra = { balance: state.economy.balance, level: state.progression.level, skillPoints: state.progression.skillPoints };
+  } else if (action === 'forge_world') {
+    const rawFw = args.worldFramework && typeof args.worldFramework === 'object' ? args.worldFramework : args;
+    applyDynamicWorldFramework(state, rawFw);
+    if (typeof rawFw.worldTitle === 'string' && rawFw.worldTitle.trim() && state.campaign) {
+      if (!state.campaign.title || state.campaign.title === 'AI 自适应创世新团') {
+        state.campaign.title = rawFw.worldTitle.trim();
+      }
+    }
+    if (!Array.isArray(state.log)) state.log = [];
+    const seq = getMaxSeq(state.log) + 1;
+    state.log.push({
+      seq,
+      kind: 'system',
+      title: '✨ 世界观专属系统锻造完成',
+      text: `已按世界观动态生成专属属性面板、${state.economy.currencyName}商城货架、专属技能树与 6 大多结局骨架。`,
+      time: nowIso(),
+    });
+    message = `世界观专属框架锻造完成：货币「${state.economy.currencyName}」，商城已上架 ${state.shop.stock.length} 件专属商品，技能树共 ${Object.keys(state.skillTree).length} 项专属技能。`;
+    extra = {
+      currencyName: state.economy.currencyName,
+      shopCount: state.shop.stock.length,
+      skillCount: Object.keys(state.skillTree).length,
+    };
+  } else if (action === 'director') {
+    if (typeof args.presetId === 'string' && args.presetId.trim()) {
+      state.directorConfig = applyDirectorPreset(state.directorConfig, args.presetId.trim());
+    }
+    if (args.directorConfig && typeof args.directorConfig === 'object') {
+      state.directorConfig = normalizeDirectorConfig({
+        ...state.directorConfig,
+        ...args.directorConfig,
+      });
+    }
+    ensurePartyDossiers(state);
+    ensureRichSystems(state);
+    message = '导演配置已更新。';
   } else if (action === 'ending') {
     delete state.pendingChoice;
+    state.pendingRoll = null;
     state.campaign = state.campaign && typeof state.campaign === 'object' ? state.campaign : {};
     state.campaign.status = 'finished';
     state.campaign.statusLabel = '已完结';
     state.ending = {
+      key: typeof args.endingKey === 'string' ? args.endingKey.trim() : 'heroic',
       title: typeof args.title === 'string' ? args.title.trim() : '本话完结',
       text: typeof args.text === 'string' ? args.text.trim() : '',
       time: nowIso(),
     };
+    const unlockInfo = unlockEnding(state, args.endingKey || args.endingType || 'heroic', {
+      title: state.ending.title,
+      epilogue: state.ending.text,
+    });
     if (!Array.isArray(state.log)) state.log = [];
     const seq = getMaxSeq(state.log) + 1;
     state.log.push({
@@ -601,9 +1284,10 @@ export function applyUpdate(statePath, args = {}) {
       text: state.ending.text || '本话完结。',
       time: nowIso(),
     });
-    message = '本话已标记为完结。';
+    message = `本话已标记为完结，并点亮结局图鉴【${unlockInfo.unlockedKey}】（已收集 ${unlockInfo.unlockedCount}/${unlockInfo.totalEndings}）。`;
+    extra = { endingUnlocked: unlockInfo };
   } else {
-    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、ending。`);
+    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、reveal、blueprint、economy、forge_world、director、ending。`);
   }
 
   const next = writeState(statePath, state);
@@ -612,7 +1296,6 @@ export function applyUpdate(statePath, args = {}) {
 
 /**
  * 记录玩家通过对话选项或插件页点选的一次选择，并把 choiceHistory 写进存档。
- * 插件页的 POST /dsh-trpg/choose 会用它；对话或联机结算也可复用。
  */
 export function recordChoice(statePath, input = {}) {
   const state = readState(statePath);
@@ -705,7 +1388,7 @@ export function recordChoice(statePath, input = {}) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 摘要                                                                         */
+/* 摘要与 GM 视图                                                               */
 /* -------------------------------------------------------------------------- */
 
 function formatActorVitals(actor) {
@@ -733,23 +1416,28 @@ function linesForActor(actor) {
   const conditions = Array.isArray(actor.conditions) && actor.conditions.length ? actor.conditions.join('、') : '正常';
   const abilities = Array.isArray(actor.abilities) ? actor.abilities.map((a) => a.name).filter(Boolean).join('、') : '';
   const vitals = formatActorVitals(actor);
-  const headerTags = [actor.role, actor.school, actor.path, actor.realm, actor.status || '正常'].filter(Boolean).join('｜');
+  const headerTags = [actor.role, actor.school, actor.path, actor.realm, actor.lifeStatusLabel || actor.status || '正常'].filter(Boolean).join('｜');
   return [
     `【${actor.name || actor.id}】${headerTags}`,
     vitals ? `  ${vitals}` : '',
     attrs ? `  属性：${attrs}｜熟练：${skills}` : (Array.isArray(actor.skills) && actor.skills.length ? `  特质/技能：${skills}` : ''),
     actor.conditions && actor.conditions.length ? `  状态：${conditions}` : '',
     abilities ? `  能力：${abilities}` : '',
-    Array.isArray(actor.pages) && actor.pages.length ? `  残页卡槽：${actor.pages.join('｜')}` : '',
+    Array.isArray(actor.pages) && actor.pages.length ? `  特殊卡槽：${actor.pages.join('｜')}` : '',
   ].filter(Boolean);
 }
 
-export function buildOverview(state) {
+export function buildOverview(rawState) {
+  const state = hydrateCampaignState(JSON.parse(JSON.stringify(rawState || {})));
   const campaign = state.campaign || {};
   const scene = state.scene || {};
   const out = [];
   out.push(`《${campaign.title || '未命名跑团'}》${campaign.episode || ''}｜规则：${campaign.edition || '自由规则'}｜修订 ${state.revision ?? 0}｜状态：${campaign.statusLabel || campaign.status || '未设置'}`);
   out.push(`更新时间：${state.updatedAt || '未知'}`);
+  if (state.economy && state.progression) {
+    const activeSk = listActiveSkills(state).map((s) => `${s.name}Lv.${s.level}(+${s.bonus})`).join('、') || '暂无';
+    out.push(`成长与钱包：Lv.${state.progression.level}（XP ${state.progression.xp}/${state.progression.nextLevelXp}，待分配技能点 ${state.progression.skillPoints}）｜${state.economy.balance} ${state.economy.currencyName}(${state.economy.currencySymbol})、${state.economy.tokens} ${state.economy.tokenName}｜专精：${activeSk}`);
+  }
   out.push('');
   out.push(`【当前场景】${scene.act ? `${scene.act} · ` : ''}${scene.title || '未命名'}${scene.state ? ` [${scene.state}]` : ''}`);
   if (scene.summary) out.push(scene.summary);
@@ -757,6 +1445,15 @@ export function buildOverview(state) {
   if (typeof scene.context === 'string' && scene.context.trim()) {
     out.push('【眼下】');
     out.push(scene.context);
+  }
+  if (Array.isArray(scene.partyBeats) && scene.partyBeats.length) {
+    out.push('【本拍同伴动向】');
+    for (const beat of scene.partyBeats) {
+      out.push(`  · [${beat.name}｜${beat.mood || '在场'}] ${beat.action ? `${beat.action} ` : ''}${beat.line || ''}`);
+    }
+  }
+  if (state.pendingRoll) {
+    out.push(`【⏳待玩家亲手掷骰】${state.pendingRoll.actor} · ${state.pendingRoll.label}（${state.pendingRoll.expression} vs DC ${state.pendingRoll.dc}）`);
   }
   if (Array.isArray(scene.choices) && scene.choices.length) {
     out.push(`可选行动${scene.selectionMode === 'multiple' ? '（可多选）' : ''}：`);
@@ -776,8 +1473,9 @@ export function buildOverview(state) {
     out.push('【队伍】');
     for (const member of state.party) {
       const vitals = formatActorVitals(member);
-      const condText = (member.conditions || []).length ? member.conditions.join('、') : '正常';
-      out.push(`  · ${member.name}｜${[member.role, member.path].filter(Boolean).join(' / ') || '同伴'}${vitals ? `｜${vitals}` : ''}｜${condText}`);
+      const condText = (member.conditions || []).length ? member.conditions.join('、') : (member.lifeStatusLabel || '正常');
+      const relText = member.relationship ? `｜羁绊：${member.relationship.stage}(好感${member.relationship.affinity}/信赖${member.relationship.trust}/援护+${member.relationship.assistBonus})` : '';
+      out.push(`  · ${member.name}｜${[member.publicRole || member.role, member.path].filter(Boolean).join(' / ') || '同伴'}${vitals ? `｜${vitals}` : ''}｜${condText}${relText}`);
     }
   }
   if (Array.isArray(state.clues) && state.clues.length) {
@@ -812,19 +1510,106 @@ export function buildOverview(state) {
 }
 
 export function buildStatus(statePath, args = {}) {
-  const state = readState(statePath);
+  const rawState = readState(statePath);
+  const state = hydrateCampaignState(JSON.parse(JSON.stringify(rawState)));
   const view = typeof args.view === 'string' ? args.view : 'overview';
   const limitRaw = Number.isFinite(args.limit) ? Math.trunc(args.limit) : 20;
   const limit = clamp(limitRaw, 1, 100);
   if (view === 'overview') return buildOverview(state);
   if (view === 'player') return JSON.stringify(state.player ?? null, null, 2);
   if (view === 'party') return JSON.stringify(state.party ?? [], null, 2);
+  if (view === 'gm_secrets') {
+    return JSON.stringify({
+      partyEcology: state.directorConfig.partyEcology,
+      resurrectionLaw: state.directorConfig.resurrectionLaw,
+      fogOfWar: state.directorConfig.fogOfWar,
+      partySecrets: (state.party || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        publicRole: m.publicRole,
+        faction: m.faction,
+        factionRevealed: m.factionRevealed,
+        lifeStatus: m.lifeStatus,
+        relationship: m.relationship,
+        hiddenSecrets: m.hiddenSecrets,
+      })),
+      blueprint: state.blueprint,
+    }, null, 2);
+  }
+  if (view === 'director') return JSON.stringify(state.directorConfig, null, 2);
+  if (view === 'economy') {
+    return JSON.stringify({
+      economy: state.economy,
+      shop: state.shop,
+      inventory: state.inventory,
+      randomizers: {
+        activeIdentity: state.randomizers.activeIdentity,
+        activeAbilityBoosts: state.randomizers.activeAbilityBoosts,
+        pokerHand: state.randomizers.poker.hand,
+      },
+    }, null, 2);
+  }
+  if (view === 'skills') {
+    return JSON.stringify({
+      progression: state.progression,
+      skillTree: state.skillTree,
+    }, null, 2);
+  }
+  if (view === 'blueprint') return JSON.stringify(state.blueprint, null, 2);
   if (view === 'clues') return JSON.stringify(state.clues ?? [], null, 2);
   if (view === 'log') return JSON.stringify((state.log || []).slice(-limit), null, 2);
   if (view === 'rolls') return JSON.stringify((state.rolls || []).slice(-limit), null, 2);
   if (view === 'choices') return JSON.stringify(state.choiceHistory ?? [], null, 2);
   if (view === 'full') return JSON.stringify(state, null, 2);
-  throw new Error(`view 只能是 overview、player、party、clues、log、rolls、choices、full。收到：${view}`);
+  throw new Error(`view 只能是 overview、player、party、gm_secrets、director、economy、skills、blueprint、clues、log、rolls、choices、full。收到：${view}`);
 }
 
-export { addRollSummary, MAX_ROLL_LOG };
+export {
+  DEFAULT_DIRECTOR_CONFIG,
+  DIRECTOR_PRESETS,
+  MAX_ROLL_LOG,
+  adjustCurrency,
+  advanceBossClock,
+  advanceTurnCounters,
+  allocateSkillPoint,
+  applyDirectorPreset,
+  buyShopItem,
+  compileDirectorSystemPrompt,
+  createPendingRoll,
+  discardPoker,
+  drawCard,
+  drawFortuneStick,
+  drawPoker,
+  ensureBlueprint,
+  ensurePartyDossiers,
+  ensureRichSystems,
+  evaluatePokerHand,
+  flipCoin,
+  getEffectiveDeckCatalogs,
+  getEffectiveItemCatalog,
+  getEffectiveShopDiscount,
+  getEffectiveSkillCatalog,
+  grantInventoryItem,
+  grantProgression,
+  maskStateForPlayer,
+  normalizeDirectorConfig,
+  playCard,
+  refreshShop,
+  resetDeck,
+  resetRunKeepEndings,
+  resolveManualRoll,
+  revealCharacterSecret,
+  reviveOrRecallCharacter,
+  rollRandomEventIfDue,
+  sellInventoryItem,
+  setCurrencyPreset,
+  shufflePoker,
+  spinCrisisWheel,
+  syncWorldFrameworkToSystems,
+  toggleEquipItem,
+  transitionActorLifeStatus,
+  unlockEnding,
+  updateBlueprint,
+  updateCompanionRelationship,
+  useInventoryItem,
+};

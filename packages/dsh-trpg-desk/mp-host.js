@@ -367,6 +367,7 @@ export function createMultiplayerHost(options) {
     dataDir,
     fallbackStatePath,
     findCurrentAgent,
+    beforeFollowup,
     autoReconnect = true,
   } = options;
 
@@ -521,10 +522,14 @@ export function createMultiplayerHost(options) {
 
   function handleTurnDispatched(batch, state, room) {
     if (!batch || typeof batch !== 'object' || !batch.batchId) return;
+    const effectiveRoom = room || cachedRoom;
     if (room || state) {
       applyIncomingRoomAndState(room, state, { forceHostSync: true });
     }
-    if (!isHost(room || cachedRoom)) return;
+    if (effectiveRoom && effectiveRoom.gmMode === 'server-engine') {
+      return;
+    }
+    if (!isHost(effectiveRoom)) return;
     if (seenBatchIds.has(batch.batchId)) return;
 
     seenBatchIds.add(batch.batchId);
@@ -543,29 +548,34 @@ export function createMultiplayerHost(options) {
       return;
     }
 
-    try {
-      agent.followup({
-        id: randomUUID(),
-        role: 'user',
-        content: [{ type: 'text', text: prompt }],
-        source: { kind: 'user' },
-      });
-      lastError = '';
-      lastDispatchSummary = {
-        batchId: batch.batchId,
-        dispatchedAt: new Date().toISOString(),
-        wokeGm: true,
-        prompt,
-      };
-    } catch (err) {
-      lastError = `唤醒本机 GM 失败：${err && err.message ? err.message : err}`;
-      lastDispatchSummary = {
-        batchId: batch.batchId,
-        dispatchedAt: new Date().toISOString(),
-        wokeGm: false,
-        prompt,
-      };
-    }
+    (async () => {
+      try {
+        if (typeof beforeFollowup === 'function') {
+          await beforeFollowup(agent);
+        }
+        agent.followup({
+          id: randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: prompt }],
+          source: { kind: 'user' },
+        });
+        lastError = '';
+        lastDispatchSummary = {
+          batchId: batch.batchId,
+          dispatchedAt: new Date().toISOString(),
+          wokeGm: true,
+          prompt,
+        };
+      } catch (err) {
+        lastError = `唤醒本机 GM 失败：${err && err.message ? err.message : err}`;
+        lastDispatchSummary = {
+          batchId: batch.batchId,
+          dispatchedAt: new Date().toISOString(),
+          wokeGm: false,
+          prompt,
+        };
+      }
+    })();
   }
 
   function stopTimersAndWs() {
@@ -760,7 +770,7 @@ export function createMultiplayerHost(options) {
     return cachedRoomsList;
   }
 
-  async function createRoom({ nickname, pin, turnMode, state, campaignId } = {}) {
+  async function createRoom({ nickname, pin, turnMode, gmMode, state, campaignId } = {}) {
     if (!config.serverUrl) {
       const err = new Error('请先连接联机服务器。');
       err.code = 'MP_NOT_CONFIGURED';
@@ -777,6 +787,7 @@ export function createMultiplayerHost(options) {
       clientId: config.clientId,
       ...(pin ? { pin: String(pin).trim() } : {}),
       turnMode: turnMode === 'instant' ? 'instant' : 'all-ready',
+      gmMode: gmMode === 'server-engine' ? 'server-engine' : 'host-dsh',
       ...(state ? { state } : {}),
     };
     const created = await requestRemoteJson(buildApiUrl(config.serverUrl, '/api/rooms'), {
@@ -1025,6 +1036,46 @@ export function createMultiplayerHost(options) {
     };
   }
 
+  async function submitRoomRoll(payload = {}) {
+    const active = requireActiveRoom();
+    const res = await requestRemoteJson(
+      buildApiUrl(config.serverUrl, `/api/rooms/${encodeURIComponent(active.roomCode)}/roll`),
+      {
+        method: 'POST',
+        headers: { 'x-player-token': active.playerToken },
+        body: payload,
+      },
+    );
+    applyIncomingRoomAndState(res.room, res.state);
+    return {
+      ok: true,
+      roll: res.roll || res.result || null,
+      room: cachedRoom,
+      state: cachedState,
+      status: getStatus(),
+    };
+  }
+
+  async function submitPlayerAction(payload = {}) {
+    const active = requireActiveRoom();
+    const res = await requestRemoteJson(
+      buildApiUrl(config.serverUrl, `/api/rooms/${encodeURIComponent(active.roomCode)}/player-action`),
+      {
+        method: 'POST',
+        headers: { 'x-player-token': active.playerToken },
+        body: payload,
+      },
+    );
+    applyIncomingRoomAndState(res.room, res.state);
+    return {
+      ...res,
+      ok: true,
+      room: cachedRoom,
+      state: cachedState,
+      status: getStatus(),
+    };
+  }
+
   async function notifyLocalStateUpdated(campaignId, nextState, source = 'gm-update') {
     if (!hasActiveRoom() || !config.serverUrl || !isHost()) return false;
     const boundCampaignId = config.activeRoom.campaignId;
@@ -1136,6 +1187,8 @@ export function createMultiplayerHost(options) {
     settleRound,
     setTurnMode,
     transferHost,
+    submitRoomRoll,
+    submitPlayerAction,
     notifyLocalStateUpdated,
     hasActiveRoom,
     isHost,

@@ -1,11 +1,14 @@
 /**
- * 跑团台 · Host half (@local/dsh-trpg-desk)
+ * 跑团台 v2.0.0 · Host half (@local/dsh-trpg-desk)
  *
- * - 给 AI GM 暴露 trpg_status / trpg_roll / trpg_update 三个工具（作用于当前活跃团）
- * - 默认存档目录为 ~/.dsh/trpg-data（可通过 config.statePath 或 config.dataDir 覆盖）
- * - 通过 /dsh-trpg/state、/dsh-trpg/campaigns* 提供多团存档读取、切换、新建与四步向导创团
- * - 通过 /dsh-trpg/choose 接收面板点选，单人唤醒本地 GM，联机提交到房间
- * - 通过 /dsh-trpg/mp/* 提供联机连接、建房/加房、角色认领/建卡、回合结算与房主代主持同步
+ * - 给 AI GM 暴露 trpg_status / trpg_roll / trpg_update 三个全景工具（作用于当前活跃团）
+ * - 默认存档目录为 ~/.dsh/trpg-data（可通过 config.statePath、config.dataDir 或环境变量覆盖）
+ * - 集成 20 套内置标准剧本库（/dsh-trpg/presets & /dsh-trpg/campaigns/from-preset）与 `+` AI 自适应创世
+ * - 集成全景导演配置（/dsh-trpg/director）、手动可视化检定（/dsh-trpg/roll-manual）、
+ *   经济商城（/dsh-trpg/shop）、54 张扑克与三系卡牌/幸运小工具（/dsh-trpg/cards）、技能成长（/dsh-trpg/skills）
+ * - 严格执行战争迷雾（GET /dsh-trpg/state 自动遮罩未揭晓 hiddenSecrets.truth 与隐藏阵营）
+ * - 顶部原生 DSH 模型供应商选择与「关闭深度思考」极速模式（每次唤醒 GM 前自动强制生效）
+ * - 多人联机客户端与房主代主持同步桥（/dsh-trpg/mp/*）
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,24 +17,60 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   addRollSummary,
+  advanceBossClock,
+  allocateSkillPoint,
+  applyDirectorPreset,
   applyUpdate,
   atomicWriteJson,
   buildStatus,
+  buyShopItem,
+  compileDirectorSystemPrompt,
+  createPendingRoll,
+  discardPoker,
+  drawCard,
+  drawFortuneStick,
+  drawPoker,
+  ensurePartyDossiers,
+  ensureRichSystems,
+  flipCoin,
+  grantProgression,
+  hydrateCampaignState,
+  normalizeDirectorConfig,
+  playCard,
+  projectPlayerState,
   readState,
   recordChoice,
+  refreshShop,
+  resetDeck,
+  resetRunKeepEndings,
+  resolveManualRoll,
+  reviveOrRecallCharacter,
   rollAndRecord,
+  rollRandomEventIfDue,
+  sellInventoryItem,
+  setCurrencyPreset,
+  shufflePoker,
+  spinCrisisWheel,
+  toggleEquipItem,
+  useInventoryItem,
+  writeState,
 } from './engine.js';
 import {
+  buildWorldReforgePrompt,
   createCampaign,
+  createCustomForgedCampaign,
+  createPresetCampaign,
   createWizardCampaign,
   ensureCatalog,
   getActiveCampaign,
   getActiveCampaignId,
   getCampaignStatePath,
   listCampaigns,
+  listWorldPresets,
   setActiveCampaignId,
 } from './campaigns.js';
 import { createMultiplayerHost } from './mp-host.js';
+import { createModelConfigManager } from './model-config.js';
 
 export const inject = ['tools', 'systemPrompt', 'webServer', 'agents', 'skills'];
 
@@ -135,7 +174,15 @@ export const CHOICE_ENDPOINT = '/dsh-trpg/choose';
 export const CAMPAIGNS_ENDPOINT = '/dsh-trpg/campaigns';
 export const CAMPAIGN_CREATE_ENDPOINT = '/dsh-trpg/campaigns/create';
 export const CAMPAIGN_WIZARD_ENDPOINT = '/dsh-trpg/campaigns/wizard';
+export const CAMPAIGN_FROM_PRESET_ENDPOINT = '/dsh-trpg/campaigns/from-preset';
 export const CAMPAIGN_ACTIVATE_ENDPOINT = '/dsh-trpg/campaigns/activate';
+export const PRESETS_ENDPOINT = '/dsh-trpg/presets';
+export const DIRECTOR_ENDPOINT = '/dsh-trpg/director';
+export const MANUAL_ROLL_ENDPOINT = '/dsh-trpg/roll-manual';
+export const SHOP_ENDPOINT = '/dsh-trpg/shop';
+export const CARDS_ENDPOINT = '/dsh-trpg/cards';
+export const SKILLS_ENDPOINT = '/dsh-trpg/skills';
+export const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
 export const FONT_ENDPOINT = '/dsh-trpg/font/maple';
 
 export const MP_STATUS_ENDPOINT = '/dsh-trpg/mp/status';
@@ -149,7 +196,21 @@ export const MP_SETTLE_ENDPOINT = '/dsh-trpg/mp/settle';
 export const MP_MODE_ENDPOINT = '/dsh-trpg/mp/mode';
 export const MP_TRANSFER_HOST_ENDPOINT = '/dsh-trpg/mp/transfer-host';
 
-const STATUS_VIEWS = ['overview', 'player', 'party', 'clues', 'log', 'rolls', 'choices', 'full'];
+const STATUS_VIEWS = [
+  'overview',
+  'player',
+  'party',
+  'gm_secrets',
+  'director',
+  'economy',
+  'skills',
+  'blueprint',
+  'clues',
+  'log',
+  'rolls',
+  'choices',
+  'full',
+];
 
 function textOutput(value) {
   return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }];
@@ -170,7 +231,7 @@ function makeStatusTool(resolveActiveCampaign, rememberAgent) {
   return makeTextTool({
     name: 'trpg_status',
     description:
-      '读取当前跑团（跑团台当前活跃团）的持久存档。用户说“开始/继续/看看跑团”，或你需要确认当前场景、角色状态、线索、上一条战报时，先调用它。view=overview（默认）返回摘要；player 返回主角完整卡；party 返回同队完整卡；clues 返回线索簿；log 返回战报（可用 limit）；rolls 返回最近骰点；choices 返回选择记录；full 返回完整 JSON。',
+      '读取当前跑团（跑团台当前活跃团）的持久存档。用户说“开始/继续/看看跑团”，或你需要确认当前场景、角色状态、线索、同伴隐藏底牌与结局骨架时，先调用它。view=overview（默认）返回摘要；player 返回主角完整卡；party 返回同队完整卡；gm_secrets 返回仅主持人可见的战争迷雾隐藏秘密（hiddenSecrets.truth）、真实阵营与 6 大结局条件；director 返回导演规则配置；economy 返回钱包商城背包与手牌；skills 返回等级与技能树；blueprint 返回多结局骨架；clues/log/rolls/choices 返回对应分册；full 返回完整 JSON。',
     parameters: {
       type: 'object',
       properties: {
@@ -190,7 +251,7 @@ function makeStatusTool(resolveActiveCampaign, rememberAgent) {
       rememberAgent(exec && exec.agent);
       const active = resolveActiveCampaign();
       if (!active) {
-        return '当前还没有任何跑团存档。请提示玩家打开左侧「跑团台」面板，用四步创团向导新建一个跑团。';
+        return '当前还没有任何跑团存档。请提示玩家打开左侧「跑团台」面板，从 20 套内置剧本库一键开玩，或用 AI 自适应创世 / 四步创团向导新建跑团。';
       }
       const safeArgs = args && typeof args === 'object' ? args : {};
       return buildStatus(active.statePath, safeArgs);
@@ -202,19 +263,24 @@ function makeRollTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
   return makeTextTool({
     name: 'trpg_roll',
     description:
-      '为一次检定或伤害掷骰，并把结果写进当前跑团的骰点记录（骰式本身不绑规则）。expression 例：1d20+5、1d8+3、2d6+2。可给 dc 自动判成功/失败（自然20必成，自然1必败）；mode=advantage/disadvantage 是优势/劣势，只适用于单个 1d20 加固定修正的检定式。actor 填角色名，label 写清检定名。',
+      '发起一次检定或掷骰。在默认手动检定模式（directorConfig.rollConfig.triggerMode="manual"）下，调用本工具会在玩家「总览」面板生成一个可视化待定检定（pendingRoll，自动匹配玩家技能/装备/身份加成），请停在悬念瞬间等待玩家亲手点击掷骰确认结果！若在全自动模式或显式传 forceAuto:true，则立即在后台掷出点数并记入骰点记录。expression 例：1d20、1d20+4、2d6、1d100。',
     parameters: {
       type: 'object',
       properties: {
-        expression: { type: 'string', description: '骰式，如 1d20+5、1d8+3、2d6+2。' },
+        expression: { type: 'string', description: '骰式，如 1d20、1d20+5、2d6+2、1d100。默认 1d20。' },
         dc: { type: 'integer', description: '目标值 DC；提供后会判定成功/失败。' },
         actor: { type: 'string', description: '掷骰者。默认当前主角；也可以填队友或其他角色名。' },
-        label: { type: 'string', description: '这次检定的名字，如“说服检定”或“重击伤害”。' },
+        label: { type: 'string', description: '这次检定的名字，如“说服检定”“潜行突袭”或“破译古碑”。' },
+        skillId: { type: 'string', description: '可选：指定关联的技能树技能 ID（不填也会按 label 自动匹配）。' },
         mode: {
           type: 'string',
           enum: ['normal', 'advantage', 'disadvantage'],
           description: '正常/优势/劣势。默认 normal。',
         },
+        stakesSuccess: { type: 'string', description: '可选：检定成功时的预期收益提示（展示在玩家掷骰面板）。' },
+        stakesFail: { type: 'string', description: '可选：检定失败时的潜在风险提示（展示在玩家掷骰面板）。' },
+        reason: { type: 'string', description: '可选：发起检定的情境原因。' },
+        forceAuto: { type: 'boolean', description: '仅在纯NPC暗骰或非玩家直接检定时传 true 强制后台自动掷骰；玩家检定请保持 false/省略。' },
       },
       required: ['expression'],
       additionalProperties: false,
@@ -227,7 +293,7 @@ function makeRollTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
       }
       const result = rollAndRecord(active.statePath, args && typeof args === 'object' ? args : {});
       await onAfterMutation(active.id, result.state, 'gm-roll');
-      return addRollSummary(result.entry);
+      return addRollSummary(result);
     },
   });
 }
@@ -236,13 +302,33 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
   return makeTextTool({
     name: 'trpg_update',
     description:
-      '修改当前跑团的持久存档：会递增修订号、刷新时间并留上一版备份。一次只做一项 action。\n- log：追加战报。text 必填；title、kind 可选。\n- scene：更新当前场景。title、act、summary、goal、state、choices、selectionMode 任意提供；id 可选。注意：不传 choices 会清空旧选项。choices 最多 7 个；selectionMode=single|multiple，默认 single。若 choices 非空，必须同时提供 context（本幕完整上下文）与等长的 choiceContexts（逐项给依据）。\n- character：改主角(pc / actor="pc")或队友；新团还没有主角卡时，传 create:true 和 name（可加 role、path、school、hp、maxHp、qi、maxQi、customStats、tags、skills 等）创建主角；也可传 create:true 与非 pc 的 actor 创建新队友。可用 hp、qi、maxHp、maxQi、hpDelta、qiDelta、guard、resolve、realm、status、conditions 数组（整组替换）、note、quote、pages 数组、customStats 数组、tags 数组、skills 数组、addItem、removeItem。\n- clue：添加/更新线索。title、detail 必填；status 可选。同标题会更新原线索。\n- clock：倒计时。value 或 delta 可设/推进；label、max、note 可选。\n- flag：记一个剧情旗标。key 必填，value 填字符串（也可以数字/布尔）。\n- ending：标记本话完结；title、text 可选。',
+      '修改当前跑团的持久存档（自动递增修订号并备份）。一次做一项 action：\n'
+      + '- scene：更新当前场景。choices 最多 7 个；若 choices 非空，必须同时提供 context（正式跑团剧场分镜体：【GM 场面】+【角色名 · 神态】「台词」）与等长 choiceContexts；强烈建议同步提供 partyBeats 数组（[{actorId,name,mood,action,line,relationHint}]）呈现在场同伴自主行动！可附带 goldDelta/xpDelta/skillPointsDelta/doomDelta 结算阶段奖励。\n'
+      + '- character：创建或更新主角(actor="pc")或同伴(actor="ally-1" 或姓名)。支持 create:true、hp/qi/maxHp/maxQi/hpDelta/qiDelta、customStats、attributes、publicRole、faction、hiddenSecrets([{category,hint,truth,revealed:false}])、同伴感情线 affinityDelta/trustDelta/romanceStage/addMemory、以及遵循世界观复活法则的 lifeStatus("active"|"incapacitated"|"mia_exited"|"turned_hostile"|"dead") 与 revive/recall:true。\n'
+      + '- reveal：当玩家通过试探/调查/检定揭开同伴或NPC的隐藏秘密时调用（传 actor 与 secretId 或 truth + newPublicRole），正式解锁战争迷雾底牌！\n'
+      + '- blueprint：更新 6 大多结局剧本骨架的路线进度 routeBranches 或结局收敛度 convergenceDelta（如 {heroic:10, bond:15}）。\n'
+      + '- economy：发放/扣除货币 goldDelta、tokenDelta、经验 xpDelta、技能点 skillPointsDelta、赐予物品 grantItem、抽取卡牌 drawDeck("identity"|"ability"|"item"|"poker")、推进大Boss doomDelta/bossWeakness。\n'
+      + '- forge_world：动态锻造自定义世界的专属 worldFramework（attributesSchema、vitalsSchema、economyPreset、skillTreePreset、cardsPreset、blueprint、directorOverrides）。\n'
+      + '- clue / clock / flag / log / ending：更新线索簿、倒计时、旗标、战报或标记本话完结（ending 可传 endingKey 点亮 6 大结局图鉴）。',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['log', 'scene', 'character', 'clue', 'clock', 'flag', 'ending'],
+          enum: [
+            'log',
+            'scene',
+            'character',
+            'clue',
+            'clock',
+            'flag',
+            'reveal',
+            'blueprint',
+            'economy',
+            'forge_world',
+            'director',
+            'ending',
+          ],
           description: '这次要做的操作。',
         },
         text: { type: 'string', description: 'action=log 或 ending 的正文。' },
@@ -261,79 +347,113 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
         selectionMode: {
           type: 'string',
           enum: ['single', 'multiple'],
-          description: 'action=scene：single=单选（默认，点一下选项就提交）；multiple=可复选（勾多个再提交）。',
+          description: 'action=scene：single=单选（默认）；multiple=可复选。',
         },
         context: {
           type: 'string',
-          description: 'action=scene：本幕的完整上下文（前情、此刻场景、已知事实）。choices 非空时必填，否则会报错。要让玩家不看对话也能理解选项。',
+          description: 'action=scene：本幕完整上下文（采用【GM 场面】与【角色名 · 神态】「台词」剧场分镜体）。choices 非空时必填。',
         },
         choiceContexts: {
           type: 'array',
           items: { type: 'string' },
-          description: 'action=scene：与 choices 一一对应的依据/提示，等长且非空；说明“选这一项的理由是什么”。choices 非空时必填。',
+          description: 'action=scene：与 choices 一一对应的依据/提示，等长且非空。choices 非空时必填。',
         },
-        actor: { type: 'string', description: 'action=character 的目标：pc（主角），或同队成员的名字 / id。' },
+        partyBeats: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              actorId: { type: 'string' },
+              name: { type: 'string' },
+              mood: { type: 'string' },
+              action: { type: 'string' },
+              line: { type: 'string' },
+              relationHint: { type: 'string' },
+            },
+          },
+          description: 'action=scene：在场同伴本拍的自主微行动与台词反应列表。',
+        },
+        actor: { type: 'string', description: 'action=character 或 reveal 的目标：pc（主角），或同队成员的名字 / id。' },
         name: { type: 'string', description: 'action=character：创建或更新角色姓名。' },
-        role: { type: 'string', description: 'action=character：身份/职业，例如“侦探”“星舰工程师”。' },
+        role: { type: 'string', description: 'action=character：身份/职业。' },
+        publicRole: { type: 'string', description: 'action=character：对玩家公开的表象身份。' },
+        faction: { type: 'string', description: 'action=character/reveal：角色阵营（ally/neutral-recruitable/unrecruitable-rival/undercover-traitor/hostile）。' },
         path: { type: 'string', description: 'action=character：流派 / 专精路线。' },
         school: { type: 'string', description: 'action=character：学院/组织/出身。' },
-        hp: { type: 'number', description: 'action=character：生命值（HP）设为该整数。' },
-        qi: { type: 'number', description: 'action=character：精力/法力/资源设为该整数。' },
-        maxHp: { type: 'number', description: 'action=character：生命值上限。' },
-        maxQi: { type: 'number', description: 'action=character：精力/法力上限。' },
-        hpDelta: { type: 'number', description: 'action=character：生命值增减量，比如受伤 -4。' },
-        qiDelta: { type: 'number', description: 'action=character：精力/法力增减量，比如消耗 -1。' },
-        guard: { type: 'number', description: 'action=character：防御/护甲值。' },
-        resolve: { type: 'number', description: 'action=character：意志/定力值。' },
-        realm: { type: 'string', description: 'action=character：阶位/境界。' },
-        status: { type: 'string', description: 'action=character 的处境（也用于 action=clue 的线索状态）。' },
-        conditions: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'action=character：状态列表（整组替换），如 ["负伤", "警觉"]。',
+        hp: { type: 'number' },
+        qi: { type: 'number' },
+        maxHp: { type: 'number' },
+        maxQi: { type: 'number' },
+        hpDelta: { type: 'number' },
+        qiDelta: { type: 'number' },
+        guard: { type: 'number' },
+        resolve: { type: 'number' },
+        realm: { type: 'string' },
+        status: { type: 'string' },
+        lifeStatus: {
+          type: 'string',
+          enum: ['active', 'incapacitated', 'mia_exited', 'turned_hostile', 'dead'],
+          description: 'action=character：生命与在队状态（受世界观 resurrectionLaw 严格约束）。',
         },
-        tags: {
+        revive: { type: 'boolean', description: 'action=character：尝试复活或召回离队/阵亡同伴（现实无复活法则下禁止复活 dead，但可召回 mia_exited）。' },
+        recall: { type: 'boolean', description: 'action=character：召回失踪暂离（mia_exited）同伴。' },
+        payHubCost: { type: 'boolean', description: 'action=character：在主神/中枢兑换复活法则下支付货币复活。' },
+        affinityDelta: { type: 'number', description: 'action=character：同伴好感度增减（例如 +8 或 -5）。' },
+        trustDelta: { type: 'number', description: 'action=character：同伴信赖度增减（例如 +10）。' },
+        romanceStage: { type: 'string', description: 'action=character：感情阶段（初识/熟稔/在意/暧昧拉扯/心意相通/生死挚友/微妙修罗场）。' },
+        addMemory: { type: 'string', description: 'action=character：为同伴写入一条「记住的瞬间」羁绊回忆。' },
+        hiddenSecrets: {
           type: 'array',
-          items: { type: 'string' },
-          description: 'action=character：角色特质标签数组。',
+          items: { type: 'object' },
+          description: 'action=character：战争迷雾隐藏底牌数组 [{id, category, hint, truth, revealed:false}]。',
         },
-        skills: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'action=character：熟练技能数组。',
-        },
-        note: { type: 'string', description: 'action=character：备注。' },
-        create: { type: 'boolean', description: 'action=character：为尚无主角的新团创建主角卡（actor="pc" 或省略），或创建新同队成员（actor 填队友 id）。' },
-        quote: { type: 'string', description: 'action=character：口头禅。' },
+        secretId: { type: 'string', description: 'action=reveal：要揭晓的秘密 ID。' },
+        truth: { type: 'string', description: 'action=reveal：正式揭晓的真实底牌内容。' },
+        newPublicRole: { type: 'string', description: 'action=reveal：揭晓秘密后更新的新公开身份。' },
+        conditions: { type: 'array', items: { type: 'string' } },
+        tags: { type: 'array', items: { type: 'string' } },
+        skills: { type: 'array', items: { type: 'string' } },
+        attributes: { type: 'object', description: 'action=character：角色属性字典。' },
+        note: { type: 'string' },
+        create: { type: 'boolean' },
+        quote: { type: 'string' },
         customStats: {
           type: 'array',
           items: {
             type: 'object',
             properties: {
+              key: { type: 'string' },
               label: { type: 'string' },
               value: { type: 'number' },
               max: { type: 'number' },
               hp: { type: 'boolean' },
             },
           },
-          description: 'action=character：自定义资源/属性条，如 [{label:"生命",value:10,max:10,hp:true},{label:"理智",value:8,max:10}]。整组替换。',
         },
-        pages: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'action=character：特殊卡槽/残页数组。',
-        },
-        addItem: { type: 'string', description: 'action=character：获得一件物品（有同名则不重复）。' },
-        removeItem: { type: 'string', description: 'action=character：移除一件物品。' },
-        detail: { type: 'string', description: 'action=clue：线索详情。' },
-        value: { description: 'action=clock 的目标值，或 action=flag 的旗标值（可字符串/数值/布尔）。' },
-        delta: { type: 'number', description: 'action=clock：倒计时加/减多少。' },
-        max: { type: 'number', description: 'action=clock：最大值。' },
-        label: { type: 'string', description: 'action=clock：倒计时的名字。' },
-        key: { type: 'string', description: 'action=flag：旗标名。' },
+        pages: { type: 'array', items: { type: 'string' } },
+        addItem: { type: 'string' },
+        removeItem: { type: 'string' },
+        detail: { type: 'string' },
+        value: {},
+        delta: { type: 'number' },
+        max: { type: 'number' },
+        label: { type: 'string' },
+        key: { type: 'string' },
+        goldDelta: { type: 'number', description: '发放或扣除当前世界货币。' },
+        tokenDelta: { type: 'number', description: '发放或扣除特殊徽章/支线点数。' },
+        xpDelta: { type: 'number', description: '发放经验值（满额自动升级并奖励技能点）。' },
+        skillPointsDelta: { type: 'number', description: '直接奖励可用技能点。' },
+        grantItem: { description: '赐予物品模板 ID、名称或物品对象。' },
+        drawDeck: { type: 'string', description: '为玩家抽取一张卡牌：identity / ability / item / poker。' },
+        doomDelta: { type: 'number', description: '推进或消减终局大 Boss 倒计时。' },
+        bossWeakness: { type: 'string', description: '记录新识破的大 Boss 弱点。' },
+        convergenceDelta: { type: 'object', description: 'action=blueprint：调整 6 大结局收敛度，如 { true: 10, bond: 15 }。' },
+        routeBranches: { type: 'array', items: { type: 'object' }, description: 'action=blueprint：更新路线分支进度。' },
+        endingKey: { type: 'string', description: 'action=ending：点亮的结局原型 key（true/heroic/bittersweet/twist/bond/doom）。' },
+        worldFramework: { type: 'object', description: 'action=forge_world：动态锻造的世界观完整系统定义。' },
       },
       required: ['action'],
-      additionalProperties: false,
+      additionalProperties: true,
     },
     async execute(args, exec) {
       rememberAgent(exec && exec.agent);
@@ -356,19 +476,21 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
   const mpStatus = mpHost.getStatus();
   if (!active) {
     return [
-      '【跑团台 · 持久存档】',
-      '当前跑团台尚未创建任何本地跑团存档。用户若想开新团，请引导其打开左侧栏「跑团台」面板，通过四步互动创团向导创建新剧本；若收到以“【跑团台 · 新团开场向导】”开头的消息，请按其中指令调用 trpg_status 与 trpg_update 完成建卡与第一幕开场。',
+      '【跑团台 v2.0 · 持久存档与全景导演引擎】',
+      '当前跑团台尚未激活任何本地跑团存档。用户若想开团，请引导其打开左侧栏「跑团台」面板：可从 20 套跨题材内置标准剧本一键开玩，点击「＋ 自定义新剧本（AI 自适应创造）」由你动态锻造世界法则，或通过四步创团向导建团。',
     ].join('\n');
   }
   let title = '当前跑团';
   let episode = '';
   let direction = '';
+  let directorPrompt = '';
   try {
-    const state = readState(active.statePath);
+    const state = hydrateCampaignState(readState(active.statePath));
     const campaign = state.campaign || {};
     title = campaign.title || title;
     episode = campaign.episode || '';
     direction = typeof campaign.storyDirection === 'string' ? campaign.storyDirection.trim() : '';
+    directorPrompt = compileDirectorSystemPrompt(state);
   } catch {
     // 忽略读取异常，交由 trpg_status 报错
   }
@@ -376,12 +498,13 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
     ? `当前正作为联机房间 ${mpStatus.activeRoom.roomCode} 的房主主持：对话中可能出现以“【跑团台 · 联机小队行动】”开头的多人表态汇总消息，每次调用 trpg_update / trpg_roll 后插件会自动同步给所有队友。`
     : '';
   return [
-    '【跑团台 · 持久存档】',
-    `本插件负责跨会话的跑团存档。当前团是《${title}》${episode ? `（${episode}）` : ''}，存档：${active.statePath}。用户说“继续跑团 / 开始跑团 / 读取存档 / 看看角色卡”时，先调用 trpg_status；掷出任何有意义的检定时调用 trpg_roll；推进后用 trpg_update 写入场景、角色状态、线索和战报。以存档为准，不要只靠对话记忆。`,
-    '用户在插件页点选选项或由创团向导唤醒时，对话里会出现以“【跑团台 · 玩家点选】”“【跑团台 · 新团开场向导】”或“【跑团台 · 联机小队行动】”开头的用户消息；请将其作为真实跑团指令直接推进：先以 trpg_update action=scene 写下一拍（有选项时必须同时提供 context 与等长 choiceContexts），让面板立刻刷新；再补充战报、角色、线索、旗标等记录。一次回答只写一次 scene。',
+    '【跑团台 v2.0 · 持久存档与全景导演指令】',
+    `当前活跃跑团：《${title}》${episode ? `（${episode}）` : ''}｜存档路径：${active.statePath}。`,
+    '用户说“继续跑团 / 开始跑团 / 读取存档 / 看看角色卡”时，先调用 trpg_status（需核对同伴未公开底牌与真实阵营时调用 trpg_status view="gm_secrets"）。',
+    '收到以“【跑团台 · 玩家点选】”“【玩家亲手掷骰结果】”“【跑团台 · AI 自适应创世与系统锻造指令】”“【跑团台 · 新团开场向导】”或“【跑团台 · 联机小队行动】”开头的消息时，请直接作为真实跑团推进指令执行：先用 trpg_update action=scene 写下一拍（有选项时必须提供正式跑团剧场分镜 context、partyBeats 同伴微行动与等长 choiceContexts），让面板立刻刷新；再补充战报、角色好感/记忆、线索、经济奖励或结局收敛度。一次回答只写一次 scene。',
     mpNote,
-    `叙事约定：${direction || '以玩家主角为中心；按场景和在场情况分配戏份，不必每轮所有人都有台词。'}`,
-    '场景选项最多 7 个；适合一次选多项时把 scene.selectionMode 设为 multiple，否则用 single。',
+    `叙事约定：${direction || '以玩家主角为中心；采用正式跑团剧场分镜；恋爱自由自然生长，不写露骨内容；登场角色均为成年人。'}`,
+    directorPrompt,
   ].filter(Boolean).join('\n');
 }
 
@@ -389,7 +512,7 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
 /* HTTP 辅助                                                                   */
 /* -------------------------------------------------------------------------- */
 
-function readJsonBody(req, limit = 64 * 1024) {
+function readJsonBody(req, limit = 128 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     let overflow = false;
@@ -523,10 +646,18 @@ export function apply(ctx, config = {}) {
     })[pool.length - 1] || null;
   }
 
+  const modelConfig = createModelConfigManager({
+    ctx,
+    dataDir,
+    dshHomeDir: config.dshHomeDir,
+    findCurrentAgent,
+  });
+
   const mpHost = createMultiplayerHost({
     dataDir,
     fallbackStatePath: statePath,
     findCurrentAgent,
+    beforeFollowup: (agent) => modelConfig.applyModelAndThinkingConfig(agent),
     autoReconnect: config.autoReconnect !== false,
   });
 
@@ -536,12 +667,28 @@ export function apply(ctx, config = {}) {
     await mpHost.notifyLocalStateUpdated(campaignId, nextState, source);
   }
 
+  async function wakeActiveAgentWithPrompt(promptText) {
+    const agent = findCurrentAgent();
+    if (!agent || typeof agent.followup !== 'function') {
+      return { wokeGm: false, wakeSkipped: true, queued: false };
+    }
+    const wasRunning = agent.status === 'running';
+    await modelConfig.applyModelAndThinkingConfig(agent);
+    agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: promptText }],
+      source: { kind: 'user' },
+    });
+    return { wokeGm: true, wakeSkipped: false, queued: wasRunning };
+  }
+
   ctx.effect(() => ctx.tools.register(makeStatusTool(resolveActiveCampaign, rememberAgent)));
   ctx.effect(() => ctx.tools.register(makeRollTool(resolveActiveCampaign, rememberAgent, onAfterMutation)));
   ctx.effect(() => ctx.tools.register(makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation)));
 
   /* ------------------------------------------------------------------------ */
-  /* 存档与多团目录端点                                                         */
+  /* 存档（战争迷雾脱敏投影）、多团目录与 20 套内置剧本库端点                    */
   /* ------------------------------------------------------------------------ */
 
   ctx.effect(() => ctx.webServer.register({
@@ -553,13 +700,13 @@ export function apply(ctx, config = {}) {
         const url = new URL(request.url, 'http://localhost');
         const requestedId = url.searchParams.get('campaign');
 
-        // 非房主处于活跃联机房间时，默认返回同步缓存的远端房间状态
+        // 非房主处于活跃联机房间时，默认返回同步缓存的远端房间状态（统一经战争迷雾脱敏投影）
         if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
           const mpCid = mpHost.getMpCampaignId();
           if (!requestedId || requestedId === mpCid) {
             const remoteState = mpHost.getRemoteState();
             if (remoteState) {
-              return jsonResponse(remoteState);
+              return jsonResponse(projectPlayerState(remoteState));
             }
           }
         }
@@ -575,7 +722,7 @@ export function apply(ctx, config = {}) {
         if (!target) {
           return jsonResponse({ error: '找不到这个跑团。', code: 'CAMPAIGN_NOT_FOUND' }, 404);
         }
-        return jsonResponse(readState(target));
+        return jsonResponse(projectPlayerState(readState(target)));
       } catch (error) {
         const code = error && error.code ? error.code : 'STATE_UNREADABLE';
         const status = code === 'STATE_MISSING' || code === 'CAMPAIGN_NOT_FOUND' ? 404 : 500;
@@ -604,6 +751,28 @@ export function apply(ctx, config = {}) {
         return jsonResponse({
           error: error && error.message ? error.message : String(error),
           code: error && error.code ? error.code : 'CAMPAIGN_LIST_FAILED',
+        }, 500);
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PRESETS_ENDPOINT,
+    auth: 'anonymous',
+    resource: async () => {
+      try {
+        const presets = await listWorldPresets();
+        return jsonResponse({
+          ok: true,
+          count: presets.length,
+          presets,
+        });
+      } catch (error) {
+        return jsonResponse({
+          ok: false,
+          error: error && error.message ? error.message : String(error),
+          code: error && error.code ? error.code : 'PRESETS_LOAD_FAILED',
         }, 500);
       }
     },
@@ -771,7 +940,7 @@ export function apply(ctx, config = {}) {
                 turnBatch: submitted.turnBatch,
                 revision: submitted.state && Number.isInteger(submitted.state.revision) ? submitted.state.revision : revision,
                 room: submitted.room,
-                state: submitted.state,
+                state: submitted.state ? projectPlayerState(submitted.state) : null,
               });
               return;
             } catch (mpErr) {
@@ -787,7 +956,7 @@ export function apply(ctx, config = {}) {
 
         const activeCampaign = resolveActiveCampaign();
         if (!activeCampaign) {
-          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '还没有活跃的跑团，请先用创团向导建团。' });
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '还没有活跃的跑团，请先创建或选择跑团。' });
           return;
         }
         if (body.campaignId !== undefined && String(body.campaignId) !== activeCampaign.id) {
@@ -835,7 +1004,7 @@ export function apply(ctx, config = {}) {
 
         const choice = recorded.choice;
         const where = `「${[choice.act, choice.sceneTitle].filter(Boolean).join(' · ')}」`;
-        const pacing = '处理顺序（玩家在等）：先写下一拍——用 trpg_update action=scene 尽早把新的场景文字和选项写上（有选项时 context 和等长 choiceContexts 不能少），让面板立刻刷新；然后再补 log/clue/flag 等记录。一次回答里 scene 只写一次，之后别重写场景。';
+        const pacing = '处理顺序（玩家在等）：若该行动涉及明显风险挑战且当前为手动检定模式（manual），请先调用 trpg_roll 发起可视化待定检定（pendingRoll）并停在悬念处等待玩家亲手掷骰；若无需检定则直接推进后果——用 trpg_update action=scene 尽早把新的剧场分镜文字（【GM 场面】+【角色名 · 神态】「台词」）、partyBeats 同伴微行动和选项写上（有选项时 context 和等长 choiceContexts 不能少），让面板立刻刷新；然后再补角色好感/记忆、log/clue/economy/blueprint 等记录。一次回答里 scene 只写一次。';
         const selectedLines = Array.isArray(choice.selected)
           ? choice.selected.map((item) => `- 第 ${item.index} 项：${item.text}`)
           : [];
@@ -855,6 +1024,7 @@ export function apply(ctx, config = {}) {
           ].join('\n');
 
         try {
+          await modelConfig.applyModelAndThinkingConfig(agent);
           agent.followup({
             id: randomUUID(),
             role: 'user',
@@ -886,7 +1056,7 @@ export function apply(ctx, config = {}) {
   }));
 
   /* ------------------------------------------------------------------------ */
-  /* 新建团 / 四步向导创团 / 切换活跃团                                          */
+  /* 新建团 / 四步向导创团 / 20 套标准剧本一键开玩 / AI 自适应创世 / 切换活跃团   */
   /* ------------------------------------------------------------------------ */
 
   ctx.effect(() => ctx.webServer.register({
@@ -983,21 +1153,13 @@ export function apply(ctx, config = {}) {
         let wokeGm = false;
         let wakeSkipped = true;
         if (shouldWake) {
-          const agent = findCurrentAgent();
-          if (agent && typeof agent.followup === 'function') {
-            try {
-              agent.followup({
-                id: randomUUID(),
-                role: 'user',
-                content: [{ type: 'text', text: created.openingPrompt }],
-                source: { kind: 'user' },
-              });
-              wokeGm = true;
-              wakeSkipped = false;
-            } catch {
-              wokeGm = false;
-              wakeSkipped = true;
-            }
+          try {
+            const wakeInfo = await wakeActiveAgentWithPrompt(created.openingPrompt);
+            wokeGm = wakeInfo.wokeGm;
+            wakeSkipped = wakeInfo.wakeSkipped;
+          } catch {
+            wokeGm = false;
+            wakeSkipped = true;
           }
         }
 
@@ -1005,7 +1167,95 @@ export function apply(ctx, config = {}) {
           ok: true,
           campaign: created.campaign,
           activeCampaignId: created.campaign.id,
-          state: created.state,
+          state: projectPlayerState(created.state),
+          openingPrompt: created.openingPrompt,
+          wokeGm,
+          wakeSkipped,
+          room: createdRoom,
+          ...(roomError ? { roomError } : {}),
+        });
+      } catch (error) {
+        sendJson(res, 500, {
+          code: error && error.code ? error.code : 'INTERNAL_ERROR',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CAMPAIGN_FROM_PRESET_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, ['launch-preset', 'forge-campaign'])) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        const isForgeMode = body.mode === 'forge' || (!body.presetId && Boolean(body.worldIdea || body.title));
+        let created;
+        try {
+          created = isForgeMode
+            ? await createCustomForgedCampaign(dataDir, body, statePath)
+            : await createPresetCampaign(dataDir, body, statePath);
+        } catch (error) {
+          if (error && (error.code === 'PRESET_ID_REQUIRED' || error.code === 'PRESET_NOT_FOUND')) {
+            sendJson(res, error.code === 'PRESET_NOT_FOUND' ? 404 : 400, { code: error.code, message: error.message });
+            return;
+          }
+          throw error;
+        }
+
+        let createdRoom = null;
+        let roomError = '';
+        if (body.openMultiplayerRoom === true && mpHost.getStatus().connected) {
+          try {
+            const roomRes = await mpHost.createRoom({
+              pin: body.roomPin,
+              turnMode: body.turnMode,
+              state: created.state,
+              campaignId: created.campaign.id,
+            });
+            createdRoom = {
+              roomCode: roomRes.roomCode,
+              role: roomRes.role,
+              room: roomRes.room,
+            };
+          } catch (err) {
+            roomError = err && err.message ? err.message : String(err);
+          }
+        }
+
+        // 标准剧本已自带完整第一幕，默认不强制打断对话（传 wakeGm:true 时唤醒）；AI 自适应创世默认立即唤醒 GM 锻造世界！
+        const shouldWake = isForgeMode ? (body.wakeGm !== false) : (body.wakeGm === true);
+        let wokeGm = false;
+        let wakeSkipped = !isForgeMode ? false : true;
+        if (shouldWake) {
+          try {
+            const wakeInfo = await wakeActiveAgentWithPrompt(created.openingPrompt);
+            wokeGm = wakeInfo.wokeGm;
+            wakeSkipped = wakeInfo.wakeSkipped;
+          } catch {
+            wokeGm = false;
+            wakeSkipped = true;
+          }
+        }
+
+        sendJson(res, 201, {
+          ok: true,
+          mode: isForgeMode ? 'forge' : 'preset',
+          campaign: created.campaign,
+          activeCampaignId: created.campaign.id,
+          state: projectPlayerState(created.state),
           openingPrompt: created.openingPrompt,
           wokeGm,
           wakeSkipped,
@@ -1057,6 +1307,597 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         sendJson(res, 500, {
           code: error && error.code ? error.code : 'INTERNAL_ERROR',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.0 全景导演配置与终局图鉴端点：GET / POST /dsh-trpg/director             */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: DIRECTOR_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        if (req.method === 'GET') {
+          const projected = projectPlayerState(readState(active.statePath));
+          sendJson(res, 200, {
+            ok: true,
+            campaignId: active.id,
+            directorConfig: projected.directorConfig,
+            blueprint: projected.blueprint,
+            systemMeta: projected.systemMeta,
+          });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'update-director')) return;
+
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'save';
+        let summary = '导演配置已保存并立即生效！';
+        let extra = {};
+
+        if (subAction === 'apply-preset') {
+          state.directorConfig = applyDirectorPreset(state.directorConfig, body.presetId || 'balanced');
+          ensurePartyDossiers(state);
+          ensureRichSystems(state);
+          summary = `已套用导演预设「${body.presetId || 'balanced'}」！`;
+        } else if (subAction === 'trigger-event') {
+          const evtRes = rollRandomEventIfDue(state, {
+            force: true,
+            ...(body.category ? { category: body.category } : {}),
+          });
+          if (evtRes && evtRes.triggeredEvent) {
+            if (!Array.isArray(state.log)) state.log = [];
+            const seq = state.log.reduce((m, x) => Math.max(m, Number(x && x.seq) || 0), 0) + 1;
+            state.log.push({
+              seq,
+              kind: 'event',
+              title: `⚡ 突发事件 · ${evtRes.triggeredEvent.title}`,
+              text: `【${evtRes.triggeredEvent.categoryLabel}】${evtRes.triggeredEvent.hook}（建议结算：${evtRes.triggeredEvent.suggestedImpact}）`,
+              time: new Date().toISOString(),
+            });
+            summary = `已触发突发事件：【${evtRes.triggeredEvent.categoryLabel}】《${evtRes.triggeredEvent.title}》`;
+            extra = { triggeredEvent: evtRes.triggeredEvent };
+          }
+        } else if (subAction === 'advance-boss') {
+          const bossRes = advanceBossClock(state, body.bossPatch || (body.delta ?? 1));
+          summary = `大 Boss「${bossRes.boss.name}」第 ${bossRes.boss.currentPhase}/${bossRes.boss.phases} 阶段 · 倒计时 ${bossRes.boss.doomClock.value}/${bossRes.boss.doomClock.max}`;
+          extra = { boss: bossRes.boss, phaseAdvanced: bossRes.phaseAdvanced };
+        } else if (subAction === 'reset-ng-plus') {
+          const ngRes = resetRunKeepEndings(state, body);
+          summary = `已开启第 ${ngRes.runCount} 周目！结局图鉴进度（已点亮 ${ngRes.unlockedEndings.length} 个）已完整保留，并获赠 +1 命运徽章！`;
+          extra = { runCount: ngRes.runCount, unlockedEndings: ngRes.unlockedEndings };
+        } else if (subAction === 'reforge-world') {
+          const prompt = buildWorldReforgePrompt(state, body.customNote || '');
+          let wokeGm = false;
+          let wakeSkipped = true;
+          if (body.wakeGm !== false) {
+            try {
+              const w = await wakeActiveAgentWithPrompt(prompt);
+              wokeGm = w.wokeGm;
+              wakeSkipped = w.wakeSkipped;
+            } catch {
+              wokeGm = false;
+              wakeSkipped = true;
+            }
+          }
+          sendJson(res, 200, {
+            ok: true,
+            summary: wokeGm
+              ? '已唤醒当前对话中的 AI 主持人动态重铸本世界专属商城、技能树与属性面板！'
+              : '已生成世界观重铸口令，复制粘贴到对话发送即可让 AI 立即升级世界专属系统。',
+            reforgePrompt: prompt,
+            wokeGm,
+            wakeSkipped,
+            state: projectPlayerState(state),
+          });
+          return;
+        } else {
+          if (body.presetId) {
+            state.directorConfig = applyDirectorPreset(state.directorConfig, body.presetId);
+          }
+          if (body.directorConfig && typeof body.directorConfig === 'object') {
+            state.directorConfig = normalizeDirectorConfig({
+              ...state.directorConfig,
+              ...body.directorConfig,
+            });
+          }
+          ensurePartyDossiers(state);
+          ensureRichSystems(state);
+        }
+
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'director-config');
+        sendJson(res, 200, {
+          ok: true,
+          summary,
+          ...extra,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'DIRECTOR_UPDATE_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.0 手动可视化检定端点：POST /dsh-trpg/roll-manual                        */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: MANUAL_ROLL_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'manual-roll')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        // 非房主联机成员委托房间服务端执行检定
+        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
+          const remoteRes = await mpHost.submitRoomRoll(body);
+          sendJson(res, 200, {
+            ok: true,
+            multiplayer: true,
+            roll: remoteRes.roll,
+            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+          });
+          return;
+        }
+
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'roll';
+
+        if (subAction === 'create') {
+          const pending = createPendingRoll(state, body);
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'pending-roll');
+          sendJson(res, 200, {
+            ok: true,
+            pendingRoll: pending,
+            state: projectPlayerState(written),
+          });
+          return;
+        }
+
+        if (subAction === 'cancel') {
+          state.pendingRoll = null;
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'cancel-roll');
+          sendJson(res, 200, {
+            ok: true,
+            state: projectPlayerState(written),
+          });
+          return;
+        }
+
+        if (subAction === 'confirm-wakeup') {
+          const lastRoll = state.lastManualRoll || (Array.isArray(state.rolls) && state.rolls[state.rolls.length - 1]) || null;
+          const followupPrompt = (typeof body.followupPrompt === 'string' && body.followupPrompt.trim())
+            || (lastRoll && lastRoll.followupPrompt)
+            || (lastRoll ? `【玩家亲手掷骰结果】${lastRoll.actor} 进行「${lastRoll.label}」检定：${lastRoll.detail}。请据此继续推进剧情！` : '');
+          if (!followupPrompt) {
+            sendJson(res, 400, { code: 'NO_ROLL_TO_CONFIRM', message: '当前没有可提交的检定结果。' });
+            return;
+          }
+          const wakeInfo = await wakeActiveAgentWithPrompt(followupPrompt);
+          sendJson(res, 200, {
+            ok: true,
+            wokeGm: wakeInfo.wokeGm,
+            wakeSkipped: wakeInfo.wakeSkipped,
+            queued: wakeInfo.queued,
+            followupPrompt,
+            state: projectPlayerState(state),
+          });
+          return;
+        }
+
+        const isReroll = subAction === 'reroll' || body.reroll === true;
+        const result = resolveManualRoll(state, {
+          ...body,
+          reroll: isReroll,
+        });
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'manual-roll');
+
+        let wokeGm = false;
+        let wakeSkipped = false;
+        if (body.autoWakeGm === true && result.followupPrompt) {
+          const wakeInfo = await wakeActiveAgentWithPrompt(result.followupPrompt);
+          wokeGm = wakeInfo.wokeGm;
+          wakeSkipped = wakeInfo.wakeSkipped;
+        }
+
+        const publicRoll = { ...result };
+        delete publicRoll._rollContext;
+
+        sendJson(res, 200, {
+          ok: true,
+          roll: publicRoll,
+          wokeGm,
+          wakeSkipped,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'MANUAL_ROLL_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.0 经济与商城端点：POST /dsh-trpg/shop                                   */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: SHOP_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'shop-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
+          const remoteRes = await mpHost.submitPlayerAction({ domain: 'shop', ...body });
+          sendJson(res, 200, {
+            ...remoteRes,
+            ok: true,
+            multiplayer: true,
+            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+          });
+          return;
+        }
+
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'buy';
+        let actionResult = {};
+
+        if (subAction === 'buy') {
+          actionResult = buyShopItem(state, body.stockId || body.tplId, {
+            qty: body.qty,
+            autoEquip: body.autoEquip === true,
+            autoOpenPack: body.autoOpenPack !== false,
+          });
+        } else if (subAction === 'sell') {
+          actionResult = sellInventoryItem(state, body.itemId, body.qty || 1);
+        } else if (subAction === 'equip') {
+          actionResult = toggleEquipItem(state, body.itemId, body.equipped);
+        } else if (subAction === 'use') {
+          actionResult = useInventoryItem(state, body.itemId, { targetActor: body.targetActor });
+        } else if (subAction === 'refresh') {
+          actionResult = refreshShop(state, { free: body.free === true, tier: body.tier });
+          actionResult.summary = `已刷新商城货架（当前品阶 T${actionResult.tier}，余额 ${actionResult.balance} ${state.economy.currencyName}）`;
+        } else if (subAction === 'currency') {
+          const eco = setCurrencyPreset(state, body.preset || body);
+          actionResult = { economy: eco, summary: `已切换货币设置为 ${eco.currencyName}（${eco.currencySymbol}）` };
+        } else if (subAction === 'hub-revive') {
+          actionResult = reviveOrRecallCharacter(state, body.actorId, {
+            payHubCost: body.payHubCost !== false,
+            mutationTrait: body.mutationTrait,
+          });
+        } else {
+          sendJson(res, 400, { code: 'UNKNOWN_SHOP_ACTION', message: `不支持的商城动作：${subAction}` });
+          return;
+        }
+
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'shop-action');
+        sendJson(res, 200, {
+          ok: true,
+          result: actionResult,
+          summary: actionResult.summary || '操作成功。',
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'SHOP_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.0 54 张扑克、三大跑团卡组与幸运小工具端点：POST /dsh-trpg/cards          */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CARDS_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'card-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
+          const remoteRes = await mpHost.submitPlayerAction({ domain: 'cards', ...body });
+          sendJson(res, 200, {
+            ...remoteRes,
+            ok: true,
+            multiplayer: true,
+            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+          });
+          return;
+        }
+
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'poker-draw';
+        let actionResult = {};
+        let summary = '';
+
+        if (subAction === 'poker-draw') {
+          actionResult = drawPoker(state, body.count || 1);
+          summary = `抽得宿命扑克：${actionResult.drawn.map((c) => c.label).join(' ')} → 【${actionResult.evaluation.comboLabel}】`;
+        } else if (subAction === 'poker-discard') {
+          actionResult = discardPoker(state, body.cardId || 'all');
+          summary = `已弃置 ${actionResult.discarded.length} 张扑克牌。`;
+        } else if (subAction === 'poker-shuffle') {
+          actionResult = shufflePoker(state);
+          summary = '54 张宿命扑克已全部收回重洗！';
+        } else if (subAction === 'deck-draw') {
+          actionResult = drawCard(state, body.deckType || 'ability', body.count || 1);
+          summary = `抽得${actionResult.deckLabel}：${actionResult.drawn.map((c) => `【${c.name}】`).join('、')}`;
+        } else if (subAction === 'deck-play') {
+          actionResult = playCard(state, body.deckType || 'ability', body.cardId, { targetActor: body.targetActor });
+          summary = actionResult.summary;
+        } else if (subAction === 'deck-reset') {
+          actionResult = resetDeck(state, body.deckType || 'all');
+          summary = '卡组已重新洗牌就绪。';
+        } else if (subAction === 'coin') {
+          actionResult = flipCoin(state);
+          summary = actionResult.summary;
+        } else if (subAction === 'fortune-stick') {
+          actionResult = drawFortuneStick(state);
+          summary = actionResult.summary;
+        } else if (subAction === 'wheel') {
+          actionResult = spinCrisisWheel(state, { chambers: body.chambers || 6, sectors: body.sectors });
+          summary = actionResult.summary;
+        } else {
+          sendJson(res, 400, { code: 'UNKNOWN_CARD_ACTION', message: `不支持的卡牌/随机工具动作：${subAction}` });
+          return;
+        }
+
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'card-action');
+        sendJson(res, 200, {
+          ok: true,
+          result: actionResult,
+          summary,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'CARD_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.0 技能加点与角色成长端点：POST /dsh-trpg/skills                         */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: SKILLS_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'skill-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
+          const remoteRes = await mpHost.submitPlayerAction({ domain: 'skills', ...body });
+          sendJson(res, 200, {
+            ...remoteRes,
+            ok: true,
+            multiplayer: true,
+            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+          });
+          return;
+        }
+
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'allocate';
+        let actionResult = {};
+
+        if (subAction === 'allocate') {
+          actionResult = allocateSkillPoint(state, body.skillId, body.delta ?? 1);
+        } else if (subAction === 'grant') {
+          actionResult = grantProgression(state, {
+            xp: body.xp,
+            skillPoints: body.skillPoints,
+            statPoints: body.statPoints,
+          });
+        } else if (subAction === 'stat-boost') {
+          const attrKey = typeof body.attrKey === 'string' ? body.attrKey.trim() : '';
+          if (!attrKey || !state.player) {
+            sendJson(res, 400, { code: 'ATTR_KEY_REQUIRED', message: '请指定要提升的主角属性。' });
+            return;
+          }
+          if ((state.progression.statPoints || 0) <= 0) {
+            sendJson(res, 400, { code: 'INSUFFICIENT_STAT_POINTS', message: '当前没有剩余可分配属性点。' });
+            return;
+          }
+          if (!state.player.attributes || typeof state.player.attributes !== 'object') {
+            state.player.attributes = {};
+          }
+          const prev = Number(state.player.attributes[attrKey]) || 10;
+          state.player.attributes[attrKey] = prev + 1;
+          state.progression.statPoints -= 1;
+          actionResult = {
+            attrKey,
+            value: state.player.attributes[attrKey],
+            statPoints: state.progression.statPoints,
+            summary: `属性【${attrKey}】提升至 ${state.player.attributes[attrKey]}（剩余属性点 ${state.progression.statPoints}）`,
+          };
+        } else {
+          sendJson(res, 400, { code: 'UNKNOWN_SKILL_ACTION', message: `不支持的技能动作：${subAction}` });
+          return;
+        }
+
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'skill-action');
+        sendJson(res, 200, {
+          ok: true,
+          result: actionResult,
+          summary: actionResult.summary || '技能更新成功。',
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'SKILL_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* 原生模型与深度思考配置端点：GET / POST /dsh-trpg/model-config             */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: MODEL_CONFIG_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (req.method === 'GET') {
+          const status = await modelConfig.getFullStatus(findCurrentAgent());
+          sendJson(res, 200, status);
+          return;
+        }
+        if (req.method !== 'POST') {
+          res.setHeader('allow', 'GET, POST');
+          sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: '只支持 GET 或 POST。' });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'save-model-config')) return;
+
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        try {
+          modelConfig.saveConfig({
+            providerId: body.providerId,
+            modelId: body.modelId,
+            thinkingMode: body.thinkingMode,
+          });
+        } catch (error) {
+          if (error && error.code === 'INVALID_THINKING_MODE') {
+            sendJson(res, 400, { code: error.code, message: error.message });
+            return;
+          }
+          throw error;
+        }
+
+        const currentAgent = findCurrentAgent();
+        if (currentAgent) {
+          await modelConfig.applyModelAndThinkingConfig(currentAgent);
+        }
+        const updatedStatus = await modelConfig.getFullStatus(currentAgent);
+        sendJson(res, 200, updatedStatus);
+      } catch (error) {
+        sendJson(res, 500, {
+          code: error && error.code ? error.code : 'MODEL_CONFIG_FAILED',
           message: error && error.message ? error.message : String(error),
         });
       }
@@ -1145,6 +1986,7 @@ export function apply(ctx, config = {}) {
       nickname: body.nickname,
       pin: body.pin,
       turnMode: body.turnMode,
+      gmMode: body.gmMode,
       state: initialState,
       campaignId: requestedCid,
     });
@@ -1171,7 +2013,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => ctx.skills.register({
     name: 'trpg-desk',
-    description: '主持或续跑「跑团台」里的任意一个跑团：支持单人与联机小队主持、向导开场建卡、读当前团存档、按选项推进、写回场景/角色/线索/战报。',
+    description: '主持或续跑「跑团台 v2.0」里的任意跑团：支持 20 套内置剧本与 AI 自适应创世（forge_world）、正式跑团剧场分镜、同伴群像自主行动与战争迷雾底牌（reveal）、手动可视化检定（pendingRoll）、经济商城与 6 大多结局收敛。',
     source: 'bundled',
     path: 'skills/trpg-desk/SKILL.md',
     content: TRPG_DESK_SKILL,
@@ -1179,34 +2021,22 @@ export function apply(ctx, config = {}) {
 }
 
 const TRPG_DESK_SKILL = [
-  '# 跑团主持流程',
+  '# 跑团台 v2.0 · 全景导演主持流程',
   '',
-  '## 先读档，以存档为准',
-  '1. 用户说「继续跑团」「读取存档」「看看角色卡」「换个团」「开始这个团」，或收到向导开场/联机汇总消息时，先调用 `trpg_status`。view=overview 是当前场景与选项；player / party 是完整角色卡；clues / log / rolls / choices 是分册；full 是完整 JSON。',
-  '2. 一切设定、数值规则（`flags.rulesTemplate`：纯叙事 / D20 轻检定 / 自定义资源条）与叙事约定均以当前活跃团的 `campaign.title`、`campaign.storyDirection`、`scene.context` 为准。',
-  '3. 新团（`campaign.status=draft`）可能尚无主角卡或正等待开场。收到「【跑团台 · 新团开场向导】」指令时，按其要求调用 `trpg_update action=character create=true` 创建/补全角色卡，并用 `trpg_update action=scene` 写入第一幕与互动选项。',
-  '4. 用户说「换个团 / 新建一个团」时，提示用左侧栏「跑团台」顶部的团切换下拉或「向导创团」按钮；数据始终以当前活跃团为准。',
+  '## 先读档，以存档与导演引擎为准',
+  '1. 用户说「继续跑团」「读取存档」「看看角色卡」，或收到开场/掷骰结果/联机汇总消息时，先调用 `trpg_status`。需要查看同伴未揭晓的隐藏底牌与真实阵营时，调用 `trpg_status view="gm_secrets"`。',
+  '2. 一切世界法则、推进速率、生死复活铁律（`resurrectionLaw`）、队伍阵营生态（`partyEcology`）、手动检定模式均遵循系统提示中的【跑团导演引擎 · 实时规则与世界调控指令 (v2.0)】。',
+  '3. 收到「【跑团台 · AI 自适应创世与系统锻造指令】」时，先调用 `trpg_update action="forge_world"` 动态构建专属属性栏、货币商城、技能树与 6 大结局骨架，再建主角与迷雾同伴，最后用 `action="scene"` 拉开第一幕剧场！',
   '',
-  '## 必须保留的约定',
-  '- 以玩家主角（或联机房间中各位表态角色）为中心；恋爱自由但不强行配对；不替玩家做关键决定。',
-  '- 按在场情况分配台词：不要求每轮所有人发言；不在场的角色不说话。',
-  '- 不写露骨内容；角色均为成年人。',
-  '- 每轮最多 7 个清晰选项，同时欢迎自由输入。适合一次选多项时把 `scene.selectionMode` 设为 `multiple`，否则 `single`。结尾用一句话提醒玩家「新选项已刷新到总览」。',
+  '## 正式跑团剧场分镜、群像自主行动与战争迷雾',
+  '- `scene.context` 与对话演出必须使用**正式跑团剧场分镜体**：',
+  '  - `【GM 场面】` 交代环境光影、局势变化与悬念；',
+  '  - `【角色名 · 动作/微表情】「角色台词」` 呈现每位在场同伴鲜明的主张与反应！',
+  '- 每次 `trpg_update action="scene"` 请同步提供 `partyBeats` 数组记录在场同伴本拍的自主微行动，并在 `choices`（最多 7 项，必填等长 `choiceContexts`）中留出与同伴互动、配合或试探的选项。',
+  '- 🔒 **战争迷雾防剧透铁律**：严禁在公开文本中提前剧透任何角色 `revealed: false` 的 `hiddenSecrets.truth`！仅通过细节流露 `hint`；唯有玩家真正查明或戳破时才调用 `trpg_update action="reveal"` 解锁底牌。',
+  '- ⚖️ **世界观生死法则**：严格遵守当前团的 `resurrectionLaw`（现实无复活法则下 `dead` 永久不可复活，仅 `mia_exited` 失踪暂离可召回；超凡复苏/主神兑换/免死保护按各自法则运作）。',
   '',
-  '## 写回存档',
-  '- 有意义的检定 → `trpg_roll`（按当前团的规则，actor 填对应角色名）；骰点会自动记入存档。',
-  '- 推进剧情 → `trpg_update action=scene`：id / act / title / summary / goal / state / choices / selectionMode。',
-  '  - **只要 choices 非空，必须同时给 context 和等长的 choiceContexts**，否则引擎会拒绝写入。',
-  '  - context：用自然、有代入感的几段话写清前情、此刻处境与已知事实（让玩家哪怕不翻聊天记录也能直接理解选项）。',
-  '  - choiceContexts[i]：每个选项的一句话依据或角色心里念头，与选项一一对应且非空。',
-  '  - 不传 choices 会清空旧选项；choices 最多 7 个。',
-  '- 角色状态变化 → `trpg_update action=character`（actor 用 pc 或队伍角色名/id；支持 hp/qi 或 customStats 自定义属性条）。',
-  '- 线索 → `trpg_update action=clue`（title + detail；同标题自动更新）；倒计时 → `action=clock`；旗标 → `action=flag`。',
-  '- 重要选择或一段剧情收束 → `action=log`（title、kind：opening/choice/scene/event/clue/battle/note、text）。',
-  '',
-  '## 面板点选与联机小队行动',
-  '对话里以「【跑团台 · 玩家点选】」或「【跑团台 · 联机小队行动】」开头的用户消息，代表单人玩家或联机小队成员已提交本拍行动（已记入 choiceHistory）。',
-  '1. 需要核对细节时先调 `trpg_status`；直接演绎并裁定行动后果，不要重复追问同一道选择题。',
-  '2. **先写下一拍**：尽早用 `trpg_update action=scene` 写回新场景与新选项（带齐 context 与 choiceContexts），让本机面板与所有联机队友画面立刻刷新。',
-  '3. 然后再补 `action=log` / `clue` / `flag` / `character` 等记录。一次回答只写一次 scene。',
+  '## 手动可视化掷骰与经济成长反馈',
+  '- 当 `triggerMode="manual"` 时，遇到风险挑战请调用 `trpg_roll` 发起 `pendingRoll`，**严禁后台替玩家掷点或提前判定成败**！停在悬念一刻，待收到「【玩家亲手掷骰结果】」后再揭晓成败后果！',
+  '- 达成阶段目标、副本过关或奇遇胜出时，用 `trpg_update action="economy"`（或 `scene` 附带 `goldDelta` / `xpDelta` / `skillPointsDelta`）主动发放货币、经验与技能点，并用 `action="blueprint"` 动态推进 6 大结局收敛度！',
 ].join('\n');

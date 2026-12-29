@@ -9,9 +9,16 @@ window.__ModuleLoader__.load({
     const ENDPOINT = '/dsh-trpg/state';
     const CHOICE_ENDPOINT = '/dsh-trpg/choose';
     const CAMPAIGNS_ENDPOINT = '/dsh-trpg/campaigns';
-    const CAMPAIGN_CREATE_ENDPOINT = '/dsh-trpg/campaigns/create';
     const CAMPAIGN_WIZARD_ENDPOINT = '/dsh-trpg/campaigns/wizard';
+    const CAMPAIGN_FROM_PRESET_ENDPOINT = '/dsh-trpg/campaigns/from-preset';
     const CAMPAIGN_ACTIVATE_ENDPOINT = '/dsh-trpg/campaigns/activate';
+    const PRESETS_ENDPOINT = '/dsh-trpg/presets';
+    const DIRECTOR_ENDPOINT = '/dsh-trpg/director';
+    const MANUAL_ROLL_ENDPOINT = '/dsh-trpg/roll-manual';
+    const SHOP_ENDPOINT = '/dsh-trpg/shop';
+    const CARDS_ENDPOINT = '/dsh-trpg/cards';
+    const SKILLS_ENDPOINT = '/dsh-trpg/skills';
+    const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
     const FONT_ENDPOINT = '/dsh-trpg/font/maple';
 
     const MP_STATUS_ENDPOINT = '/dsh-trpg/mp/status';
@@ -32,13 +39,15 @@ window.__ModuleLoader__.load({
       { id: 'mystery', label: '悬疑调查', desc: '孤岛旧案、封锁现场与蛛丝马迹', hint: '暴风雨切断了海岛庄园与外界的联络，午夜钟声响起后，收藏室里的关键证物不翼而飞。' },
       { id: 'xianxia', label: '仙侠江湖', desc: '山门奇遇、古碑异象与快意恩仇', hint: '山门大比前夕，尘封多年的古碑忽然浮现裂纹，山下客栈聚集了各怀心思的江湖客。' },
       { id: 'space', label: '太空歌剧', desc: '星舰远航、未知星域与古老信标', hint: '远航勘探船在未知星域接收到古老跃迁信标的求救脉冲，休眠舱逐一唤醒船员。' },
+      { id: 'infinite', label: '无限流闯关', desc: '主神空间大跳关、轮回商城与支线徽章', hint: '银白中枢空间倒计时归零，传送光柱将小队投向第一场未知试炼副本。' },
+      { id: 'cozy', label: '日常养老与恋爱', desc: '治愈慢生活、合租群像与细腻羁绊', hint: '搬进海风或星光环绕的新屋檐第一天，性格迥异的同伴与室友推开了门。' },
       { id: 'custom', label: '自定义', desc: '完全自由的世界观与题材', hint: '' },
     ];
 
     const WIZARD_RULES = [
       { id: 'narrative', label: '纯叙事无数值', desc: '专注剧情抉择、线索推理与人物关系，不设血条和复杂加值，仅关键悬念按需掷骰。' },
-      { id: 'd20-light', label: 'D20 轻检定 + HP/资源', desc: '采用 1d20 + 修正 vs DC 轻检定（支持优势/劣势），角色自带生命值与精力条。' },
-      { id: 'custom-bars', label: '自定义属性与资源条', desc: '自由编辑角色的属性与资源条名称（如生命 / 理智 / 灵力 / 信用点）及初始上限。' },
+      { id: 'd20-light', label: 'D20 轻检定 + HP/资源', desc: '采用 1d20 + 修正 vs DC 可视化检定（支持能力卡助推与同伴援护），角色自带生命值与精力条。' },
+      { id: 'custom-bars', label: '自定义属性与资源条', desc: '自由编辑角色的属性与资源条名称（如生命 / 理智 / 灵力 / 惬意值）及初始上限。' },
     ];
 
     const TONE_OPTIONS = [
@@ -46,19 +55,19 @@ window.__ModuleLoader__.load({
       '轻松幽默',
       '硬核博弈',
       '群像羁绊',
+      '恋爱修罗场',
       '探索解谜',
       '热血冒险',
-      '诡秘怪谈',
       '细腻日常',
     ];
 
     const DEFAULT_DIRECTION_TEXT =
-      '以玩家主角为中心的故事。按场景和在场情况分配戏份，不必每轮所有人都说话；不在场的角色不给台词。恋爱自由但不强行配对，不写露骨内容；角色均为成年人。';
+      '以玩家主角为中心展开群像互动跑团。采用正式跑团剧场分镜（【GM 场面】与【角色名 · 动作/神态】「台词」），在场同伴每拍具备自主行动与性格反应，不在场角色不强行插话；恋爱自由但不强行配对，不写露骨内容；登场角色均为成年人。';
 
     const DICT = {
       zh: {
         'nav.label': '跑团台',
-        'page.eyebrow': '跑团台 · 持久存档与多人联机',
+        'page.eyebrow': '跑团台 v2.0 · 全景导演引擎与多人联机',
         'page.loading': '正在翻存档……',
         'page.errorTitle': '存档没翻出来',
         'page.badResponse': '存档返回的内容不是有效的 JSON。',
@@ -73,11 +82,14 @@ window.__ModuleLoader__.load({
         'page.copyFail': '复制失败，请手动输入：继续跑团，读取存档。',
         'page.rev': '修订',
         'page.updated': '更新',
-        'page.note': '在「总览」点选选项即可行动：单人模式唤醒本机 AI 主持人，联机模式自动汇总至房间。',
+        'page.note': '在「总览」点选选项或亲手掷骰即可行动：单人模式唤醒本机 AI 主持人，联机模式自动汇总至房间。',
         'page.fontcredit': '字体：Maple Mono CN SemiBold（SIL OFL 1.1）',
         'tab.overview': '总览',
         'tab.player': '主角卡',
         'tab.party': '同队',
+        'tab.shop': '商店与卡牌',
+        'tab.skills': '技能与成长',
+        'tab.director': '导演配置',
         'tab.clues': '线索簿',
         'tab.choices': '选择',
         'tab.log': '战报',
@@ -86,8 +98,8 @@ window.__ModuleLoader__.load({
         'tabs.label': '跑团视图',
         'campaign.current': '当前跑团',
         'campaign.select': '选择跑团',
-        'campaign.new': '向导创团 / 新建团',
-        'campaign.cancel': '收起向导',
+        'campaign.new': '📚 剧本库 / 创世新团',
+        'campaign.cancel': '收起剧本库',
         'campaign.created': '新团已创建并激活！',
         'campaign.switched': '已切到这个团。从下一句话起，GM 会读取它的存档。',
         'campaign.error': '操作未成功，请再试一次。',
@@ -103,7 +115,7 @@ window.__ModuleLoader__.load({
         'choices.errorSend': '点选没送出去，请稍后再试。',
         'choices.errorSession': '没找到接收选择的对话。请先在对话里发一句话，再回来点选。',
         'overview.multiple': '可多选',
-        'overview.customPlaceholder': '或者，写一句你想做的事……',
+        'overview.customPlaceholder': '或者，写一句你想做的事（支持对某位在场同伴说话或试探）……',
         'overview.submit': '说出口',
         'overview.pending': '已经开口了。GM 的回应会出现在对话里，这页也会自动刷新……',
         'kind.system': '系统',
@@ -158,15 +170,15 @@ window.__ModuleLoader__.load({
         'rolls.fumble': '大失败',
         'rolls.adv': '优势',
         'rolls.dis': '劣势',
-        'party.title': '同队',
-        'party.empty': '还没有队友。',
+        'party.title': '同队档案与迷雾底牌',
+        'party.empty': '还没有队友登场。',
         'character.title': '主角卡',
         'character.missing': '这个团还没有主角卡。',
         'actor.ageUnit': '岁',
       },
       en: {
         'nav.label': 'TRPG Desk',
-        'page.eyebrow': 'TRPG Desk · Persistent Saves & Multiplayer',
+        'page.eyebrow': 'TRPG Desk v2.0 · Director Engine & Multiplayer',
         'page.loading': 'Loading save…',
         'page.errorTitle': 'Could not load save',
         'page.badResponse': 'The endpoint did not return valid JSON.',
@@ -181,11 +193,14 @@ window.__ModuleLoader__.load({
         'page.copyFail': 'Could not copy automatically.',
         'page.rev': 'rev',
         'page.updated': 'Updated',
-        'page.note': 'Pick a choice in Overview to act: solo mode wakes your local AI GM; multiplayer submits to your party room.',
+        'page.note': 'Pick a choice or roll dice in Overview to act.',
         'page.fontcredit': 'Typeface: Maple Mono CN SemiBold (SIL OFL 1.1)',
         'tab.overview': 'Overview',
         'tab.player': 'Hero',
         'tab.party': 'Party',
+        'tab.shop': 'Shop & Cards',
+        'tab.skills': 'Skills',
+        'tab.director': 'Director',
         'tab.clues': 'Clues',
         'tab.choices': 'Choices',
         'tab.log': 'Journal',
@@ -194,8 +209,8 @@ window.__ModuleLoader__.load({
         'tabs.label': 'TRPG views',
         'campaign.current': 'Current table',
         'campaign.select': 'Choose a table',
-        'campaign.new': 'Campaign Wizard / New',
-        'campaign.cancel': 'Close wizard',
+        'campaign.new': 'Campaign Library / New',
+        'campaign.cancel': 'Close library',
         'campaign.created': 'New campaign created and activated!',
         'campaign.switched': 'Switched active campaign.',
         'campaign.error': 'Action failed. Please try again.',
@@ -266,7 +281,7 @@ window.__ModuleLoader__.load({
         'rolls.fumble': 'Fumble',
         'rolls.adv': 'Advantage',
         'rolls.dis': 'Disadvantage',
-        'party.title': 'Party',
+        'party.title': 'Party Dossiers',
         'party.empty': 'No companions yet.',
         'character.title': 'Hero sheet',
         'character.missing': 'No hero sheet created yet.',
@@ -371,7 +386,7 @@ window.__ModuleLoader__.load({
           return;
         }
       } catch (_err) {
-        // fall through to textarea + execCommand fallback for Android WebView & non-HTTPS LAN
+        // fallback
       }
       onDone(fallbackExecCommandCopy(textToCopy));
     }
@@ -401,7 +416,7 @@ window.__ModuleLoader__.load({
       '.dt-font-maple, .dt-font-maple button, .dt-font-maple input, .dt-font-maple select, .dt-font-maple textarea { font-family: "Maple Mono CN", "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }',
       '.dt-font-maple { font-weight: 600; }',
       '.dt-page * { box-sizing: border-box; }',
-      '.dt-shell { max-width: 1100px; width: 100%; min-width: 0; margin: 0 auto; padding: 26px 28px calc(48px + env(safe-area-inset-bottom, 0px)); }',
+      '.dt-shell { max-width: 1140px; width: 100%; min-width: 0; margin: 0 auto; padding: 26px 28px calc(48px + env(safe-area-inset-bottom, 0px)); }',
       '.dt-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; min-width: 0; max-width: 100%; }',
       '.dt-deskbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; padding: 8px 12px; margin: 10px 0 0; background: var(--dsw-alias-bg-layer-1); min-width: 0; max-width: 100%; }',
       '.dt-deskbar-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }',
@@ -410,12 +425,12 @@ window.__ModuleLoader__.load({
       '.dt-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 16px; }',
       '.dt-step-btn { appearance: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); padding: 9px 10px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }',
       '.dt-step-btn.dt-on { border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-interactive-bg-active); color: var(--dsw-alias-label-primary); }',
-      '.dt-preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin: 10px 0 14px; }',
-      '.dt-preset { appearance: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 11px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 11px 12px; font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }',
+      '.dt-preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 10px 0 14px; }',
+      '.dt-preset { appearance: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 13px 14px; font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 5px; transition: transform .12s ease, border-color .12s ease; }',
       '.dt-preset:hover { background: var(--dsw-alias-interactive-bg-hover); }',
       '.dt-preset.dt-on { border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-interactive-bg-active); }',
       '.dt-preset-title { font-size: 16px; font-weight: 650; }',
-      '.dt-preset-desc { font-size: 13px; color: var(--dsw-alias-label-secondary); line-height: 1.5; }',
+      '.dt-preset-desc { font-size: 13px; color: var(--dsw-alias-label-secondary); line-height: 1.55; }',
       '.dt-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }',
       '.dt-chip { appearance: none; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); padding: 5px 13px; font: inherit; font-size: 14px; cursor: pointer; }',
       '.dt-chip.dt-on { border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-interactive-bg-active); color: var(--dsw-alias-label-primary); }',
@@ -427,7 +442,7 @@ window.__ModuleLoader__.load({
       '.dt-textarea { resize: vertical; min-height: 76px; }',
       '.dt-check-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 15px; cursor: pointer; }',
       '.dt-eyebrow { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; font-weight: 650; color: var(--dsw-alias-label-secondary); }',
-      '.dt-title { margin: 6px 0 4px; font-size: 34px; line-height: 1.2; letter-spacing: -.02em; font-weight: 650; }',
+      '.dt-title { margin: 6px 0 4px; font-size: 32px; line-height: 1.2; letter-spacing: -.02em; font-weight: 650; }',
       '.dt-episode { color: var(--dsw-alias-label-secondary); font-size: 17px; margin-top: 2px; }',
       '.dt-toptools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }',
       '.dt-btn { appearance: none; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); padding: 8px 14px; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; }',
@@ -444,30 +459,37 @@ window.__ModuleLoader__.load({
       '.dt-pill.dt-accent { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }',
       '.dt-banner { border: 1px solid var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border-radius: 10px; padding: 11px 14px; margin: 12px 0; font-size: 15px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }',
       '.dt-banner.dt-banner-accent { border-color: var(--dsw-alias-border-selected); }',
-      '.dt-tabs { display: flex; flex-wrap: wrap; gap: 3px; border-bottom: 1px solid var(--dsw-alias-border-l1); margin: 14px 0 18px; padding-bottom: 7px; }',
-      '.dt-tab { appearance: none; border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary); border-radius: 9px; padding: 8px 14px; font: inherit; font-size: 15px; cursor: pointer; }',
+      '.dt-banner.dt-banner-good { border-color: var(--dsw-alias-state-success-primary); }',
+      '.dt-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--dsw-alias-border-l1); margin: 14px 0 18px; padding-bottom: 7px; }',
+      '.dt-tab { appearance: none; border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary); border-radius: 9px; padding: 8px 13px; font: inherit; font-size: 15px; cursor: pointer; }',
       '.dt-tab:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
       '.dt-tab.dt-on { background: var(--dsw-alias-interactive-bg-active); border-color: var(--dsw-alias-border-selected); color: var(--dsw-alias-label-primary); font-weight: 650; }',
       '.dt-stack { display: flex; flex-direction: column; gap: 14px; }',
-      '.dt-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }',
+      '.dt-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }',
       '.dt-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: 14px; background: var(--dsw-alias-card-fill); padding: 18px 20px; }',
       '.dt-card.dt-scene { border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-bg-layer-1); }',
       '.dt-kicker2 { font-size: 13px; letter-spacing: .06em; font-weight: 650; color: var(--dsw-alias-label-secondary); text-transform: uppercase; }',
-      '.dt-h2 { font-size: 23px; line-height: 1.35; font-weight: 650; margin: 5px 0 8px; }',
+      '.dt-h2 { font-size: 22px; line-height: 1.35; font-weight: 650; margin: 5px 0 8px; }',
       '.dt-h3 { font-size: 18px; line-height: 1.35; font-weight: 650; margin: 0 0 8px; }',
-      '.dt-p { font-size: 17px; line-height: 1.8; color: var(--dsw-alias-label-secondary); margin: 7px 0; }',
-      '.dt-context-wrap { border-left: 2px solid var(--dsw-alias-border-selected); padding: 2px 0 2px 14px; margin: 14px 0 0; }',
-      '.dt-context { white-space: pre-line; font-size: 17px; line-height: 1.9; color: var(--dsw-alias-label-secondary); margin: 0; }',
+      '.dt-p { font-size: 16px; line-height: 1.8; color: var(--dsw-alias-label-secondary); margin: 7px 0; }',
+      '.dt-context-wrap { border-left: 2px solid var(--dsw-alias-border-selected); padding: 4px 0 4px 14px; margin: 14px 0 0; display: flex; flex-direction: column; gap: 10px; }',
+      '.dt-context { white-space: pre-line; font-size: 16px; line-height: 1.88; color: var(--dsw-alias-label-secondary); margin: 0; }',
+      '.dt-stage-line { padding: 8px 12px; border-radius: 10px; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); font-size: 16px; line-height: 1.8; }',
+      '.dt-stage-line.dt-stage-gm { border-left: 3px solid var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-secondary); }',
+      '.dt-stage-line.dt-stage-role { border-left: 3px solid var(--dsw-alias-state-success-primary); color: var(--dsw-alias-label-primary); }',
+      '.dt-stage-speaker { font-weight: 650; color: var(--dsw-alias-brand-primary); margin-right: 4px; }',
+      '.dt-beats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 12px; }',
+      '.dt-beat-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: 11px; padding: 10px 12px; background: var(--dsw-alias-bg-base); display: flex; flex-direction: column; gap: 4px; }',
       '.dt-quote { font-size: 16px; line-height: 1.8; color: var(--dsw-alias-label-secondary); border-left: 2px solid var(--dsw-alias-border-selected); padding: 2px 0 2px 12px; margin: 10px 0 0; }',
       '.dt-label { color: var(--dsw-alias-label-secondary); font-size: 14px; }',
       '.dt-choices { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }',
       '.dt-choices + .dt-custom { margin-top: 12px; }',
       '.dt-choice { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 10px; overflow: hidden; }',
-      '.dt-choice-btn { display: flex; width: 100%; gap: 10px; align-items: baseline; border: 0; background: transparent; color: var(--dsw-alias-label-primary); padding: 11px 14px; font: inherit; font-size: 17px; line-height: 1.65; text-align: left; cursor: pointer; }',
+      '.dt-choice-btn { display: flex; width: 100%; gap: 10px; align-items: baseline; border: 0; background: transparent; color: var(--dsw-alias-label-primary); padding: 11px 14px; font: inherit; font-size: 16px; line-height: 1.65; text-align: left; cursor: pointer; }',
       '.dt-choice-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }',
       '.dt-choice-btn:disabled { cursor: not-allowed; opacity: .55; }',
-      '.dt-choice-context { display: block; margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.65; }',
-      '.dt-choice-check { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; cursor: pointer; color: var(--dsw-alias-label-primary); font-size: 17px; line-height: 1.65; }',
+      '.dt-choice-context { display: block; margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13.5px; line-height: 1.65; }',
+      '.dt-choice-check { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; cursor: pointer; color: var(--dsw-alias-label-primary); font-size: 16px; line-height: 1.65; }',
       '.dt-choice-check input { flex: 0 0 auto; margin: 4px 0 0; accent-color: var(--dsw-alias-brand-primary); cursor: pointer; }',
       '.dt-choice-check:hover, .dt-choice-check.dt-picked { background: var(--dsw-alias-interactive-bg-hover); }',
       '.dt-choice-check.dt-locked { opacity: .55; cursor: not-allowed; }',
@@ -482,23 +504,23 @@ window.__ModuleLoader__.load({
       '.dt-meter-track { height: 7px; border-radius: 99px; background: var(--dsw-alias-bg-skeleton); overflow: hidden; }',
       '.dt-meter-fill { height: 100%; border-radius: 99px; background: var(--dsw-alias-brand-primary); }',
       '.dt-meter-fill.dt-hp { background: var(--dsw-alias-state-success-primary); }',
-      '.dt-attr-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px; }',
+      '.dt-attr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 10px 0 12px; }',
       '.dt-attr { border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 7px 8px; text-align: center; background: var(--dsw-alias-bg-base); }',
-      '.dt-attr-v { font-size: 21px; font-weight: 650; line-height: 1.2; }',
+      '.dt-attr-v { font-size: 20px; font-weight: 650; line-height: 1.2; }',
       '.dt-attr-k { font-size: 13px; color: var(--dsw-alias-label-secondary); }',
       '.dt-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0; }',
-      '.dt-list { margin: 5px 0 0; padding-left: 18px; font-size: 16px; line-height: 1.75; color: var(--dsw-alias-label-secondary); }',
+      '.dt-list { margin: 5px 0 0; padding-left: 18px; font-size: 15px; line-height: 1.75; color: var(--dsw-alias-label-secondary); }',
       '.dt-ability { border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 9px 11px; background: var(--dsw-alias-bg-base); margin-top: 6px; }',
       '.dt-ability-head { display: flex; flex-wrap: wrap; gap: 7px; align-items: baseline; }',
       '.dt-ability-name { font-weight: 650; font-size: 16px; color: var(--dsw-alias-label-primary); }',
-      '.dt-ability-text { font-size: 15px; line-height: 1.7; color: var(--dsw-alias-label-secondary); margin-top: 4px; }',
+      '.dt-ability-text { font-size: 14.5px; line-height: 1.7; color: var(--dsw-alias-label-secondary); margin-top: 4px; }',
       '.dt-clue { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; }',
       '.dt-clue-n { color: var(--dsw-alias-brand-primary); font-weight: 650; font-size: 17px; font-variant-numeric: tabular-nums; }',
       '.dt-log-entry { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); }',
       '.dt-log-entry:last-child { border-bottom: none; }',
       '.dt-log-seq { color: var(--dsw-alias-label-secondary); font-size: 14px; font-variant-numeric: tabular-nums; padding-top: 3px; }',
       '.dt-log-title { font-size: 17px; font-weight: 650; margin: 0 0 4px; }',
-      '.dt-log-text { font-size: 16px; line-height: 1.75; color: var(--dsw-alias-label-secondary); margin: 0; }',
+      '.dt-log-text { font-size: 15.5px; line-height: 1.75; color: var(--dsw-alias-label-secondary); margin: 0; }',
       '.dt-log-meta { font-size: 13px; color: var(--dsw-alias-label-secondary); margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; }',
       '.dt-roll { border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-card-fill); padding: 12px 14px; display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 12px; align-items: center; }',
       '.dt-roll-total { font-size: 24px; line-height: 1; font-weight: 650; text-align: center; font-variant-numeric: tabular-nums; }',
@@ -506,10 +528,44 @@ window.__ModuleLoader__.load({
       '.dt-roll-total.dt-no { color: var(--dsw-alias-state-error-primary); }',
       '.dt-roll-head { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; font-size: 16px; }',
       '.dt-roll-detail { font-size: 14px; color: var(--dsw-alias-label-secondary); line-height: 1.6; margin-top: 3px; font-variant-numeric: tabular-nums; }',
+      '.dt-roller-box { border: 2px solid var(--dsw-alias-border-selected); border-radius: 14px; padding: 16px 18px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16); display: flex; flex-direction: column; gap: 12px; }',
+      '.dt-dice-stage { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); }',
+      '.dt-die-cube { min-width: 68px; height: 68px; padding: 0 12px; border-radius: 14px; border: 2px solid var(--dsw-alias-brand-primary); background: var(--dsw-alias-interactive-bg-active); display: inline-flex; align-items: center; justify-content: center; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; transition: transform .1s ease; }',
+      '.dt-die-cube.dt-tumbling { transform: scale(1.08) rotate(-4deg); border-color: var(--dsw-alias-state-warn-primary); }',
+      '.dt-die-cube.dt-win { border-color: var(--dsw-alias-state-success-primary); color: var(--dsw-alias-state-success-primary); }',
+      '.dt-die-cube.dt-lose { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }',
+      '.dt-poker-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }',
+      '.dt-poker-card { min-width: 62px; padding: 10px 10px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); text-align: center; font-size: 17px; font-weight: 700; cursor: pointer; }',
+      '.dt-poker-card.dt-red { color: #ef4444; border-color: rgba(239, 68, 68, 0.45); }',
+      '.dt-secret-card { border: 1px dashed var(--dsw-alias-border-l2); border-radius: 10px; padding: 10px 12px; background: var(--dsw-alias-bg-base); margin-top: 8px; }',
+      '.dt-secret-card.dt-revealed { border-style: solid; border-color: var(--dsw-alias-state-success-primary); }',
+      '.dt-slider-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }',
+      '.dt-slider-row input[type="range"] { flex: 1 1 auto; accent-color: var(--dsw-alias-brand-primary); cursor: pointer; }',
+      '.dt-pip-row { display: inline-flex; gap: 4px; align-items: center; }',
+      '.dt-pip { width: 14px; height: 8px; border-radius: 4px; background: var(--dsw-alias-bg-skeleton); }',
+      '.dt-pip.dt-on { background: var(--dsw-alias-brand-primary); }',
       '.dt-mp-roomrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 13px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-base); }',
       '.dt-mp-bar { border: 1px solid var(--dsw-alias-border-selected); border-radius: 11px; padding: 10px 13px; margin-bottom: 12px; background: var(--dsw-alias-bg-base); display: flex; flex-direction: column; gap: 7px; }',
       '.dt-iframe-wrap { margin-top: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; background: var(--dsw-alias-bg-base); }',
       '.dt-iframe { width: 100%; height: 540px; border: 0; display: block; }',
+      '.dt-model-btn { display: inline-flex; align-items: center; gap: 6px; border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-bg-layer-1); max-width: 100%; }',
+      '.dt-model-btn-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 12px; border: 1px solid var(--dsw-alias-border-selected); color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-interactive-bg-active); white-space: nowrap; }',
+      '.dt-modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(4, 11, 20, 0.66); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 20px 14px; overflow-y: auto; }',
+      '.dt-modal { width: 100%; max-width: 680px; max-height: min(86vh, 820px); display: flex; flex-direction: column; border: 1px solid var(--dsw-alias-border-selected); border-radius: 16px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); box-shadow: 0 20px 48px rgba(0, 0, 0, 0.38); overflow: hidden; }',
+      '.dt-modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }',
+      '.dt-modal-body { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }',
+      '.dt-modal-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 20px 16px; border-top: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); }',
+      '.dt-think-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }',
+      '.dt-think-opt { appearance: none; width: 100%; border: 1px solid var(--dsw-alias-border-l1); border-radius: 11px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); padding: 10px 13px; font: inherit; text-align: left; cursor: pointer; display: flex; align-items: flex-start; gap: 10px; }',
+      '.dt-think-opt:hover { background: var(--dsw-alias-interactive-bg-hover); }',
+      '.dt-think-opt.dt-on { border-color: var(--dsw-alias-border-selected); background: var(--dsw-alias-interactive-bg-active); }',
+      '.dt-check-box { font-family: monospace; font-size: 15px; color: var(--dsw-alias-brand-primary); flex: 0 0 auto; margin-top: 1px; }',
+      '.dt-model-group { border: 1px solid var(--dsw-alias-border-l1); border-radius: 11px; background: var(--dsw-alias-bg-base); overflow: hidden; }',
+      '.dt-model-group-head { padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--dsw-alias-label-secondary); }',
+      '.dt-model-item { appearance: none; width: 100%; border: 0; border-bottom: 1px solid var(--dsw-alias-border-l1); background: transparent; color: var(--dsw-alias-label-primary); padding: 10px 12px; font: inherit; font-size: 15px; text-align: left; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }',
+      '.dt-model-item:last-child { border-bottom: 0; }',
+      '.dt-model-item:hover { background: var(--dsw-alias-interactive-bg-hover); }',
+      '.dt-model-item.dt-on { background: var(--dsw-alias-interactive-bg-active); font-weight: 650; }',
       '.dt-footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l1); font-size: 14px; line-height: 1.65; color: var(--dsw-alias-label-secondary); }',
       '.dt-fontcredit { margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }',
       '.dt-loading { min-height: 55vh; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; color: var(--dsw-alias-label-secondary); font-size: 17px; }',
@@ -528,15 +584,20 @@ window.__ModuleLoader__.load({
       '  .dt-tab { flex: 0 0 auto; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 8px 14px; touch-action: manipulation; }',
       '  .dt-btn, .dt-choice-btn, .dt-choice-check, .dt-step-btn, .dt-preset, .dt-chip { min-height: 44px; touch-action: manipulation; }',
       '  .dt-input, .dt-select, .dt-textarea { font-size: 16px; min-height: 44px; max-width: 100%; }',
-      '  .dt-cols, .dt-preset-grid { grid-template-columns: 1fr; }',
+      '  .dt-cols, .dt-preset-grid, .dt-beats-grid { grid-template-columns: 1fr; }',
       '  .dt-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }',
       '  .dt-field-row { flex-direction: column; gap: 6px; }',
       '  .dt-field { flex: 1 1 auto; width: 100%; min-width: 0; }',
       '  .dt-attr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }',
-      '  .dt-card { min-width: 0; max-width: 100%; padding: 16px 14px; }',
+      '  .dt-card, .dt-roller-box { min-width: 0; max-width: 100%; padding: 16px 14px; }',
       '  .dt-custom { flex-direction: column; align-items: stretch; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }',
       '  .dt-custom .dt-btn { width: 100%; }',
       '  .dt-iframe { height: 420px; }',
+      '  .dt-model-btn { flex: 1 1 auto; justify-content: center; overflow: hidden; text-overflow: ellipsis; }',
+      '  .dt-modal-backdrop { padding: 10px 8px calc(12px + env(safe-area-inset-bottom, 0px)); align-items: flex-end; }',
+      '  .dt-modal { max-height: 90vh; border-radius: 14px; }',
+      '  .dt-modal-head, .dt-modal-body, .dt-modal-foot { padding-left: 14px; padding-right: 14px; }',
+      '  .dt-think-opt, .dt-model-item { min-height: 44px; touch-action: manipulation; }',
       '}',
       '@media (max-width: 480px) {',
       '  .dt-shell { padding: 12px 10px calc(24px + env(safe-area-inset-bottom, 0px)); }',
@@ -569,12 +630,28 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function lifeTone(lifeStatus) {
+      if (lifeStatus === 'dead' || lifeStatus === 'turned_hostile') return 'bad';
+      if (lifeStatus === 'incapacitated' || lifeStatus === 'mia_exited') return 'warn';
+      return 'good';
+    }
+
+    function rarityTone(rarity) {
+      if (rarity === 'legendary' || rarity === 'epic') return 'accent';
+      if (rarity === 'cursed') return 'bad';
+      if (rarity === 'rare') return 'good';
+      return undefined;
+    }
+
     function genericStats(actor) {
       if (!actor || typeof actor !== 'object') return [];
       const skip = new Set([
-        'name', 'age', 'role', 'path', 'realm', 'attributes', 'hp', 'maxHp', 'qi', 'maxQi',
-        'guard', 'resolve', 'skills', 'items', 'abilities', 'tags', 'conditions', 'status',
-        'note', 'quote', 'pages', 'school', 'id', 'gender', 'title', 'avatar', 'englishName', 'customStats',
+        'name', 'age', 'role', 'publicRole', 'apparentIdentity', 'path', 'realm', 'attributes',
+        'hp', 'maxHp', 'qi', 'maxQi', 'guard', 'resolve', 'skills', 'items', 'abilities',
+        'tags', 'conditions', 'status', 'lifeStatus', 'lifeStatusLabel', 'faction', 'factionLabel',
+        'factionRevealed', 'recruitable', 'hiddenSecrets', 'relationship', 'skillTree',
+        'initialSkillLevels', 'note', 'quote', 'pages', 'school', 'id', 'gender', 'title',
+        'avatar', 'englishName', 'customStats',
       ]);
       const out = [];
       for (const key of Object.keys(actor)) {
@@ -594,24 +671,59 @@ window.__ModuleLoader__.load({
       return out;
     }
 
+    function resolveAttributeEntries(actor, worldFramework) {
+      const rawAttrs = actor && actor.attributes && typeof actor.attributes === 'object' ? actor.attributes : null;
+      const schema = worldFramework && Array.isArray(worldFramework.attributesSchema) ? worldFramework.attributesSchema : [];
+      if (!rawAttrs) {
+        if (schema.length > 0) {
+          return schema.map((def) => ({
+            key: def.key || def.label,
+            label: def.label || def.key,
+            value: def.defaultVal ?? 12,
+            desc: def.desc || '',
+          }));
+        }
+        return [];
+      }
+      const schemaByKey = new Map();
+      for (const def of schema) {
+        if (def && def.key) schemaByKey.set(def.key, def);
+        if (def && def.label) schemaByKey.set(def.label, def);
+      }
+      return Object.entries(rawAttrs).map(([k, v]) => {
+        const matched = schemaByKey.get(k);
+        return {
+          key: k,
+          label: (matched && matched.label) || k,
+          value: v,
+          desc: (matched && matched.desc) || '',
+        };
+      });
+    }
+
     function MiniActor(props) {
       const a = props.actor || {};
       const activeConditions = actorConditions(a);
       const hasHp = a.hp !== undefined && a.maxHp !== undefined;
       const hasQi = a.qi !== undefined && a.maxQi !== undefined;
       const extraBars = genericStats(a).filter((s) => s.max !== undefined && s.max !== null);
+      const rel = a.relationship || null;
       return h('div', { className: 'dt-card' },
-        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'baseline', flexWrap: 'wrap', marginBottom: '2px' } },
-          h('div', { className: 'dt-h3' }, text(a.name)),
-          a.role ? h('span', { className: 'dt-label' }, a.role) : null,
+        h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '4px' } },
+          h('div', { className: 'dt-h3', style: { margin: 0 } }, text(a.name)),
+          a.lifeStatusLabel ? h(Badge, { tone: lifeTone(a.lifeStatus) }, a.lifeStatusLabel) : null,
+          rel && rel.stage ? h(Badge, { tone: 'accent' }, `羁绊·${rel.stage}`) : null,
+          rel && rel.assistBonus > 0 ? h(Badge, { tone: 'good' }, `援护 +${rel.assistBonus}`) : null,
           activeConditions.length ? h(Badge, { tone: 'warn' }, activeConditions.join('、')) : null,
         ),
-        h('div', { className: 'dt-label', style: { marginBottom: '8px' } }, [a.school, a.path].filter(Boolean).join(' · ') || '—'),
+        h('div', { className: 'dt-label', style: { marginBottom: '8px' } },
+          [a.publicRole || a.role, a.school, a.path].filter(Boolean).join(' · ') || '—'),
         (hasHp || hasQi || extraBars.length > 0) ? h('div', { className: 'dt-meters' },
           hasHp ? h(Meter, { label: tr('label.hp'), value: a.hp, max: a.maxHp, hp: true }) : null,
           hasQi ? h(Meter, { label: tr('label.qi'), value: a.qi, max: a.maxQi }) : null,
-          ...extraBars.map((bar, idx) => h(Meter, { key: `mbar-${idx}`, label: bar.label, value: bar.value, max: bar.max, hp: bar.hp })),
-        ) : h('div', { className: 'dt-label' }, (Array.isArray(a.tags) && a.tags.length ? a.tags.join(' · ') : (a.note || a.role || '纯叙事角色'))),
+          ...extraBars.slice(0, 3).map((bar, idx) => h(Meter, { key: `mbar-${idx}`, label: bar.label, value: bar.value, max: bar.max, hp: bar.hp })),
+        ) : h('div', { className: 'dt-label' }, (Array.isArray(a.tags) && a.tags.length ? a.tags.join(' · ') : (a.note || a.role || '群像角色'))),
+        rel && rel.attitudeTag ? h('div', { className: 'dt-label', style: { marginTop: '6px', fontSize: '13px' } }, rel.attitudeTag) : null,
       );
     }
 
@@ -631,7 +743,8 @@ window.__ModuleLoader__.load({
 
     function ActorSheet(props) {
       const a = props.actor || {};
-      const attributes = a.attributes && typeof a.attributes === 'object' ? Object.entries(a.attributes) : [];
+      const wf = props.worldFramework || null;
+      const attributes = resolveAttributeEntries(a, wf);
       const skills = Array.isArray(a.skills) ? a.skills : [];
       const items = Array.isArray(a.items) ? a.items : [];
       const abilities = Array.isArray(a.abilities) ? a.abilities : [];
@@ -642,19 +755,49 @@ window.__ModuleLoader__.load({
       const hasQi = a.qi !== undefined && a.maxQi !== undefined;
       const hasDef = a.guard !== undefined || a.resolve !== undefined;
       const hasPathInfo = Boolean(a.path || a.realm);
+      const rel = a.relationship || null;
+      const secrets = Array.isArray(a.hiddenSecrets) ? a.hiddenSecrets : [];
 
       return h('article', { className: 'dt-card' },
         h('div', { className: 'dt-meta', style: { justifyContent: 'space-between' } },
           h('span', { className: 'dt-kicker2' }, props.kicker || tr('character.title')),
-          activeConditions.length ? h(Badge, { tone: 'warn' }, activeConditions.join('、')) : h(Badge, { tone: 'good' }, tr('label.normal')),
+          h('div', { className: 'dt-tags', style: { margin: 0 } },
+            a.lifeStatusLabel ? h(Badge, { tone: lifeTone(a.lifeStatus) }, a.lifeStatusLabel) : null,
+            a.factionLabel ? h(Badge, { tone: a.faction === 'unknown' ? 'warn' : (a.faction === 'hostile' ? 'bad' : 'accent') }, a.factionLabel) : null,
+            activeConditions.length ? h(Badge, { tone: 'warn' }, activeConditions.join('、')) : h(Badge, { tone: 'good' }, tr('label.normal')),
+          ),
         ),
         h('div', { style: { display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap' } },
           h('h2', { className: 'dt-h2', style: { marginBottom: '0' } }, text(a.name)),
           h('span', { className: 'dt-label' }, [a.school, a.age ? `${a.age} ${tr('actor.ageUnit')}` : ''].filter(Boolean).join(' · ')),
         ),
-        a.role ? h('div', { className: 'dt-label', style: { marginTop: '3px' } }, `${a.role}${a.realm ? ` · ${a.realm}` : ''}`) : null,
+        (a.publicRole || a.role) ? h('div', { className: 'dt-label', style: { marginTop: '3px' } }, `${a.publicRole || a.role}${a.realm ? ` · ${a.realm}` : ''}`) : null,
         tags.length ? h('div', { className: 'dt-tags' }, ...tags.map((tag, i) => h(Badge, { key: `tag-${i}`, tone: i === 0 ? 'accent' : undefined }, tag))) : null,
         hasPathInfo ? h('div', { className: 'dt-label', style: { marginTop: '6px' } }, `${tr('label.path')}　${a.path || '—'}　·　${tr('label.realm')}　${a.realm || '—'}`) : null,
+
+        /* 同伴感情线与羁绊观察面板 */
+        rel ? h('div', { className: 'dt-stat-editor', style: { marginTop: '10px' } },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('span', { className: 'dt-kicker2' }, '💕 羁绊与情感关系'),
+            h('div', { className: 'dt-tags', style: { margin: 0 } },
+              h(Badge, { tone: 'accent' }, `阶段：${rel.stage || '初识'}`),
+              h(Badge, { tone: rel.assistBonus > 0 ? 'good' : undefined }, `协力援护骰 +${rel.assistBonus || 0}`),
+            ),
+          ),
+          rel.numericMasked ? h('div', { className: 'dt-stack', style: { gap: '4px', marginTop: '4px' } },
+            rel.attitudeTag ? h('div', { className: 'dt-label' }, `· ${rel.attitudeTag}`) : null,
+            rel.trustTag ? h('div', { className: 'dt-label' }, `· ${rel.trustTag}`) : null,
+            rel.stanceTag ? h('div', { className: 'dt-label' }, `· ${rel.stanceTag}`) : null,
+          ) : h('div', { className: 'dt-meters', style: { marginTop: '6px' } },
+            h(Meter, { label: `好感度 (${rel.affinity ?? 0})`, value: (Number(rel.affinity) || 0) + 100, max: 200, hp: true }),
+            h(Meter, { label: `信赖度 (${rel.trust ?? 0})`, value: Number(rel.trust) || 0, max: 100 }),
+          ),
+          Array.isArray(rel.memories) && rel.memories.length > 0 ? h('div', { style: { marginTop: '6px' } },
+            h('div', { className: 'dt-kicker2', style: { marginBottom: '4px' } }, '💭 记住的瞬间'),
+            ...rel.memories.map((mem, idx) => h('div', { key: `mem-${idx}`, className: 'dt-label', style: { lineHeight: 1.6 } }, `✦ ${mem}`)),
+          ) : null,
+        ) : null,
+
         (hasHp || hasQi) ? h('div', { className: 'dt-meters' },
           hasHp ? h(Meter, { label: tr('label.hp'), value: a.hp, max: a.maxHp, hp: true }) : null,
           hasQi ? h(Meter, { label: tr('label.qi'), value: a.qi, max: a.maxQi }) : null,
@@ -667,9 +810,9 @@ window.__ModuleLoader__.load({
         attributes.length ? h('div', null,
           h('div', { className: 'dt-kicker2', style: { marginTop: '12px' } }, tr('label.attrs')),
           h('div', { className: 'dt-attr-grid' },
-            ...attributes.map(([key, value]) => h('div', { key, className: 'dt-attr' },
-              h('div', { className: 'dt-attr-v' }, text(value)),
-              h('div', { className: 'dt-attr-k' }, key),
+            ...attributes.map((attrObj) => h('div', { key: attrObj.key, className: 'dt-attr', title: attrObj.desc || '' },
+              h('div', { className: 'dt-attr-v' }, text(attrObj.value)),
+              h('div', { className: 'dt-attr-k' }, attrObj.label),
             )),
           ),
         ) : null,
@@ -679,13 +822,33 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dt-label', style: { marginTop: '9px', marginBottom: '4px' } }, tr('label.pages')),
           h('div', { className: 'dt-tags' }, ...pages.map((page, i) => h(Badge, { key: `page-${i}`, tone: page === '空白' ? undefined : 'accent' }, `${i + 1}. ${page}`))),
         ) : null,
+
+        /* 战争迷雾底牌档案 */
+        secrets.length > 0 ? h('div', { style: { marginTop: '14px' } },
+          h('div', { className: 'dt-kicker2' }, '🔒 战争迷雾底牌档案（试探/调查解锁真相）'),
+          ...secrets.map((sec, idx) => h('div', {
+            key: sec.id || `sec-${idx}`,
+            className: `dt-secret-card${sec.revealed ? ' dt-revealed' : ''}`,
+          },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' } },
+              h(Badge, { tone: sec.revealed ? 'good' : 'warn' },
+                sec.revealed ? '🔓 真相已揭晓' : (sec.maskedLabel || '🔒 未知疑点 · 需试探/调查揭开')),
+              sec.category ? h('span', { className: 'dt-label' }, `线索类别：${sec.category}`) : null,
+            ),
+            sec.hint ? h('div', { className: 'dt-label', style: { marginTop: '6px', lineHeight: 1.65 } }, `表象蛛丝马迹：${sec.hint}`) : null,
+            sec.revealed && sec.truth
+              ? h('div', { style: { marginTop: '6px', fontWeight: 650, color: 'var(--dsw-alias-state-success-primary)', lineHeight: 1.65 } }, `真实底牌：${sec.truth}`)
+              : null,
+          )),
+        ) : null,
+
         h('div', { className: 'dt-kicker2', style: { marginTop: '14px' } }, tr('label.abilities')),
         abilities.length ? h('div', null, ...abilities.map((ability, index) => h('div', { key: `ability-${index}`, className: 'dt-ability' },
           h('div', { className: 'dt-ability-head' },
             h('span', { className: 'dt-ability-name' }, text(ability.name)),
             ability.cost ? h(Badge, null, `${tr('label.cost')} ${ability.cost}`) : null,
           ),
-          ability.text ? h('div', { className: 'dt-ability-text' }, ability.text) : null,
+          (ability.text || ability.desc) ? h('div', { className: 'dt-ability-text' }, ability.text || ability.desc) : null,
         ))) : h('p', { className: 'dt-empty' }, tr('label.noAbilities')),
         h('div', { className: 'dt-kicker2', style: { marginTop: '14px' } }, tr('label.items')),
         items.length
@@ -722,7 +885,7 @@ window.__ModuleLoader__.load({
           note: '',
         },
         companionHint: '',
-        toneTags: ['悬疑紧凑', '探索解谜'],
+        toneTags: ['悬疑紧凑', '群像羁绊'],
         pacing: 'balanced',
         storyDirection: DEFAULT_DIRECTION_TEXT,
         wakeGm: true,
@@ -908,7 +1071,7 @@ window.__ModuleLoader__.load({
               onClick: () => updateField('characterMode', 'gm-interactive'),
             },
               h('span', { className: 'dt-preset-title' }, '由 AI GM 开场互动建卡'),
-              h('span', { className: 'dt-preset-desc' }, '先进第一幕情境，与主持人边聊边定主角身份、特质与能力。'),
+              h('span', { className: 'dt-preset-desc' }, '先进第一幕情境，与主持人边聊边定主角身份、特质与同伴阵容。'),
             ),
             h('button', {
               type: 'button',
@@ -985,7 +1148,7 @@ window.__ModuleLoader__.load({
               type: 'text',
               className: 'dt-input',
               value: wiz.companionHint,
-              placeholder: '可留空；或写如“希望开场有一位熟悉当地情报的搭档同行”',
+              placeholder: '可留空；或写如“希望有两位性格反差鲜明且各怀秘密的搭档同行”',
               disabled: busy,
               onChange: (e) => updateField('companionHint', e.target.value),
             }),
@@ -1078,7 +1241,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' } },
           h('div', null,
             h('div', { className: 'dt-kicker2' }, '四步互动创团向导'),
-            h('h2', { className: 'dt-h2', style: { marginBottom: '2px' } }, '从零定制你的跑团剧本'),
+            h('h2', { className: 'dt-h2', style: { marginBottom: '2px' } }, '分步定制你的跑团剧本'),
           ),
           canCancel ? h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onCancel }, tr('campaign.cancel')) : null,
         ),
@@ -1120,6 +1283,1474 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onClick: () => onSubmit('create'),
             }, busy ? '正在创建剧本……' : '完成创建并开启跑团'),
+          ),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 20 套内置剧本库 + `＋` AI 自适应创世启动器 (CampaignLauncher)            */
+    /* ---------------------------------------------------------------------- */
+
+    function CampaignLauncher(props) {
+      const {
+        presets,
+        wiz,
+        setWiz,
+        busy,
+        error,
+        mpStatus,
+        canCancel,
+        onCancel,
+        onLaunchPreset,
+        onForgeWorld,
+        onSubmitWizard,
+      } = props;
+
+      const [launcherMode, setLauncherMode] = useState('library'); // 'library' | 'forge' | 'wizard'
+      const [genreFilter, setGenreFilter] = useState('all');
+      const [customHeroName, setCustomHeroName] = useState('');
+      const [selectedPresetId, setSelectedPresetId] = useState('');
+      const [openRoomToo, setOpenRoomToo] = useState(false);
+
+      const [forgeDraft, setForgeDraft] = useState({
+        title: '',
+        genreTag: '原创奇幻脑洞',
+        worldIdea: '',
+        protagonistName: '',
+        protagonistRole: '',
+        resurrectionLaw: 'mystic-revival',
+        partyEcology: 'pure-coop',
+        revealStyle: 'gradual-iceberg',
+        wakeGm: true,
+      });
+
+      const mpConnected = Boolean(mpStatus && mpStatus.connected && mpStatus.serverUrl);
+      const list = Array.isArray(presets) ? presets : [];
+
+      const filterGroups = [
+        ['all', `全部剧本 (${list.length})`],
+        ['infinite-scifi', '无限流·末世·科幻'],
+        ['mystery-occult', '诡秘·克苏鲁·推凶'],
+        ['eastern', '修仙种田·武侠·历史'],
+        ['cozy-romance', '养老·都市恋爱·青春'],
+        ['fantasy-pvp', '西幻·蒸汽·阵营博弈'],
+      ];
+
+      function matchesGroup(p, grp) {
+        if (grp === 'all') return true;
+        const g = `${p.id || ''} ${p.genreTag || ''} ${p.genreCategory || ''} ${p.title || ''}`.toLowerCase();
+        if (grp === 'infinite-scifi') return /无限|末世|赛博|星际|太空|infinite|doomsday|cyber|space/.test(g);
+        if (grp === 'mystery-occult') return /诡异|克苏鲁|山庄|悬疑|奇案|eerie|cthulhu|manor|detective/.test(g);
+        if (grp === 'eastern') return /修仙|玄幻|剑|武侠|朝堂|盛唐|长安|xianxia|sword|wuxia|palace|tang/.test(g);
+        if (grp === 'cozy-romance') return /养老|恋爱|校园|穿书|御兽|cozy|romance|campus|villain|tamer/.test(g);
+        if (grp === 'fantasy-pvp') return /西幻|蒸汽|逃杀|方舟|fantasy|steampunk|royale/.test(g);
+        return true;
+      }
+
+      const filteredPresets = list.filter((p) => matchesGroup(p, genreFilter));
+
+      return h('section', { className: 'dt-card dt-wizard', 'aria-label': '剧本库与创世台' },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' } },
+          h('div', null,
+            h('div', { className: 'dt-kicker2' }, '跑团台 v2.0 · 剧本库与动态世界锻造'),
+            h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '选择 20 套标准剧本一键开玩，或让 AI 创造新世界'),
+          ),
+          canCancel ? h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onCancel }, tr('campaign.cancel')) : null,
+        ),
+
+        h('div', { className: 'dt-toptools', style: { marginBottom: '14px' } },
+          h('button', {
+            type: 'button',
+            className: `dt-btn${launcherMode === 'library' ? ' dt-primary' : ''}`,
+            disabled: busy,
+            onClick: () => setLauncherMode('library'),
+          }, `📚 20 套内置标准剧本 (${list.length})`),
+          h('button', {
+            type: 'button',
+            className: `dt-btn${launcherMode === 'forge' ? ' dt-primary' : ''}`,
+            disabled: busy,
+            onClick: () => setLauncherMode('forge'),
+          }, '＋ 自定义新剧本（AI 自适应创造）'),
+          h('button', {
+            type: 'button',
+            className: `dt-btn${launcherMode === 'wizard' ? ' dt-primary' : ''}`,
+            disabled: busy,
+            onClick: () => setLauncherMode('wizard'),
+          }, '🧭 四步精细向导创团'),
+        ),
+
+        error ? h('div', { className: 'dt-banner', role: 'alert' }, error) : null,
+
+        launcherMode === 'library' ? h('div', null,
+          h('div', { className: 'dt-chip-row' },
+            ...filterGroups.map(([gid, glabel]) => h('button', {
+              key: gid,
+              type: 'button',
+              className: `dt-chip${genreFilter === gid ? ' dt-on' : ''}`,
+              disabled: busy,
+              onClick: () => setGenreFilter(gid),
+            }, glabel)),
+          ),
+
+          h('div', { className: 'dt-field-row', style: { marginBottom: '12px', alignItems: 'center' } },
+            h('input', {
+              type: 'text',
+              className: 'dt-input',
+              style: { maxWidth: '300px' },
+              value: customHeroName,
+              placeholder: '可选：自定义主角名字（留空使用剧本默认主角）',
+              disabled: busy,
+              onChange: (e) => setCustomHeroName(e.target.value),
+            }),
+            mpConnected ? h('label', { className: 'dt-check-row', style: { marginTop: 0 } },
+              h('input', {
+                type: 'checkbox',
+                checked: openRoomToo,
+                disabled: busy,
+                onChange: (e) => setOpenRoomToo(e.target.checked),
+              }),
+              h('span', null, '开团同时创建多人联机房'),
+            ) : null,
+          ),
+
+          filteredPresets.length > 0 ? h('div', { className: 'dt-preset-grid' },
+            ...filteredPresets.map((p) => {
+              const expanded = selectedPresetId === p.id;
+              return h('div', {
+                key: p.id,
+                className: `dt-preset${expanded ? ' dt-on' : ''}`,
+                onClick: () => setSelectedPresetId(expanded ? '' : p.id),
+              },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                  h(Badge, { tone: 'accent' }, `${p.icon || '🎭'} ${p.genreTag || '标准剧本'}`),
+                  p.badge ? h('span', { className: 'dt-label', style: { fontSize: '12px' } }, p.badge) : null,
+                ),
+                h('div', { className: 'dt-preset-title', style: { marginTop: '4px' } }, p.title || p.id),
+                p.subtitle ? h('div', { className: 'dt-preset-desc' }, p.subtitle) : null,
+                p.tagline ? h('div', { className: 'dt-label', style: { fontSize: '12.5px', lineHeight: 1.5, marginTop: '2px' } }, p.tagline) : null,
+                h('div', { className: 'dt-tags', style: { marginTop: '4px' } },
+                  p.currencyName ? h(Badge, null, `💰 ${p.currencyName}`) : null,
+                  (p.partyCount || (Array.isArray(p.partyPreview) && p.partyPreview.length))
+                    ? h(Badge, null, `👥 同伴 ${p.partyCount || p.partyPreview.length} 人`)
+                    : null,
+                  Array.isArray(p.vitalsPreview) && p.vitalsPreview.length > 0
+                    ? h(Badge, null, `📊 ${p.vitalsPreview.slice(0, 3).join('/')}`)
+                    : null,
+                  (p.resurrectionLawLabel || p.resurrectionLaw)
+                    ? h(Badge, null, p.resurrectionLawLabel || (
+                        p.resurrectionLaw === 'realistic-no-resurrection' ? '写实无复活'
+                        : p.resurrectionLaw === 'hub-exchange-revive' ? '主神/中枢复活'
+                        : p.resurrectionLaw === 'story-armor' ? '日常免死保护'
+                        : '超凡灵异复苏'
+                      ))
+                    : null,
+                ),
+                h('div', { style: { marginTop: 'auto', paddingTop: '8px', display: 'flex', gap: '8px' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-primary',
+                    style: { width: '100%' },
+                    disabled: busy,
+                    onClick: (ev) => {
+                      ev.stopPropagation();
+                      onLaunchPreset({
+                        presetId: p.id,
+                        protagonistName: customHeroName.trim() || undefined,
+                        openMultiplayerRoom: Boolean(mpConnected && openRoomToo),
+                      });
+                    },
+                  }, busy ? '正在载入……' : '🚀 一键开玩此剧本'),
+                ),
+              );
+            }),
+          ) : h('div', { className: 'dt-stat-editor' },
+            h('p', { className: 'dt-empty' }, '内置标准剧本库正在加载或当前筛选为空，可切换到上方「＋ 自定义新剧本（AI 自适应创造）」或「四步向导」立即开团。'),
+          ),
+        ) : null,
+
+        launcherMode === 'forge' ? h('div', { className: 'dt-stat-editor' },
+          h('div', { className: 'dt-kicker2' }, '✨ AI 动态世界观与系统锻造（自动生成专属属性栏 · 货币商城 · 12+专属技能树 · 6大结局）'),
+          h('div', { className: 'dt-field-row' },
+            h('label', { className: 'dt-field', style: { flex: '2 1 220px' } },
+              h('span', { className: 'dt-label' }, '剧本名称（可留空由 AI 命名）'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: forgeDraft.title,
+                placeholder: '例如：深海发条列车 / 赛博修真学院 / 星港花店',
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, title: e.target.value })),
+              }),
+            ),
+            h('label', { className: 'dt-field', style: { flex: '1 1 160px' } },
+              h('span', { className: 'dt-label' }, '题材标签'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: forgeDraft.genreTag,
+                placeholder: '例如：蒸汽悬疑 / 奇幻种田',
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, genreTag: e.target.value })),
+              }),
+            ),
+          ),
+          h('label', { className: 'dt-field' },
+            h('span', { className: 'dt-label' }, '你的世界脑洞与开场设想（越自由越好！AI 会据此量身锻造整套数值、货币商品与同伴底牌）'),
+            h('textarea', {
+              className: 'dt-input dt-textarea',
+              rows: 4,
+              value: forgeDraft.worldIdea,
+              placeholder: '例如：我想玩一场海底一万米蒸汽潜艇都市里的美食探店+走私暗战团，带三位各怀秘密的船员同伴，用深海珍珠当货币……',
+              disabled: busy,
+              onChange: (e) => setForgeDraft((p) => ({ ...p, worldIdea: e.target.value })),
+            }),
+          ),
+          h('div', { className: 'dt-field-row' },
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '主角姓名（可选）'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: forgeDraft.protagonistName,
+                placeholder: '留空由 AI 创作',
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, protagonistName: e.target.value })),
+              }),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '主角身份（可选）'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: forgeDraft.protagonistRole,
+                placeholder: '例如：潜艇主厨兼情报贩子',
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, protagonistRole: e.target.value })),
+              }),
+            ),
+          ),
+          h('div', { className: 'dt-field-row' },
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '世界观生死与复活法则'),
+              h('select', {
+                className: 'dt-select',
+                value: forgeDraft.resurrectionLaw,
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, resurrectionLaw: e.target.value })),
+              },
+                h('option', { value: 'mystic-revival' }, '超凡灵异复苏（阵亡可通过奇遇秘仪/圣物逆命复活）'),
+                h('option', { value: 'realistic-no-resurrection' }, '现实硬核无复活（真死永久不可复活，仅失踪暂离可召回）'),
+                h('option', { value: 'hub-exchange-revive' }, '主神/意识备份兑换（可在中枢商城消耗货币重构复活）'),
+                h('option', { value: 'story-armor' }, '轻松日常免死保护（永不真死，重创转为戏剧性晕厥或暂离）'),
+              ),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '队伍阵营生态'),
+              h('select', {
+                className: 'dt-select',
+                value: forgeDraft.partyEcology,
+                disabled: busy,
+                onChange: (e) => setForgeDraft((p) => ({ ...p, partyEcology: e.target.value })),
+              },
+                h('option', { value: 'pure-coop' }, '纯粹合作探求（全员可靠伙伴零背叛，专注冒险与羁绊）'),
+                h('option', { value: 'fog-recruitment' }, '迷雾甄别与拉拢（需试探角色立场，部分可整合部分不可）'),
+                h('option', { value: 'faction-pvp' }, '多阵营潜伏对抗（存在卧底内鬼与派系冲突交锋）'),
+              ),
+            ),
+          ),
+          h('div', { className: 'dt-toptools', style: { marginTop: '12px', justifyContent: 'flex-end' } },
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: busy || (!forgeDraft.worldIdea.trim() && !forgeDraft.title.trim()),
+              onClick: () => onForgeWorld({
+                mode: 'forge',
+                ...forgeDraft,
+                openMultiplayerRoom: Boolean(mpConnected && openRoomToo),
+              }),
+            }, busy ? '正在立项并唤醒 AI 创世……' : '✨ 立即锻造专属世界并开场'),
+          ),
+        ) : null,
+
+        launcherMode === 'wizard' ? h(CampaignWizard, {
+          wiz,
+          setWiz,
+          busy,
+          error: '',
+          mpStatus,
+          canCancel: false,
+          onSubmit: onSubmitWizard,
+        }) : null,
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 总览内嵌手动可视化掷骰台 (InlineManualRoller)                            */
+    /* ---------------------------------------------------------------------- */
+
+    function InlineManualRoller(props) {
+      const { state, onStateUpdate, onShowToast, onCopyPrompt } = props;
+      const pending = state && state.pendingRoll ? state.pendingRoll : null;
+      const lastManual = state && state.lastManualRoll ? state.lastManualRoll : null;
+      const cfg = (state && state.directorConfig) || {};
+      const rc = cfg.rollConfig || { diceSystem: 'd20', baseDc: 12, fateRerolls: { current: 2, max: 3 } };
+      const fateLeft = rc.fateRerolls ? (rc.fateRerolls.current ?? 0) : 0;
+      const fateMax = rc.fateRerolls ? (rc.fateRerolls.max ?? 3) : 3;
+
+      const abilityHand = (state && state.randomizers && state.randomizers.decks && state.randomizers.decks.ability && Array.isArray(state.randomizers.decks.ability.hand))
+        ? state.randomizers.decks.ability.hand
+        : [];
+      const assists = (pending && Array.isArray(pending.availableAssists))
+        ? pending.availableAssists
+        : ((state && state.systemMeta && Array.isArray(state.systemMeta.availableAssists)) ? state.systemMeta.availableAssists : []);
+      const skillsList = (state && state.systemMeta && Array.isArray(state.systemMeta.skills)) ? state.systemMeta.skills : [];
+
+      const [pickedAssistId, setPickedAssistId] = useState('');
+      const [pickedCardIds, setPickedCardIds] = useState([]);
+      const [rollMode, setRollMode] = useState((pending && pending.mode) || 'normal');
+      const [adHocLabel, setAdHocLabel] = useState('自主行动检定');
+      const [adHocDc, setAdHocDc] = useState(rc.baseDc || 12);
+      const [adHocSkillId, setAdHocSkillId] = useState('');
+      const [rollingAnim, setRollingAnim] = useState(false);
+      const [tumbleVal, setTumbleVal] = useState('20');
+      const [justResolved, setJustResolved] = useState(null);
+      const [confirmBusy, setConfirmBusy] = useState(false);
+
+      useEffect(() => {
+        if (pending) {
+          setRollMode(pending.mode || 'normal');
+          setJustResolved(null);
+        }
+      }, [pending && pending.id]);
+
+      function toggleCard(id) {
+        setPickedCardIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+      }
+
+      async function triggerRoll(isReroll) {
+        if (rollingAnim || confirmBusy) return;
+        setRollingAnim(true);
+        const start = Date.now();
+        const ticker = setInterval(() => {
+          const maxFace = rc.diceSystem === 'd100' ? 100 : (rc.diceSystem === '2d6' ? 12 : 20);
+          setTumbleVal(String(Math.floor(Math.random() * maxFace) + 1));
+        }, 55);
+
+        try {
+          const payload = pending
+            ? {
+                subAction: isReroll ? 'reroll' : 'roll',
+                reroll: Boolean(isReroll),
+                mode: rollMode,
+                assistActorId: pickedAssistId || undefined,
+                abilityCardIds: pickedCardIds,
+              }
+            : {
+                subAction: isReroll ? 'reroll' : 'roll',
+                reroll: Boolean(isReroll),
+                label: adHocLabel.trim() || '行动检定',
+                dc: Number(adHocDc) || 12,
+                skillId: adHocSkillId || undefined,
+                mode: rollMode,
+                assistActorId: pickedAssistId || undefined,
+                abilityCardIds: pickedCardIds,
+              };
+
+          const response = await fetch(MANUAL_ROLL_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'manual-roll',
+            },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await response.json(); } catch (_e) { data = null; }
+
+          const elapsed = Date.now() - start;
+          if (elapsed < 650) {
+            await new Promise((r) => setTimeout(r, 650 - elapsed));
+          }
+          clearInterval(ticker);
+          setRollingAnim(false);
+
+          if (!response.ok) {
+            throw new Error((data && (data.message || data.error)) || `HTTP ${response.status}`);
+          }
+          if (data && data.roll) {
+            setJustResolved(data.roll);
+            setPickedCardIds([]);
+          }
+          if (data && data.state) {
+            onStateUpdate(data.state);
+          }
+        } catch (err) {
+          clearInterval(ticker);
+          setRollingAnim(false);
+          onShowToast(err && err.message ? err.message : '掷骰失败，请重试。');
+        }
+      }
+
+      async function confirmAndWakeGm() {
+        const activeResult = justResolved || lastManual;
+        if (!activeResult || confirmBusy) return;
+        setConfirmBusy(true);
+        try {
+          const response = await fetch(MANUAL_ROLL_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'manual-roll',
+            },
+            body: JSON.stringify({
+              subAction: 'confirm-wakeup',
+              followupPrompt: activeResult.followupPrompt,
+            }),
+          });
+          let data = null;
+          try { data = await response.json(); } catch (_e) { data = null; }
+          if (!response.ok) {
+            throw new Error((data && (data.message || data.error)) || `HTTP ${response.status}`);
+          }
+          if (data && data.wokeGm) {
+            onShowToast('已将你的亲手掷骰结果送交 AI 主持人（已自动关闭深度思考极速推演）！');
+            setJustResolved(null);
+          } else if (data && data.followupPrompt) {
+            onCopyPrompt(data.followupPrompt);
+          }
+        } catch (err) {
+          onShowToast(err && err.message ? err.message : '发送检定结果失败。');
+        } finally {
+          setConfirmBusy(false);
+        }
+      }
+
+      const displayRoll = justResolved || (!pending ? lastManual : null);
+
+      return h('section', { className: 'dt-roller-box', 'aria-label': '手动可视化检定台' },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+            h('span', { className: 'dt-kicker2' }, pending ? '🎲 主持人发起待定检定 · 请亲手掷骰' : '🎲 手动可视化检定台'),
+            h(Badge, { tone: 'accent' }, `骰制 ${(rc.diceSystem || 'd20').toUpperCase()}`),
+            h(Badge, { tone: fateLeft > 0 ? 'good' : undefined }, `✨ 命运重投点 ${fateLeft}/${fateMax}`),
+          ),
+          props.onClose && !pending
+            ? h('button', { type: 'button', className: 'dt-btn', onClick: props.onClose }, '收起检定台')
+            : null,
+        ),
+
+        pending ? h('div', null,
+          h('h3', { className: 'dt-h3', style: { margin: '2px 0 4px' } },
+            `${pending.actor || '主角'} · 「${pending.label}」　目标 DC ${pending.dc}`),
+          pending.reason ? h('div', { className: 'dt-label' }, `检定情境：${pending.reason}`) : null,
+          (pending.stakesSuccess || pending.stakesFail) ? h('div', { className: 'dt-tags', style: { marginTop: '6px' } },
+            pending.stakesSuccess ? h(Badge, { tone: 'good' }, `成功预期：${pending.stakesSuccess}`) : null,
+            pending.stakesFail ? h(Badge, { tone: 'warn' }, `失败风险：${pending.stakesFail}`) : null,
+          ) : null,
+          h('div', { className: 'dt-tags', style: { marginTop: '6px' } },
+            pending.skillName ? h(Badge, { tone: 'accent' }, `匹配技能：${pending.skillName} Lv.${pending.skillLevel} (+${pending.skillBonus})`) : null,
+            pending.identityBonus ? h(Badge, { tone: 'good' }, `身份·${pending.identityName} (+${pending.identityBonus})`) : null,
+            pending.equipmentBonus ? h(Badge, { tone: 'good' }, `装备加成 (+${pending.equipmentBonus})`) : null,
+          ),
+        ) : h('div', { className: 'dt-field-row' },
+          h('label', { className: 'dt-field', style: { flex: '2 1 180px', marginTop: 0 } },
+            h('span', { className: 'dt-label' }, '自定义检定项目'),
+            h('input', {
+              type: 'text',
+              className: 'dt-input',
+              value: adHocLabel,
+              onChange: (e) => setAdHocLabel(e.target.value),
+            }),
+          ),
+          h('label', { className: 'dt-field', style: { flex: '1 1 140px', marginTop: 0 } },
+            h('span', { className: 'dt-label' }, '调用技能加成'),
+            h('select', {
+              className: 'dt-select',
+              value: adHocSkillId,
+              onChange: (e) => setAdHocSkillId(e.target.value),
+            },
+              h('option', { value: '' }, '自动匹配技能'),
+              ...skillsList.map((sk) => {
+                const lv = state && state.skillTree && state.skillTree[sk.id] ? state.skillTree[sk.id].level : 0;
+                return h('option', { key: sk.id, value: sk.id }, `${sk.name} (Lv.${lv} / +${lv})`);
+              }),
+            ),
+          ),
+          h('label', { className: 'dt-field', style: { flex: '0 0 96px', marginTop: 0 } },
+            h('span', { className: 'dt-label' }, '目标 DC'),
+            h('input', {
+              type: 'number',
+              className: 'dt-input',
+              min: 2,
+              max: 95,
+              value: adHocDc,
+              onChange: (e) => setAdHocDc(Number(e.target.value) || 12),
+            }),
+          ),
+        ),
+
+        /* 优势/劣势、同伴援护与能力手牌助推选择 */
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' } },
+          h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+            ...[['normal', '标准掷骰'], ['advantage', '优势 (取高)'], ['disadvantage', '劣势 (取低)']].map(([mKey, mLabel]) => h('button', {
+              key: mKey,
+              type: 'button',
+              className: `dt-chip${rollMode === mKey ? ' dt-on' : ''}`,
+              disabled: rollingAnim,
+              onClick: () => setRollMode(mKey),
+            }, mLabel)),
+          ),
+          assists.length > 0 ? h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+            h('span', { className: 'dt-label' }, '🤝 同伴援护：'),
+            ...assists.map((as) => h('button', {
+              key: as.actorId,
+              type: 'button',
+              className: `dt-chip${pickedAssistId === as.actorId ? ' dt-on' : ''}`,
+              disabled: rollingAnim,
+              onClick: () => setPickedAssistId(pickedAssistId === as.actorId ? '' : as.actorId),
+            }, `${as.name} (+${as.assistBonus})`)),
+          ) : null,
+        ),
+
+        abilityHand.length > 0 ? h('div', null,
+          h('div', { className: 'dt-label', style: { marginBottom: '4px' } }, '🃏 可选打出能力手牌助推本次检定：'),
+          h('div', { className: 'dt-chip-row', style: { margin: 0 } },
+            ...abilityHand.map((card) => {
+              const cid = card.instanceId || card.id;
+              const on = pickedCardIds.includes(cid);
+              return h('button', {
+                key: cid,
+                type: 'button',
+                className: `dt-chip${on ? ' dt-on' : ''}`,
+                disabled: rollingAnim,
+                title: card.effectText || '',
+                onClick: () => toggleCard(cid),
+              }, `${on ? '✓ ' : ''}【${card.name}】${card.rollBonus ? `+${card.rollBonus}` : ''}${card.rollMode === 'advantage' ? ' 优势' : ''}${card.dcDelta ? ` DC${card.dcDelta}` : ''}`);
+            }),
+          ),
+        ) : null,
+
+        /* 动画骰面舞台与结果拆解 */
+        h('div', { className: 'dt-dice-stage' },
+          h('div', {
+            className: `dt-die-cube${rollingAnim ? ' dt-tumbling' : (displayRoll ? (displayRoll.success ? ' dt-win' : ' dt-lose') : '')}`,
+          }, rollingAnim
+            ? tumbleVal
+            : (displayRoll ? text(displayRoll.total) : '🎲')),
+
+          h('div', { style: { flex: '1 1 240px', minWidth: 0 } },
+            rollingAnim
+              ? h('div', { className: 'dt-h3', style: { margin: 0 } }, '骰子正在桌面急旋跳动……')
+              : displayRoll
+                ? h('div', null,
+                    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+                      h(Badge, { tone: displayRoll.success ? 'good' : 'bad' }, `【${displayRoll.outcomeLabel || (displayRoll.success ? '成功' : '失败')}】`),
+                      h('strong', null, `${displayRoll.actor} · ${displayRoll.label}`),
+                      displayRoll.rerolledWithFate ? h(Badge, { tone: 'accent' }, '✨ 命运重投') : null,
+                    ),
+                    h('div', { className: 'dt-roll-detail', style: { marginTop: '4px', color: 'var(--dsw-alias-label-primary)' } },
+                      displayRoll.formulaText || displayRoll.detail),
+                    Array.isArray(displayRoll.bonusRewards) && displayRoll.bonusRewards.length > 0
+                      ? h('div', { className: 'dt-label', style: { color: 'var(--dsw-alias-state-success-primary)', marginTop: '3px' } },
+                        `额外奖励：${displayRoll.bonusRewards.join('、')}`)
+                      : null,
+                  )
+                : h('div', { className: 'dt-label' }, '点击右侧【🎲 亲手掷骰！】亲自投出骰点，查看完整加值公式拆解！'),
+          ),
+
+          h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: rollingAnim || confirmBusy,
+              onClick: () => triggerRoll(false),
+            }, rollingAnim ? '掷骰中……' : '🎲 亲手掷骰！'),
+            (displayRoll && fateLeft > 0 && !pending) ? h('button', {
+              type: 'button',
+              className: 'dt-btn',
+              disabled: rollingAnim || confirmBusy,
+              onClick: () => triggerRoll(true),
+            }, `✨ 消耗命运点重投 (${fateLeft})`) : null,
+            (justResolved && justResolved.followupPrompt) ? h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: rollingAnim || confirmBusy,
+              onClick: confirmAndWakeGm,
+            }, confirmBusy ? '提交中……' : '🚀 确认结果并推进剧情') : null,
+          ),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 正式跑团剧场分镜渲染与同伴微行动卡 (TheatricalContext & PartyBeats)      */
+    /* ---------------------------------------------------------------------- */
+
+    function TheatricalContext(props) {
+      const raw = typeof props.text === 'string' ? props.text.trim() : '';
+      if (!raw) return null;
+      const blocks = raw.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+      return h('div', { className: 'dt-context-wrap' },
+        ...blocks.map((block, idx) => {
+          if (block.startsWith('【GM') || block.startsWith('【场面') || block.startsWith('【旁白')) {
+            const closeIdx = block.indexOf('】');
+            const tag = closeIdx > 0 ? block.slice(0, closeIdx + 1) : '【GM 场面】';
+            const rest = closeIdx > 0 ? block.slice(closeIdx + 1).trim() : block;
+            return h('div', { key: `ctx-${idx}`, className: 'dt-stage-line dt-stage-gm' },
+              h('span', { className: 'dt-stage-speaker' }, tag),
+              h('span', null, rest),
+            );
+          }
+          if (block.startsWith('【') && block.indexOf('】') > 1) {
+            const closeIdx = block.indexOf('】');
+            const speakerTag = block.slice(0, closeIdx + 1);
+            const speech = block.slice(closeIdx + 1).trim();
+            return h('div', { key: `ctx-${idx}`, className: 'dt-stage-line dt-stage-role' },
+              h('span', { className: 'dt-stage-speaker' }, speakerTag),
+              h('span', null, speech),
+            );
+          }
+          return h('div', { key: `ctx-${idx}`, className: 'dt-context' }, block);
+        }),
+      );
+    }
+
+    function PartyBeatsSection(props) {
+      const beats = Array.isArray(props.beats) ? props.beats : [];
+      if (!beats.length) return null;
+      return h('div', { style: { marginTop: '14px' } },
+        h('div', { className: 'dt-kicker2' }, '🎭 本拍在场同伴动向与互动反应'),
+        h('div', { className: 'dt-beats-grid' },
+          ...beats.map((b, i) => h('div', { key: `${b.actorId || b.name}-${i}`, className: 'dt-beat-card' },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              h('strong', { style: { fontSize: '15px' } }, b.name || '同伴'),
+              b.mood ? h(Badge, { tone: 'accent' }, b.mood) : null,
+            ),
+            b.action ? h('div', { className: 'dt-label', style: { fontSize: '13.5px', lineHeight: 1.55 } }, `*${b.action}*`) : null,
+            b.line ? h('div', { style: { fontSize: '15px', lineHeight: 1.65, color: 'var(--dsw-alias-label-primary)' } }, b.line) : null,
+            b.relationHint ? h('div', { className: 'dt-label', style: { fontSize: '12.5px', color: 'var(--dsw-alias-brand-primary)' } }, `↳ ${b.relationHint}`) : null,
+          )),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 商店与道具卡牌台 (ShopAndCardsPanel)                                     */
+    /* ---------------------------------------------------------------------- */
+
+    function ShopAndCardsPanel(props) {
+      const { state, onStateUpdate, onShowToast } = props;
+      const eco = (state && state.economy) || { currencyName: '金币', currencySymbol: 'G', balance: 0, tokenName: '命运徽章', tokens: 0, ledger: [] };
+      const shop = (state && state.shop) || { tier: 1, refreshCost: 15, stock: [] };
+      const inv = (state && Array.isArray(state.inventory)) ? state.inventory : [];
+      const rand = (state && state.randomizers) || {};
+      const poker = rand.poker || { drawPile: [], hand: [], discardPile: [], lastEvaluation: null };
+      const decks = rand.decks || {};
+      const discount = (state && state.systemMeta && state.systemMeta.effectiveShopDiscount) || 1.0;
+      const party = (state && Array.isArray(state.party)) ? state.party : [];
+      const resurrectionLaw = (state && state.directorConfig && state.directorConfig.resurrectionLaw) || 'mystic-revival';
+
+      const [shelfFilter, setShelfFilter] = useState('all');
+      const [busy, setBusy] = useState(false);
+
+      async function callShop(payload) {
+        setBusy(true);
+        try {
+          const res = await fetch(SHOP_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'shop-action' },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.state) onStateUpdate(data.state);
+          if (data && data.summary) onShowToast(data.summary);
+        } catch (err) {
+          onShowToast(err && err.message ? err.message : '商城操作失败');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      async function callCards(payload) {
+        setBusy(true);
+        try {
+          const res = await fetch(CARDS_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'card-action' },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.state) onStateUpdate(data.state);
+          if (data && data.summary) onShowToast(data.summary);
+        } catch (err) {
+          onShowToast(err && err.message ? err.message : '卡牌操作失败');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      const recallableAllies = party.filter((m) => m && (
+        m.lifeStatus === 'mia_exited'
+        || m.lifeStatus === 'incapacitated'
+        || (m.lifeStatus === 'dead' && resurrectionLaw === 'hub-exchange-revive')
+      ));
+
+      const filteredStock = (shop.stock || []).filter((item) => shelfFilter === 'all' || item.category === shelfFilter);
+
+      return h('div', { className: 'dt-stack' },
+        /* 1. 钱包总览与中枢复活/接应服务 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '世界钱包与补给中枢'),
+              h('h2', { className: 'dt-h2', style: { margin: '3px 0 0' } },
+                `💰 ${eco.balance} ${eco.currencyName} (${eco.currencySymbol})　·　🏅 ${eco.tokens} ${eco.tokenName}`),
+            ),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              discount < 1 ? h(Badge, { tone: 'good' }, `享 ${Math.round(discount * 100)}% 折扣`) : null,
+              h(Badge, { tone: 'accent' }, `商城品阶 T${shop.tier || 1}`),
+              h('button', {
+                type: 'button',
+                className: 'dt-btn',
+                disabled: busy,
+                onClick: () => callShop({ subAction: 'refresh' }),
+              }, `🔄 刷新货架 (-${shop.refreshCost || 15} ${eco.currencySymbol})`),
+            ),
+          ),
+
+          recallableAllies.length > 0 ? h('div', { className: 'dt-banner dt-banner-accent', style: { marginBottom: 0 } },
+            h('span', null, '同伴接应 / 中枢重构服务：'),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              ...recallableAllies.map((ally) => h('button', {
+                key: ally.id,
+                type: 'button',
+                className: 'dt-btn dt-primary',
+                disabled: busy,
+                onClick: () => callShop({
+                  subAction: 'hub-revive',
+                  actorId: ally.id,
+                  payHubCost: ally.lifeStatus === 'dead',
+                }),
+              }, ally.lifeStatus === 'dead'
+                ? `✨ 中枢兑换复活「${ally.name}」`
+                : `📡 接应「${ally.name}」归队`)),
+            ),
+          ) : null,
+
+          Array.isArray(eco.ledger) && eco.ledger.length > 0 ? h('details', { className: 'dt-details' },
+            h('summary', null, `查看最近收支流水（${eco.ledger.length} 条）`),
+            h('div', { className: 'dt-stack', style: { gap: '4px', marginTop: '8px' } },
+              ...eco.ledger.slice(-8).reverse().map((tx) => h('div', { key: tx.id, className: 'dt-label' },
+                `${fmtTime(tx.time)} · ${tx.reason}：${tx.delta >= 0 ? `+${tx.delta}` : tx.delta} ${eco.currencyName}（余额 ${tx.balanceAfter}）`)),
+            ),
+          ) : null,
+        ),
+
+        /* 2. 商城四大货架 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('h3', { className: 'dt-h3', style: { margin: 0 } }, '🏪 世界特色商城货架'),
+            h('div', { className: 'dt-chip-row', style: { margin: 0 } },
+              ...[['all', '全部'], ['consumable', '🧪 补给消耗品'], ['equipment', '⚔️ 武器装备'], ['skillbook', '📖 技能秘籍'], ['mystery_pack', '🎁 盲盒卡包']].map(([cid, clabel]) => h('button', {
+                key: cid,
+                type: 'button',
+                className: `dt-chip${shelfFilter === cid ? ' dt-on' : ''}`,
+                onClick: () => setShelfFilter(cid),
+              }, clabel)),
+            ),
+          ),
+          h('div', { className: 'dt-preset-grid', style: { marginTop: '12px' } },
+            ...filteredStock.map((item) => {
+              const finalPrice = Math.max(1, Math.round((Number(item.price) || 10) * discount));
+              return h('div', { key: item.stockId || item.tplId, className: 'dt-preset' },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' } },
+                  h(Badge, { tone: rarityTone(item.rarity) }, item.rarityLabel || item.rarity),
+                  h('span', { className: 'dt-label' }, `${item.categoryLabel || item.category} · 库存 ${item.stock}`),
+                ),
+                h('div', { className: 'dt-preset-title' }, item.name),
+                h('div', { className: 'dt-preset-desc' }, item.effectText),
+                item.rollBonus ? h(Badge, { tone: 'good' }, `穿戴检定 +${item.rollBonus}`) : null,
+                h('div', { style: { marginTop: 'auto', paddingTop: '8px' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-primary',
+                    style: { width: '100%' },
+                    disabled: busy || item.stock <= 0 || eco.balance < finalPrice,
+                    onClick: () => callShop({ subAction: 'buy', stockId: item.stockId || item.tplId, autoEquip: item.category === 'equipment' }),
+                  }, item.stock <= 0 ? '已售罄' : `购买 (${finalPrice} ${eco.currencySymbol})`),
+                ),
+              );
+            }),
+          ),
+        ),
+
+        /* 3. 结构化背包与穿戴管理 */
+        h('section', { className: 'dt-card' },
+          h('h3', { className: 'dt-h3' }, `🎒 行囊与装备栏（${inv.length} 项）`),
+          inv.length > 0 ? h('div', { className: 'dt-cols' },
+            ...inv.map((it) => h('div', { key: it.id, className: 'dt-mp-roomrow' },
+              h('div', null,
+                h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                  h('strong', null, `${it.name}${it.qty > 1 ? ` ×${it.qty}` : ''}`),
+                  it.equipped ? h(Badge, { tone: 'good' }, `已装备${it.rollBonus ? ` +${it.rollBonus}` : ''}`) : null,
+                  h(Badge, { tone: rarityTone(it.rarity) }, it.rarity),
+                ),
+                h('div', { className: 'dt-label', style: { marginTop: '3px' } }, it.effectText || '随身物资'),
+              ),
+              h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+                (it.equipSlot || it.category === 'equipment') ? h('button', {
+                  type: 'button',
+                  className: 'dt-btn dt-primary',
+                  disabled: busy,
+                  onClick: () => callShop({ subAction: 'equip', itemId: it.id }),
+                }, it.equipped ? '卸下' : '装备') : null,
+                it.consumable ? h('button', {
+                  type: 'button',
+                  className: 'dt-btn dt-primary',
+                  disabled: busy,
+                  onClick: () => callShop({ subAction: 'use', itemId: it.id }),
+                }, '使用') : null,
+                h('button', {
+                  type: 'button',
+                  className: 'dt-btn',
+                  disabled: busy,
+                  onClick: () => callShop({ subAction: 'sell', itemId: it.id, qty: 1 }),
+                }, '出售'),
+              ),
+            )),
+          ) : h('p', { className: 'dt-empty' }, '背包还是空的，可以在上方商城选购装备、补给或盲盒。'),
+        ),
+
+        /* 4. 54 张宿命扑克牌桌 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '多元随机道具台 · 标准 54 张扑克牌（含大小王）'),
+              h('h3', { className: 'dt-h3', style: { margin: '2px 0 0' } },
+                `🃏 宿命扑克牌桌（牌堆剩余 ${(poker.drawPile || []).length} 张）`),
+            ),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              h('button', { type: 'button', className: 'dt-btn dt-primary', disabled: busy, onClick: () => callCards({ subAction: 'poker-draw', count: 1 }) }, '抽 1 张'),
+              h('button', { type: 'button', className: 'dt-btn dt-primary', disabled: busy, onClick: () => callCards({ subAction: 'poker-draw', count: 5 }) }, '抽 5 张组牌型'),
+              (poker.hand || []).length > 0 ? h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => callCards({ subAction: 'poker-discard', cardId: 'all' }) }, '全部弃置') : null,
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => callCards({ subAction: 'poker-shuffle' }) }, '重洗 54 张牌'),
+            ),
+          ),
+          (poker.hand || []).length > 0 ? h('div', { className: 'dt-poker-row' },
+            ...(poker.hand || []).map((c) => h('button', {
+              key: c.id,
+              type: 'button',
+              className: `dt-poker-card${c.color === 'red' ? ' dt-red' : ''}`,
+              title: '点击单张弃牌',
+              disabled: busy,
+              onClick: () => callCards({ subAction: 'poker-discard', cardId: c.id }),
+            }, c.label)),
+          ) : h('p', { className: 'dt-empty' }, '点击「抽 1 张」或「抽 5 张组牌型」进行扑克占测（支持同花顺、四条、满堂彩、顺子、大小王破局解算）。'),
+          poker.lastEvaluation && poker.lastEvaluation.comboKey !== 'empty' ? h('div', { className: 'dt-banner dt-banner-accent', style: { marginBottom: 0 } },
+            h('div', null,
+              h('strong', null, `牌型解算：【${poker.lastEvaluation.comboLabel}】`),
+              h('div', { className: 'dt-label', style: { marginTop: '2px' } }, poker.lastEvaluation.interpretation),
+            ),
+          ) : null,
+        ),
+
+        /* 5. 三大跑团专属卡组 + 幸运硬币/签筒/轮盘 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('h3', { className: 'dt-h3', style: { margin: 0 } }, '🎴 三大跑团卡组与幸运随机工具'),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => callCards({ subAction: 'coin' }) }, '🪙 抛命运硬币'),
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => callCards({ subAction: 'fortune-stick' }) }, '🎋 摇签筒解签'),
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => callCards({ subAction: 'wheel', chambers: 6 }) }, '🎡 转危机轮盘'),
+            ),
+          ),
+
+          rand.activeIdentity ? h('div', { className: 'dt-banner dt-banner-good' },
+            h('div', null,
+              h('strong', null, `👑 当前觉醒身份卡：【${rand.activeIdentity.name}】`),
+              h('div', { className: 'dt-label' }, rand.activeIdentity.effectText || rand.activeIdentity.trait),
+            ),
+          ) : null,
+
+          (rand.lastCoin || rand.lastFortuneStick || rand.lastWheel || rand.nextRollBuff) ? h('div', { className: 'dt-tags', style: { marginTop: '8px' } },
+            rand.nextRollBuff ? h(Badge, { tone: 'good' }, `下次检定吉兆：+${rand.nextRollBuff.rollBonus || 0}`) : null,
+            rand.lastCoin ? h(Badge, { tone: 'accent' }, `硬币：${rand.lastCoin.label}`) : null,
+            rand.lastFortuneStick ? h(Badge, { tone: 'accent' }, `签筒：${rand.lastFortuneStick.tierLabel}（${rand.lastFortuneStick.poem}）`) : null,
+            rand.lastWheel ? h(Badge, { tone: rand.lastWheel.danger ? 'bad' : 'good' }, `轮盘：${rand.lastWheel.label}`) : null,
+          ) : null,
+
+          h('div', { className: 'dt-cols', style: { marginTop: '12px' } },
+            ...[['identity', '👑 身份卡组'], ['ability', '⚡ 能力/战术卡组'], ['item', '🔮 奇物/道具卡组']].map(([dKey, dTitle]) => {
+              const d = decks[dKey] || { drawPile: [], hand: [] };
+              return h('div', { key: dKey, className: 'dt-stat-editor', style: { marginTop: 0 } },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                  h('strong', null, `${dTitle} (余 ${(d.drawPile || []).length})`),
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-primary',
+                    disabled: busy,
+                    onClick: () => callCards({ subAction: 'deck-draw', deckType: dKey, count: 1 }),
+                  }, '抽 1 张'),
+                ),
+                (d.hand || []).length > 0 ? h('div', { className: 'dt-stack', style: { gap: '8px', marginTop: '6px' } },
+                  ...(d.hand || []).map((card) => h('div', { key: card.instanceId || card.id, className: 'dt-ability', style: { marginTop: 0 } },
+                    h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                      h('strong', null, card.name),
+                      h('button', {
+                        type: 'button',
+                        className: 'dt-btn dt-primary',
+                        disabled: busy,
+                        onClick: () => callCards({ subAction: 'deck-play', deckType: dKey, cardId: card.instanceId || card.id }),
+                      }, dKey === 'identity' ? '激活身份' : '打出'),
+                    ),
+                    h('div', { className: 'dt-label', style: { marginTop: '4px' } }, card.effectText),
+                  )),
+                ) : h('div', { className: 'dt-label', style: { marginTop: '6px' } }, '手牌为空，点击抽牌或开启商城盲盒获取。'),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 技能树与等级成长面板 (SkillsPanel)                                       */
+    /* ---------------------------------------------------------------------- */
+
+    function SkillsPanel(props) {
+      const { state, onStateUpdate, onShowToast } = props;
+      const prog = (state && state.progression) || { level: 1, xp: 0, nextLevelXp: 100, skillPoints: 4, statPoints: 1 };
+      const tree = (state && state.skillTree) || {};
+      const meta = (state && state.systemMeta) || {};
+      const categories = Array.isArray(meta.skillCategories) ? meta.skillCategories : [];
+      const skills = Array.isArray(meta.skills) ? meta.skills : Object.values(tree);
+      const attrs = resolveAttributeEntries(state && state.player, state && state.worldFramework);
+
+      const [busy, setBusy] = useState(false);
+
+      async function callSkills(payload) {
+        setBusy(true);
+        try {
+          const res = await fetch(SKILLS_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'skill-action' },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.state) onStateUpdate(data.state);
+          if (data && data.summary) onShowToast(data.summary);
+        } catch (err) {
+          onShowToast(err && err.message ? err.message : '技能加点失败');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      const grouped = categories.length > 0
+        ? categories.map((cat) => ({
+            ...cat,
+            items: skills.filter((s) => s.category === cat.id),
+          }))
+        : [{ id: 'all', label: '核心专精技能树', items: skills }];
+
+      return h('div', { className: 'dt-stack' },
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '角色等级与自由技能点（点亮立即增加对应检定修正！）'),
+              h('h2', { className: 'dt-h2', style: { margin: '3px 0 0' } },
+                `🌟 等级 Lv.${prog.level}　·　可用技能点 ${prog.skillPoints}`),
+            ),
+            h('div', { className: 'dt-tags', style: { margin: 0 } },
+              h(Badge, { tone: prog.skillPoints > 0 ? 'good' : undefined }, `技能点剩余 ${prog.skillPoints}`),
+              prog.statPoints > 0 ? h(Badge, { tone: 'accent' }, `可分配属性点 ${prog.statPoints}`) : null,
+            ),
+          ),
+          h('div', { className: 'dt-meters', style: { marginTop: '10px' } },
+            h(Meter, { label: '成长经验 (XP)', value: prog.xp, max: prog.nextLevelXp, hp: true }),
+          ),
+
+          attrs.length > 0 && prog.statPoints > 0 ? h('div', { style: { marginTop: '10px' } },
+            h('div', { className: 'dt-label', style: { marginBottom: '6px' } }, `你有 ${prog.statPoints} 点自由属性点可强化基础属性：`),
+            h('div', { className: 'dt-chip-row', style: { margin: 0 } },
+              ...attrs.map((at) => h('button', {
+                key: at.key,
+                type: 'button',
+                className: 'dt-chip dt-on',
+                disabled: busy,
+                onClick: () => callSkills({ subAction: 'stat-boost', attrKey: at.label }),
+              }, `${at.label} (${at.value}) +1`)),
+            ),
+          ) : null,
+        ),
+
+        ...grouped.map((grp) => h('section', { key: grp.id, className: 'dt-card' },
+          h('h3', { className: 'dt-h3' }, grp.label),
+          h('div', { className: 'dt-cols' },
+            ...grp.items.map((def) => {
+              const entry = tree[def.id] || { level: 0, maxLevel: 5, bonus: 0, milestones: def.milestones || {} };
+              const lv = Number(entry.level) || 0;
+              const ms = entry.milestones || def.milestones || {};
+              return h('div', { key: def.id, className: 'dt-stat-editor', style: { marginTop: 0 } },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+                  h('div', null,
+                    h('strong', { style: { fontSize: '16px' } }, def.name),
+                    h('span', { className: 'dt-label', style: { marginLeft: '8px' } }, `Lv.${lv}/5（检定 +${lv}）`),
+                  ),
+                  h('div', { className: 'dt-pip-row' },
+                    ...[1, 2, 3, 4, 5].map((n) => h('span', { key: n, className: `dt-pip${lv >= n ? ' dt-on' : ''}` })),
+                  ),
+                ),
+                (def.description || entry.description)
+                  ? h('div', { className: 'dt-label', style: { lineHeight: 1.55 } }, def.description || entry.description)
+                  : null,
+                ms[3] ? h('div', { className: 'dt-label', style: { fontSize: '12.5px', color: lv >= 3 ? 'var(--dsw-alias-state-success-primary)' : undefined } },
+                  `${lv >= 3 ? '✓ ' : '🔒 '}Lv.3：${ms[3]}`) : null,
+                ms[5] ? h('div', { className: 'dt-label', style: { fontSize: '12.5px', color: lv >= 5 ? 'var(--dsw-alias-brand-primary)' : undefined } },
+                  `${lv >= 5 ? '✓ ' : '🔒 '}Lv.5：${ms[5]}`) : null,
+                h('div', { className: 'dt-toptools', style: { marginTop: '6px', justifyContent: 'flex-end' } },
+                  lv > 0 ? h('button', {
+                    type: 'button',
+                    className: 'dt-btn',
+                    disabled: busy,
+                    onClick: () => callSkills({ subAction: 'allocate', skillId: def.id, delta: -1 }),
+                  }, '− 洗点') : null,
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-primary',
+                    disabled: busy || lv >= 5 || prog.skillPoints <= 0,
+                    onClick: () => callSkills({ subAction: 'allocate', skillId: def.id, delta: 1 }),
+                  }, lv >= 5 ? '已满级' : `+ 升级 (耗1点)`),
+                ),
+              );
+            }),
+          ),
+        )),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* 全景导演配置与 6 大结局图鉴面板 (DirectorPanel)                          */
+    /* ---------------------------------------------------------------------- */
+
+    function DirectorPanel(props) {
+      const { state, onStateUpdate, onShowToast, onCopyPrompt } = props;
+      const serverCfg = (state && state.directorConfig) || {};
+      const bp = (state && state.blueprint) || { runCount: 1, routeBranches: [], endings: [], unlockedEndings: [] };
+      const meta = (state && state.systemMeta) || {};
+
+      const [cfg, setCfg] = useState(serverCfg);
+      const [busy, setBusy] = useState(false);
+
+      useEffect(() => {
+        if (state && state.directorConfig) setCfg(state.directorConfig);
+      }, [state && state.revision]);
+
+      function patchSection(section, key, val) {
+        setCfg((prev) => ({
+          ...prev,
+          [section]: {
+            ...(prev[section] || {}),
+            [key]: val,
+          },
+        }));
+      }
+
+      async function postDirector(payload) {
+        setBusy(true);
+        try {
+          const res = await fetch(DIRECTOR_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'update-director' },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.state) {
+            onStateUpdate(data.state);
+            setCfg(data.state.directorConfig || cfg);
+          }
+          if (data && data.reforgePrompt && data.wakeSkipped) {
+            onCopyPrompt(data.reforgePrompt);
+          } else if (data && data.summary) {
+            onShowToast(data.summary);
+          }
+        } catch (err) {
+          onShowToast(err && err.message ? err.message : '保存导演配置失败');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      const ev = cfg.events || { enabled: true, frequencyTurns: 3, triggerChance: 65, pityMaxMisses: 2, weights: {} };
+      const rnd = cfg.randomness || { chaosLevel: 45, difficultyTier: 'balanced', lootMultiplier: 1.0, npcAutonomy: 55, fateProtection: true, mysteryDensity: 50 };
+      const wp = cfg.worldAndPacing || { revealStyle: 'gradual-iceberg', pacingSpeed: 3, stageClearRewards: true, worldLore: {} };
+      const lore = wp.worldLore || {};
+      const rc = cfg.rollConfig || { triggerMode: 'manual', frequencyTurns: 2, diceSystem: 'd20', baseDc: 12, fateRerolls: { current: 2, max: 3 } };
+      const boss = cfg.boss || { enabled: true, name: '未知幕后主宰', phases: 2, currentPhase: 1, powerScale: 1.0, doomClock: { label: '终局降临', value: 0, max: 8 }, allowWeaknessBreak: true, discoveredWeaknesses: [] };
+      const rp = cfg.romanceAndParty || { romanceMode: 'free-organic', romanceWeight: 45, jealousyTension: 35, partyAutonomy: 75, campEventFreq: 3 };
+      const fog = cfg.fogOfWar || { maskHiddenSecrets: true, maskExactAffinity: true };
+
+      const eventWeightLabels = [
+        ['opportunity', '奇遇机缘'],
+        ['ambush', '突发伏击'],
+        ['twist', '剧情反转'],
+        ['environment', '环境剧变'],
+        ['merchant', '神秘游商'],
+        ['dilemma', '两难抉择'],
+        ['comic', '羁绊小剧场'],
+        ['omen', 'Boss征兆'],
+      ];
+
+      return h('div', { className: 'dt-stack' },
+        /* 顶部预设栏与保存按钮 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '全景导演调控台（实时编译注入 AI GM System Prompt）'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '🎛 跑团法则、随机引擎、群像感情与终局设置'),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: busy,
+              onClick: () => postDirector({ subAction: 'save', directorConfig: cfg }),
+            }, busy ? '保存中……' : '💾 保存全部导演配置'),
+          ),
+          h('div', { className: 'dt-chip-row', style: { marginBottom: 0 } },
+            ...(Array.isArray(meta.directorPresets) ? meta.directorPresets : [
+              { id: 'balanced', label: '均衡标准跑团' },
+              { id: 'infinite-rush', label: '无限流爽快闯关' },
+              { id: 'chaos-shuraba', label: '高随机修罗场乐子团' },
+              { id: 'cozy-slowburn', label: '沉浸细节慢炖剧情团' },
+              { id: 'hardcore-fog', label: '硬核迷雾绝境团' },
+            ]).map((pr) => h('button', {
+              key: pr.id,
+              type: 'button',
+              className: 'dt-chip',
+              disabled: busy,
+              title: pr.description || '',
+              onClick: () => postDirector({ subAction: 'apply-preset', presetId: pr.id }),
+            }, `⚡ 一键套用：${pr.label}`)),
+          ),
+        ),
+
+        /* 区块 1 & 2：突发事件引擎 + 难度与随机烈度 */
+        h('div', { className: 'dt-cols' },
+          h('section', { className: 'dt-card' },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+              h('h3', { className: 'dt-h3', style: { margin: 0 } }, '1 · ⚡ 突发事件引擎'),
+              h('button', {
+                type: 'button',
+                className: 'dt-btn dt-primary',
+                disabled: busy,
+                onClick: () => postDirector({ subAction: 'trigger-event' }),
+              }, '立即抽取一次突发事件'),
+            ),
+            h('label', { className: 'dt-check-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: ev.enabled !== false,
+                onChange: (e) => patchSection('events', 'enabled', e.target.checked),
+              }),
+              h('span', null, `启用周期突发事件（当前每 ${ev.frequencyTurns} 拍检定，触发率 ${ev.triggerChance}%，保底 ${ev.pityMaxMisses} 次）`),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '115px' } }, `每 ${ev.frequencyTurns} 拍触发`),
+              h('input', { type: 'range', min: 1, max: 15, value: ev.frequencyTurns || 3, onChange: (e) => patchSection('events', 'frequencyTurns', Number(e.target.value)) }),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '115px' } }, `触发率 ${ev.triggerChance}%`),
+              h('input', { type: 'range', min: 0, max: 100, step: 5, value: ev.triggerChance ?? 65, onChange: (e) => patchSection('events', 'triggerChance', Number(e.target.value)) }),
+            ),
+            h('div', { className: 'dt-kicker2', style: { marginTop: '10px' } }, '8 大事件类型权重比例'),
+            ...eventWeightLabels.map(([wKey, wLabel]) => {
+              const val = (ev.weights && ev.weights[wKey] !== undefined) ? ev.weights[wKey] : 15;
+              return h('div', { key: wKey, className: 'dt-slider-row' },
+                h('span', { className: 'dt-label', style: { minWidth: '95px' } }, `${wLabel} (${val})`),
+                h('input', {
+                  type: 'range',
+                  min: 0,
+                  max: 100,
+                  step: 5,
+                  value: val,
+                  onChange: (e) => patchSection('events', 'weights', { ...(ev.weights || {}), [wKey]: Number(e.target.value) }),
+                }),
+              );
+            }),
+          ),
+
+          h('section', { className: 'dt-card' },
+            h('h3', { className: 'dt-h3' }, '2 · 🎲 随机烈度与 Roll 点机制'),
+            h('label', { className: 'dt-field', style: { marginTop: 0 } },
+              h('span', { className: 'dt-label' }, '检定触发模式（解决后台暗箱掷骰痛点）'),
+              h('select', {
+                className: 'dt-select',
+                value: rc.triggerMode || 'manual',
+                onChange: (e) => patchSection('rollConfig', 'triggerMode', e.target.value),
+              },
+                h('option', { value: 'manual' }, '手动亲手掷骰（默认 · 总览弹出可视化骰台）'),
+                h('option', { value: 'semi-auto' }, '半自动（小检定自动，关键生死局玩家亲手掷）'),
+                h('option', { value: 'auto' }, '全自动（由 GM 后台直接结算点数）'),
+              ),
+            ),
+            h('div', { className: 'dt-field-row' },
+              h('label', { className: 'dt-field' },
+                h('span', { className: 'dt-label' }, '核心骰制'),
+                h('select', {
+                  className: 'dt-select',
+                  value: rc.diceSystem || 'd20',
+                  onChange: (e) => patchSection('rollConfig', 'diceSystem', e.target.value),
+                },
+                  h('option', { value: 'd20' }, 'D20 奇幻冒险检定 (1d20+修正 vs DC)'),
+                  h('option', { value: '2d6' }, '2D6 叙事驱动检定 (7~9勉强成功/10+全成)'),
+                  h('option', { value: 'd100' }, 'D100 百分制调查检定 (越低越好)'),
+                  h('option', { value: 'pool-d6' }, 'D6 骰池成功数检定 (≥5计成功)'),
+                ),
+              ),
+              h('label', { className: 'dt-field' },
+                h('span', { className: 'dt-label' }, '难度致死率档位'),
+                h('select', {
+                  className: 'dt-select',
+                  value: rnd.difficultyTier || 'balanced',
+                  onChange: (e) => patchSection('randomness', 'difficultyTier', e.target.value),
+                },
+                  h('option', { value: 'relaxed' }, '爽文休闲 (DC -2 · 高容错)'),
+                  h('option', { value: 'balanced' }, '标准均衡 (默认)'),
+                  h('option', { value: 'hardcore' }, '硬核写实 (DC +2)'),
+                  h('option', { value: 'brutal' }, '绝境九死一生 (DC +4)'),
+                ),
+              ),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '130px' } }, `基准 DC (${rc.baseDc || 12})`),
+              h('input', { type: 'range', min: 6, max: 24, value: rc.baseDc || 12, onChange: (e) => patchSection('rollConfig', 'baseDc', Number(e.target.value)) }),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '130px' } }, `混乱波动度 (${rnd.chaosLevel})`),
+              h('input', { type: 'range', min: 0, max: 100, value: rnd.chaosLevel ?? 45, onChange: (e) => patchSection('randomness', 'chaosLevel', Number(e.target.value)) }),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '130px' } }, `战利品倍率 (${rnd.lootMultiplier}x)`),
+              h('input', { type: 'range', min: 0.5, max: 3.0, step: 0.1, value: rnd.lootMultiplier ?? 1.0, onChange: (e) => patchSection('randomness', 'lootMultiplier', Number(e.target.value)) }),
+            ),
+            h('label', { className: 'dt-check-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: rnd.fateProtection !== false,
+                onChange: (e) => patchSection('randomness', 'fateProtection', e.target.checked),
+              }),
+              h('span', null, '开启致命一击绝境锁血豁免保护'),
+            ),
+          ),
+        ),
+
+        /* 区块 3 & 4：世界观铺开/无限流跳关 + 群像感情线/阵营生态/生死复活法则/战争迷雾 */
+        h('div', { className: 'dt-cols' },
+          h('section', { className: 'dt-card' },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+              h('h3', { className: 'dt-h3', style: { margin: 0 } }, '3 · 🌍 世界观铺开与剧情推进速率'),
+              h('button', {
+                type: 'button',
+                className: 'dt-btn',
+                disabled: busy,
+                onClick: () => postDirector({ subAction: 'reforge-world' }),
+              }, '✨ AI 按当前世界重铸商城·技能树'),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '世界观展开结构'),
+              h('select', {
+                className: 'dt-select',
+                value: wp.revealStyle || 'gradual-iceberg',
+                onChange: (e) => patchSection('worldAndPacing', 'revealStyle', e.target.value),
+              },
+                h('option', { value: 'gradual-iceberg' }, '冰山渐进探索（默认 · 由近及远层层揭秘）'),
+                h('option', { value: 'infinite-flow' }, '无限流副本闯关（主神空间 + 大跨度跳关 + 通关评级商城强化）'),
+                h('option', { value: 'open-sandbox' }, '自由开放沙盒（多区域非线性探索与多派系互动）'),
+                h('option', { value: 'detail-microscope' }, '沉浸细节慢炖（重烟火日常、微表情与情感呼吸感）'),
+                h('option', { value: 'mystery-box' }, '箱庭悬疑解谜（高密度线索闭环与不在场证明推理）'),
+              ),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '140px' } }, `推进档位 (${wp.pacingSpeed || 3}/5 档)`),
+              h('input', { type: 'range', min: 1, max: 5, value: wp.pacingSpeed || 3, onChange: (e) => patchSection('worldAndPacing', 'pacingSpeed', Number(e.target.value)) }),
+            ),
+            h('label', { className: 'dt-check-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: wp.stageClearRewards !== false,
+                onChange: (e) => patchSection('worldAndPacing', 'stageClearRewards', e.target.checked),
+              }),
+              h('span', null, '阶段/副本过关自动结算货币与技能点奖励'),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '核心世界法则 / 导演备忘'),
+              h('textarea', {
+                className: 'dt-input dt-textarea',
+                rows: 3,
+                value: lore.coreRules || '',
+                placeholder: '补充本世界的核心超凡体系、禁忌规则或导演偏好……',
+                onChange: (e) => patchSection('worldAndPacing', 'worldLore', { ...lore, coreRules: e.target.value }),
+              }),
+            ),
+          ),
+
+          h('section', { className: 'dt-card' },
+            h('h3', { className: 'dt-h3' }, '4 · 💕 感情线 · 阵营生态 · 生死法则 · 战争迷雾'),
+            h('label', { className: 'dt-field', style: { marginTop: 0 } },
+              h('span', { className: 'dt-label' }, '世界观生死与复活法则'),
+              h('select', {
+                className: 'dt-select',
+                value: cfg.resurrectionLaw || 'mystic-revival',
+                onChange: (e) => setCfg((p) => ({ ...p, resurrectionLaw: e.target.value })),
+              },
+                h('option', { value: 'mystic-revival' }, '超凡灵异复苏（阵亡可通过奇遇秘仪/圣物逆命复活）'),
+                h('option', { value: 'realistic-no-resurrection' }, '现实硬核无复活（真死永久不可复活，仅暂离可召回）'),
+                h('option', { value: 'hub-exchange-revive' }, '主神/意识备份兑换（可在中枢商城消耗货币重构复活）'),
+                h('option', { value: 'story-armor' }, '轻松日常免死保护（永不真死，重创转为晕厥或暂离）'),
+              ),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '队伍阵营生态模式'),
+              h('select', {
+                className: 'dt-select',
+                value: cfg.partyEcology || 'pure-coop',
+                onChange: (e) => setCfg((p) => ({ ...p, partyEcology: e.target.value })),
+              },
+                h('option', { value: 'pure-coop' }, '纯粹合作探求（全员可靠队友零背叛）'),
+                h('option', { value: 'fog-recruitment' }, '迷雾甄别与拉拢（立场未明，需试探能否整合）'),
+                h('option', { value: 'faction-pvp' }, '多阵营潜伏与对抗（含卧底暗算与阵营冲突）'),
+              ),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '感情线与修罗场模式'),
+              h('select', {
+                className: 'dt-select',
+                value: rp.romanceMode || 'free-organic',
+                onChange: (e) => patchSection('romanceAndParty', 'romanceMode', e.target.value),
+              },
+                h('option', { value: 'free-organic' }, '自由自然生长（随共患难与倾听自然升温）'),
+                h('option', { value: 'shuraba-comedy' }, '高张力修罗场（强化同伴间吃醋较劲与眼神交锋）'),
+                h('option', { value: 'platonic-only' }, '纯友谊热血同伴（仅发展生死挚友默契）'),
+              ),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '140px' } }, `感情戏比重 (${rp.romanceWeight})`),
+              h('input', { type: 'range', min: 0, max: 100, value: rp.romanceWeight ?? 45, onChange: (e) => patchSection('romanceAndParty', 'romanceWeight', Number(e.target.value)) }),
+            ),
+            h('div', { className: 'dt-slider-row' },
+              h('span', { className: 'dt-label', style: { minWidth: '140px' } }, `队友自主度 (${rp.partyAutonomy})`),
+              h('input', { type: 'range', min: 20, max: 100, value: rp.partyAutonomy ?? 75, onChange: (e) => patchSection('romanceAndParty', 'partyAutonomy', Number(e.target.value)) }),
+            ),
+            h('label', { className: 'dt-check-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: fog.maskHiddenSecrets !== false,
+                onChange: (e) => patchSection('fogOfWar', 'maskHiddenSecrets', e.target.checked),
+              }),
+              h('span', null, '🔒 开启战争迷雾底牌保密（揭晓前隐藏同伴真实底牌与隐藏阵营）'),
+            ),
+            h('label', { className: 'dt-check-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: fog.maskExactAffinity !== false,
+                onChange: (e) => patchSection('fogOfWar', 'maskExactAffinity', e.target.checked),
+              }),
+              h('span', null, '隐藏精确好感度数字（改用神态微表情观察标签）'),
+            ),
+          ),
+        ),
+
+        /* 区块 5：终局大 Boss 设置 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('h3', { className: 'dt-h3', style: { margin: 0 } }, `5 · 👁 终局大 Boss 与危机倒计时（第 ${boss.currentPhase || 1}/${boss.phases || 2} 阶段）`),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => postDirector({ subAction: 'advance-boss', delta: -1 }) }, '倒计时 -1'),
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: () => postDirector({ subAction: 'advance-boss', delta: 1 }) }, '倒计时 +1'),
+            ),
+          ),
+          h('div', { className: 'dt-field-row' },
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '大 Boss / 终极危机名称'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: boss.name || '',
+                onChange: (e) => patchSection('boss', 'name', e.target.value),
+              }),
+            ),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, '头衔 / 压迫描述'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: boss.title || '',
+                onChange: (e) => patchSection('boss', 'title', e.target.value),
+              }),
+            ),
+          ),
+          boss.doomClock ? h('div', { className: 'dt-meters' },
+            h(Meter, { label: boss.doomClock.label || '终局降临倒计时', value: boss.doomClock.value, max: boss.doomClock.max }),
+          ) : null,
+          Array.isArray(boss.discoveredWeaknesses) && boss.discoveredWeaknesses.length > 0 ? h('div', { className: 'dt-tags' },
+            ...boss.discoveredWeaknesses.map((w, i) => h(Badge, { key: `bw-${i}`, tone: 'good' }, `已识破弱点：${w}`)),
+          ) : null,
+        ),
+
+        /* 区块 6：📜 剧本 6 大多结局图鉴与二周目传承 */
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, `多结局收敛剧本骨架 · 当前第 ${bp.runCount || 1} 周目`),
+              h('h3', { className: 'dt-h3', style: { margin: '2px 0 0' } },
+                `📜 剧本终局图鉴（已点亮 ${(bp.unlockedEndings || []).length}/${(bp.endings || []).length || 6} 个结局）`),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: busy,
+              onClick: () => postDirector({ subAction: 'reset-ng-plus' }),
+            }, '🔄 保留结局图鉴 · 开启新周目探索其他路线'),
+          ),
+          bp.centralConflict ? h('p', { className: 'dt-label', style: { lineHeight: 1.65 } }, `核心矛盾：${bp.centralConflict}`) : null,
+
+          Array.isArray(bp.routeBranches) && bp.routeBranches.length > 0 ? h('div', { className: 'dt-cols', style: { marginTop: '10px' } },
+            ...bp.routeBranches.map((rb) => h('div', { key: rb.id, className: 'dt-stat-editor', style: { marginTop: 0 } },
+              h(Meter, { label: `路线：${rb.label}`, value: rb.progress || 0, max: 100, hp: true }),
+              rb.desc ? h('div', { className: 'dt-label', style: { fontSize: '12.5px' } }, rb.desc) : null,
+            )),
+          ) : null,
+
+          h('div', { className: 'dt-preset-grid', style: { marginTop: '12px' } },
+            ...(bp.endings || []).map((end) => h('div', {
+              key: end.key,
+              className: `dt-preset${end.unlocked ? ' dt-on' : ''}`,
+            },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' } },
+                h(Badge, { tone: end.unlocked ? 'good' : 'accent' }, `${end.unlocked ? '🏆 已集齐 · ' : ''}${end.label}`),
+                h('span', { className: 'dt-label' }, `当前收敛度 ${end.convergence ?? 0}%`),
+              ),
+              h('div', { className: 'dt-preset-title' }, end.title || end.label),
+              h('div', { className: 'dt-preset-desc' }, end.hint || '待探索解锁'),
+              end.unlocked && end.epilogue
+                ? h('div', { className: 'dt-label', style: { marginTop: '4px', color: 'var(--dsw-alias-state-success-primary)' } }, `终章尾声：${end.epilogue}`)
+                : null,
+            )),
           ),
         ),
       );
@@ -1187,7 +2818,7 @@ window.__ModuleLoader__.load({
       }
       if (state && Array.isArray(state.party)) {
         for (const m of state.party) {
-          if (m && m.id) allActors.push({ id: m.id, name: m.name || m.id, role: m.role || '同伴' });
+          if (m && m.id) allActors.push({ id: m.id, name: m.name || m.id, role: m.publicRole || m.role || '同伴' });
         }
       }
 
@@ -1199,12 +2830,11 @@ window.__ModuleLoader__.load({
       const canTakeOverHost = Boolean(activeRoom && !activeRoom.isHost && hostMember && hostMember.online === false);
 
       return h('div', { className: 'dt-stack' },
-        /* 1. 服务器连接与 Web 管理台入口 */
         h('section', { className: 'dt-card' },
           h('div', { className: 'dt-meta', style: { justifyContent: 'space-between', marginBottom: '8px' } },
             h('div', null,
               h('div', { className: 'dt-kicker2' }, '多人联机同步服'),
-              h('h2', { className: 'dt-h2', style: { marginBottom: '0' } }, '连接与 Web 管理控制台'),
+              h('h2', { className: 'dt-h2', style: { marginBottom: '0' } }, '连接与 Web 跑团控制台'),
             ),
             connected
               ? h(Badge, { tone: 'good' }, `已连接 · ${mpStatus.serverUrl}`)
@@ -1272,7 +2902,7 @@ window.__ModuleLoader__.load({
             }, '刷新房间列表') : null,
           ),
           mpStatus && mpStatus.serverHealth ? h('div', { className: 'dt-meta', style: { marginTop: '10px' } },
-            h('span', null, `服务版本 v${mpStatus.serverHealth.version || '1.2.0'}`),
+            h('span', null, `服务版本 v${mpStatus.serverHealth.version || '2.0.0'}`),
             h('span', null, `活跃房间 ${mpStatus.serverHealth.roomCount ?? 0}`),
             h('span', null, `在线连接 ${mpStatus.serverHealth.onlineCount ?? 0}`),
           ) : null,
@@ -1288,7 +2918,6 @@ window.__ModuleLoader__.load({
           ) : null,
         ),
 
-        /* 2. 未在房间时：创建联机房 或 加入已有房间 */
         connected && !activeRoom ? h('div', { className: 'dt-cols' },
           h('section', { className: 'dt-card' },
             h('div', { className: 'dt-kicker2' }, '我是房主（本机 AI GM 主持）'),
@@ -1296,7 +2925,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'dt-label', style: { lineHeight: 1.6 } },
               state && !state.empty && state.campaign
                 ? `当前将共享跑团：《${state.campaign.title || state.campaign.id}》（修订 ${state.revision ?? 0}）。只需房主一人的 DSH 担任 AI GM，好友可通过插件或浏览器直接参团。`
-                : '当前尚未选择本地跑团，建议先用上方四步向导创团后再开房，或直接创建一个空白房间。',
+                : '当前尚未选择本地跑团，建议先从剧本库一键开玩后再开房，或直接创建一个房间。',
             ),
             h('label', { className: 'dt-field' },
               h('span', { className: 'dt-label' }, '房间 PIN 码（可选，留空为公开房间）'),
@@ -1412,13 +3041,12 @@ window.__ModuleLoader__.load({
           ),
         ) : null,
 
-        /* 3. 已在房间内：房间控制台、队友状态、认领/自建角色卡 */
         activeRoom ? h('section', { className: 'dt-card' },
           h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' } },
             h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
               h('h2', { className: 'dt-h2', style: { margin: 0 } }, `房间 ${activeRoom.roomCode}`),
               activeRoom.isHost
-                ? h(Badge, { tone: 'accent' }, '我是房主（本机 AI GM 主持）')
+                ? h(Badge, { tone: 'accent' }, '我是房主')
                 : h(Badge, { tone: 'good' }, '我是联机队员'),
               mpStatus.wsConnected
                 ? h(Badge, { tone: 'good' }, 'WS 实时同步')
@@ -1446,7 +3074,6 @@ window.__ModuleLoader__.load({
             ),
           ),
 
-          /* 房主控制栏 */
           (activeRoom.isHost || canTakeOverHost) ? h('div', { className: 'dt-toptools', style: { marginTop: '12px', padding: '10px 12px', borderRadius: '10px', background: 'var(--dsw-alias-bg-base)', border: '1px solid var(--dsw-alias-border-l1)' } },
             activeRoom.isHost ? h('span', { className: 'dt-kicker2' }, '房主控制：') : null,
             activeRoom.isHost ? h('button', {
@@ -1487,7 +3114,6 @@ window.__ModuleLoader__.load({
             }, '复制本拍联机口令'),
           ) : null,
 
-          /* 小队成员与本拍表态状态 */
           h('div', { className: 'dt-kicker2', style: { marginTop: '16px', marginBottom: '8px' } }, `在线小队成员（${members.length}）`),
           h('div', { className: 'dt-stack' },
             ...members.map((m) => {
@@ -1517,7 +3143,6 @@ window.__ModuleLoader__.load({
             }),
           ),
 
-          /* 角色认领与自建角色卡 */
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', marginTop: '18px', marginBottom: '8px', gap: '8px' } },
             h('div', { className: 'dt-kicker2' }, '角色认领与新建我的角色卡'),
             h('button', {
@@ -1676,10 +3301,56 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function OverviewStatusStrip(props) {
+      const { state, rollerOpen, onToggleRoller, onJumpTab } = props;
+      const rolls = state && Array.isArray(state.rolls) ? state.rolls : [];
+      const lastRoll = rolls.length > 0 ? rolls[rolls.length - 1] : null;
+      const eco = (state && state.economy) || null;
+      const prog = (state && state.progression) || null;
+      const rc = (state && state.directorConfig && state.directorConfig.rollConfig) || null;
+      const ev = (state && state.directorConfig && state.directorConfig.events) || null;
+      const turn = (state && state.directorConfig && state.directorConfig.turn) || 0;
+      const currentEvent = ev && ev.lastEvent && ev.lastEvent.turn === turn ? ev.lastEvent : null;
+
+      return h('div', { className: 'dt-deskbar', style: { marginTop: 0 } },
+        h('div', { className: 'dt-tags', style: { margin: 0 } },
+          lastRoll
+            ? h(Badge, { tone: lastRoll.success === true ? 'good' : (lastRoll.success === false ? 'bad' : 'accent') },
+              `🎲 最近检定：${lastRoll.actor}·${lastRoll.label} = ${lastRoll.total}${lastRoll.dc ? ` vs DC ${lastRoll.dc}` : ''}${lastRoll.outcomeLabel ? `【${lastRoll.outcomeLabel}】` : (lastRoll.success === true ? '【成功】' : (lastRoll.success === false ? '【失败】' : ''))}`)
+            : h(Badge, null, '🎲 暂无检定记录'),
+          rc && rc.fateRerolls ? h(Badge, { tone: 'accent' }, `✨ 命运点 ${rc.fateRerolls.current}/${rc.fateRerolls.max}`) : null,
+          eco ? h('button', {
+            type: 'button',
+            className: 'dt-chip',
+            onClick: () => onJumpTab('shop'),
+          }, `💰 ${eco.balance} ${eco.currencyName}`) : null,
+          prog ? h('button', {
+            type: 'button',
+            className: `dt-chip${prog.skillPoints > 0 ? ' dt-on' : ''}`,
+            onClick: () => onJumpTab('skills'),
+          }, `🌟 Lv.${prog.level}${prog.skillPoints > 0 ? ` (可加点 ${prog.skillPoints})` : ''}`) : null,
+          currentEvent ? h(Badge, { tone: 'warn' }, `⚡ 本拍突发：${currentEvent.title}`) : null,
+        ),
+        h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+          h('button', {
+            type: 'button',
+            className: `dt-btn${(rollerOpen || (state && state.pendingRoll)) ? ' dt-primary' : ''}`,
+            onClick: onToggleRoller,
+          }, (state && state.pendingRoll) ? '🎲 待亲手掷骰！' : (rollerOpen ? '收起掷骰台' : '🎲 手动检定台')),
+          h('button', {
+            type: 'button',
+            className: 'dt-btn',
+            onClick: () => onJumpTab('director'),
+          }, '🎛 导演配置'),
+        ),
+      );
+    }
+
     function SceneCard(props) {
       const s = props.scene || {};
       const choices = Array.isArray(s.choices) ? s.choices : [];
       const choiceContexts = Array.isArray(s.choiceContexts) ? s.choiceContexts : [];
+      const partyBeats = Array.isArray(s.partyBeats) ? s.partyBeats : [];
       const multiple = s.selectionMode === 'multiple';
       const selectedIndexes = Array.isArray(props.selectedIndexes) ? props.selectedIndexes : [];
       const customText = typeof props.customText === 'string' ? props.customText : '';
@@ -1705,10 +3376,9 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dt-kicker2' }, tr('overview.goal')),
           h('span', null, s.goal),
         ) : null,
-        s.context ? h('div', { className: 'dt-context-wrap' },
-          h('div', { className: 'dt-context' }, s.context),
-        ) : null,
-        h('div', { style: { marginTop: '14px' } },
+        s.context ? h(TheatricalContext, { text: s.context }) : null,
+        h(PartyBeatsSection, { beats: partyBeats }),
+        h('div', { style: { marginTop: '16px' } },
           h('div', { style: { display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' } },
             h('div', { className: 'dt-kicker2' }, tr('overview.choices')),
             multiple ? h(Badge, { tone: 'accent' }, tr('overview.multiple')) : null,
@@ -1787,20 +3457,29 @@ window.__ModuleLoader__.load({
 
     function ClockCard(props) {
       const c = props.clock;
-      if (!c) return h('div', { className: 'dt-card' }, h('div', { className: 'dt-kicker2' }, tr('overview.clock')), h('p', { className: 'dt-empty' }, tr('overview.noClock')));
-      const value = Number(c.value) || 0;
-      const max = Number(c.max) || 0;
-      const width = `${pct(value, max)}%`;
-      return h('div', { className: 'dt-card' },
-        h('div', { className: 'dt-kicker2' }, tr('overview.clock')),
-        h('div', { className: 'dt-h3', style: { marginTop: '5px' } }, text(c.label, tr('overview.clock'))),
-        h('div', { className: 'dt-meter-top' }, h('span', null, c.note || ''), h('span', null, `${value}/${max}`)),
-        h('div', { className: 'dt-meter-track' }, h('div', { className: 'dt-meter-fill dt-hp', style: { width } })),
+      const boss = props.boss;
+      if (!c && !(boss && boss.enabled)) {
+        return h('div', { className: 'dt-card' }, h('div', { className: 'dt-kicker2' }, tr('overview.clock')), h('p', { className: 'dt-empty' }, tr('overview.noClock')));
+      }
+      return h('div', { className: 'dt-cols' },
+        c ? h('div', { className: 'dt-card' },
+          h('div', { className: 'dt-kicker2' }, tr('overview.clock')),
+          h('div', { className: 'dt-h3', style: { marginTop: '5px' } }, text(c.label, tr('overview.clock'))),
+          h('div', { className: 'dt-meter-top' }, h('span', null, c.note || ''), h('span', null, `${c.value || 0}/${c.max || 0}`)),
+          h('div', { className: 'dt-meter-track' }, h('div', { className: 'dt-meter-fill dt-hp', style: { width: `${pct(c.value, c.max)}%` } })),
+        ) : null,
+        boss && boss.enabled && boss.doomClock ? h('div', { className: 'dt-card' },
+          h('div', { className: 'dt-kicker2' }, `👁 终局主宰 · 第 ${boss.currentPhase || 1}/${boss.phases || 2} 阶段`),
+          h('div', { className: 'dt-h3', style: { marginTop: '5px' } }, `${text(boss.name)}${boss.title ? ` · ${boss.title}` : ''}`),
+          h('div', { className: 'dt-meter-top' }, h('span', null, boss.doomClock.label || '终局倒计时'), h('span', null, `${boss.doomClock.value || 0}/${boss.doomClock.max || 8}`)),
+          h('div', { className: 'dt-meter-track' }, h('div', { className: 'dt-meter-fill', style: { width: `${pct(boss.doomClock.value, boss.doomClock.max)}%` } })),
+        ) : null,
       );
     }
 
     function Overview(props) {
       const state = props.state || {};
+      const [rollerOpen, setRollerOpen] = useState(false);
       const members = [state.player, ...(Array.isArray(state.party) ? state.party : [])].filter(Boolean);
       const clues = Array.isArray(state.clues) ? state.clues : [];
       const openingPrompt = (props.pendingOpeningPrompt)
@@ -1811,8 +3490,15 @@ window.__ModuleLoader__.load({
         && props.mpStatus.activeRoom.hasSubmittedThisRound
         && !props.pendingChoice,
       );
+      const showRoller = Boolean(state.pendingRoll) || rollerOpen;
 
       return h('div', { className: 'dt-stack' },
+        h(OverviewStatusStrip, {
+          state,
+          rollerOpen: showRoller,
+          onToggleRoller: () => setRollerOpen((v) => !v),
+          onJumpTab: props.onJumpTab,
+        }),
         openingPrompt ? h('div', { className: 'dt-banner dt-banner-accent' },
           h('div', null,
             h('strong', null, '新剧本已就绪 · 等待拉开第一幕'),
@@ -1827,6 +3513,13 @@ window.__ModuleLoader__.load({
             onClick: () => props.onCopyOpeningPrompt(openingPrompt),
           }, '复制开场口令'),
         ) : null,
+        showRoller ? h(InlineManualRoller, {
+          state,
+          onStateUpdate: props.onStateUpdate,
+          onShowToast: props.onShowToast,
+          onCopyPrompt: props.onCopyOpeningPrompt,
+          onClose: () => setRollerOpen(false),
+        }) : null,
         h(SceneCard, {
           scene: state.scene,
           onChoose: props.onChoose,
@@ -1850,7 +3543,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dt-meta', style: { marginTop: '7px', color: 'var(--dsw-alias-label-primary)', fontSize: '15px', fontWeight: 600 } }, `${clues.length} ${tr('clues.count')}`),
           h('div', { className: 'dt-tags', style: { marginTop: '8px' } }, ...clues.slice(0, 8).map((c, i) => h(Badge, { key: c.id || `clue-${i}` }, c.title))),
         ) : null,
-        h(ClockCard, { clock: state.clock }),
+        h(ClockCard, { clock: state.clock, boss: state.directorConfig && state.directorConfig.boss }),
       );
     }
 
@@ -1865,6 +3558,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', gap: '8px', alignItems: 'baseline', flexWrap: 'wrap' } },
                 h('h3', { className: 'dt-h3', style: { margin: 0 } }, text(clue.title)),
                 clue.status ? h(Badge, { tone: clue.status.includes('关键') ? 'accent' : undefined }, clue.status) : null,
+                clue.foundAt ? h('span', { className: 'dt-label' }, `@ ${clue.foundAt}`) : null,
               ),
               h('p', { className: 'dt-p', style: { marginTop: '5px' } }, text(clue.detail)),
             ),
@@ -1932,11 +3626,11 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dt-stack' },
         ...rolls.map((roll) => {
           const tone = roll.success === true ? 'dt-ok' : roll.success === false ? 'dt-no' : '';
-          const verdict = roll.success === true
+          const verdict = roll.outcomeLabel || (roll.success === true
             ? (roll.critical ? tr('rolls.critical') : tr('rolls.success'))
             : roll.success === false
               ? (roll.fumble ? tr('rolls.fumble') : tr('rolls.failure'))
-              : '';
+              : '');
           const mode = roll.mode === 'advantage' ? tr('rolls.adv') : roll.mode === 'disadvantage' ? tr('rolls.dis') : '';
           return h('div', { key: roll.id || roll.seq, className: 'dt-roll' },
             h('div', { className: `dt-roll-total ${tone}` }, text(roll.total)),
@@ -1947,8 +3641,9 @@ window.__ModuleLoader__.load({
                 mode ? h(Badge, null, mode) : null,
                 roll.dc !== null && roll.dc !== undefined ? h(Badge, null, `${tr('rolls.dc')} ${roll.dc}`) : null,
                 verdict ? h(Badge, { tone: roll.success === true ? 'good' : 'bad' }, verdict) : null,
+                roll.rerolledWithFate ? h(Badge, { tone: 'accent' }, '✨ 命运重投') : null,
               ),
-              h('div', { className: 'dt-roll-detail' }, roll.detail || roll.expression || ''),
+              h('div', { className: 'dt-roll-detail' }, roll.formulaText || roll.detail || roll.expression || ''),
               h('div', { className: 'dt-log-meta' }, h('span', null, `#${roll.seq ?? '—'} · ${fmtTime(roll.time)}`)),
             ),
           );
@@ -1963,12 +3658,310 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------------------------------------------------------------- */
+    /* 原生模型供应商选择与「关闭深度思考」配置组件                              */
+    /* ---------------------------------------------------------------------- */
+
+    function shortModelName(modelId) {
+      if (!modelId || typeof modelId !== 'string') return '默认';
+      const clean = modelId.trim();
+      if (!clean) return '默认';
+      const parts = clean.split('/');
+      const tail = parts[parts.length - 1] || clean;
+      return tail.length > 18 ? `${tail.slice(0, 17)}…` : tail;
+    }
+
+    function ModelConfigButton(props) {
+      const { modelCfg, onClick } = props;
+      const saved = (modelCfg && modelCfg.saved) || { providerId: '', modelId: '', thinkingMode: 'off' };
+      const activeSession = (modelCfg && modelCfg.activeSession) || null;
+      const defaultModel = (modelCfg && modelCfg.defaultModel) || null;
+      const displayModel = saved.modelId
+        || (activeSession && activeSession.currentModel)
+        || (defaultModel && defaultModel.model)
+        || '';
+      const thinkBadge = saved.thinkingMode === 'off'
+        ? '⚡关思考'
+        : (saved.thinkingMode === 'on' ? '💭开思考' : '跟随对话');
+
+      return h('button', {
+        type: 'button',
+        className: 'dt-btn dt-model-btn',
+        'data-action': 'open-model-config',
+        title: '配置跑团使用的 DSH 模型供应商与关闭深度思考（极速模式）',
+        onClick,
+      },
+        h('span', null, `⚙ 模型配置 · ${shortModelName(displayModel)}`),
+        h('span', { className: 'dt-model-btn-tag' }, thinkBadge),
+      );
+    }
+
+    function ModelConfigModal(props) {
+      const { open, modelCfg, busy, onClose, onRefresh, onSave } = props;
+      const saved = (modelCfg && modelCfg.saved) || { providerId: '', modelId: '', thinkingMode: 'off' };
+      const providers = (modelCfg && Array.isArray(modelCfg.providers)) ? modelCfg.providers : [];
+      const activeSession = (modelCfg && modelCfg.activeSession) || null;
+      const defaultModel = (modelCfg && modelCfg.defaultModel) || null;
+
+      const [providerId, setProviderId] = useState(saved.providerId || '');
+      const [modelId, setModelId] = useState(saved.modelId || '');
+      const [thinkingMode, setThinkingMode] = useState(saved.thinkingMode || 'off');
+      const [showManual, setShowManual] = useState(false);
+
+      useEffect(() => {
+        if (!open) return;
+        setProviderId(saved.providerId || '');
+        setModelId(saved.modelId || '');
+        setThinkingMode(saved.thinkingMode || 'off');
+      }, [open, saved.providerId, saved.modelId, saved.thinkingMode]);
+
+      useEffect(() => {
+        if (!open || typeof window === 'undefined') return undefined;
+        const onKey = (ev) => {
+          if (ev && ev.key === 'Escape' && !busy) onClose();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [open, busy, onClose]);
+
+      if (!open) return null;
+
+      const effectiveProvider = providerId || (activeSession && activeSession.currentProvider) || (defaultModel && defaultModel.provider) || '';
+      const effectiveModel = modelId || (activeSession && activeSession.currentModel) || (defaultModel && defaultModel.model) || '';
+      const matchedProv = providers.find((p) => p.id === effectiveProvider) || null;
+      const matchedModel = matchedProv && Array.isArray(matchedProv.models)
+        ? matchedProv.models.find((m) => m.id === effectiveModel) || null
+        : null;
+      const isPureReasonerConflict = Boolean(thinkingMode === 'off' && matchedModel && matchedModel.isReasoningOnly);
+
+      const currentDefaultHint = (activeSession && activeSession.currentProvider && activeSession.currentModel)
+        ? `当前活跃对话：${activeSession.currentProvider} / ${activeSession.currentModel}`
+        : (defaultModel && defaultModel.provider && defaultModel.model
+          ? `DSH 默认模型：${defaultModel.provider} / ${defaultModel.model}`
+          : '自动沿用当前打开的对话所选模型');
+
+      const thinkingChoices = [
+        {
+          id: 'off',
+          title: '关闭深度思考（推荐 · 点选后秒出下一拍）',
+          desc: '每次点选选项、亲手掷骰确认、创团开场或联机汇总唤醒 AI GM 前，自动将思考档位设为 Off，大幅减少等待耗时。',
+        },
+        {
+          id: 'on',
+          title: '开启深度思考（适合复杂推演，响应较慢）',
+          desc: '唤醒 AI GM 前启用深度思考推理，适合长线悬疑复盘或复杂战斗推演。',
+        },
+        {
+          id: 'inherit',
+          title: '跟随当前对话默认设置',
+          desc: '不额外覆盖思考档位，保持你在 DSH 聊天输入框里当前的思考开关状态。',
+        },
+      ];
+
+      return h('div', {
+        className: 'dt-modal-backdrop',
+        role: 'presentation',
+        onClick: (ev) => {
+          if (ev.target === ev.currentTarget && !busy) onClose();
+        },
+      },
+        h('div', {
+          className: 'dt-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '跑团模型与思考配置',
+        },
+          h('div', { className: 'dt-modal-head' },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, 'DSH 原生配置联动'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '跑团模型与深度思考配置'),
+            ),
+            h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onClose }, '关闭'),
+          ),
+
+          h('div', { className: 'dt-modal-body' },
+            h('section', null,
+              h('div', { className: 'dt-kicker2' }, '一、深度思考开关（极速响应推荐）'),
+              h('div', { className: 'dt-think-list' },
+                ...thinkingChoices.map((opt) => {
+                  const active = thinkingMode === opt.id;
+                  return h('button', {
+                    key: opt.id,
+                    type: 'button',
+                    className: `dt-think-opt${active ? ' dt-on' : ''}`,
+                    disabled: busy,
+                    onClick: () => setThinkingMode(opt.id),
+                  },
+                    h('span', { className: 'dt-check-box', 'aria-hidden': 'true' }, active ? '[✓]' : '[ ]'),
+                    h('span', { style: { minWidth: 0 } },
+                      h('strong', { style: { display: 'block', fontSize: '15px' } }, opt.title),
+                      h('span', { className: 'dt-label', style: { display: 'block', marginTop: '2px', lineHeight: 1.5 } }, opt.desc),
+                    ),
+                  );
+                }),
+              ),
+              isPureReasonerConflict ? h('div', { className: 'dt-banner', role: 'status', style: { marginTop: '10px', marginBottom: 0 } },
+                h('span', null, `提示：「${matchedModel.label || matchedModel.id}」是纯推理模型，本身不支持关闭思考。`),
+                matchedModel.fastSiblingModelId ? h('button', {
+                  type: 'button',
+                  className: 'dt-btn dt-primary',
+                  disabled: busy,
+                  onClick: () => {
+                    setProviderId(effectiveProvider);
+                    setModelId(matchedModel.fastSiblingModelId);
+                  },
+                }, `一键切为非思考模型 (${matchedModel.fastSiblingModelId})`) : null,
+              ) : null,
+            ),
+
+            h('section', null,
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
+                h('span', { className: 'dt-kicker2' }, '二、模型供应商与模型选择（读取自 DSH 原生配置）'),
+                h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn',
+                    disabled: busy,
+                    onClick: onRefresh,
+                  }, '刷新配置'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn',
+                    disabled: busy,
+                    onClick: () => setShowManual((v) => !v),
+                  }, showManual ? '收起手动输入' : '手动指定 ID'),
+                ),
+              ),
+
+              h('div', { className: 'dt-stack', style: { gap: '10px' } },
+                h('div', { className: 'dt-model-group' },
+                  h('button', {
+                    type: 'button',
+                    className: `dt-model-item${(!providerId && !modelId) ? ' dt-on' : ''}`,
+                    disabled: busy,
+                    onClick: () => {
+                      setProviderId('');
+                      setModelId('');
+                    },
+                  },
+                    h('span', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+                      h('span', { className: 'dt-check-box' }, (!providerId && !modelId) ? '[✓]' : '[ ]'),
+                      h('span', null,
+                        h('span', { style: { display: 'block' } }, '跟随当前对话默认模型'),
+                        h('span', { className: 'dt-label' }, currentDefaultHint),
+                      ),
+                    ),
+                    h(Badge, { tone: 'accent' }, '自动跟随'),
+                  ),
+                ),
+
+                ...(providers.length > 0
+                  ? providers.map((prov) => h('div', { key: prov.id, className: 'dt-model-group' },
+                    h('div', { className: 'dt-model-group-head' },
+                      h('strong', { style: { color: 'var(--dsw-alias-label-primary)' } }, `${prov.label || prov.id}`),
+                      h('span', null, `路由 ID: ${prov.id} · ${(prov.models || []).length} 个模型`),
+                    ),
+                    ...(Array.isArray(prov.models) && prov.models.length > 0
+                      ? prov.models.map((m) => {
+                        const picked = providerId === prov.id && modelId === m.id;
+                        return h('button', {
+                          key: `${prov.id}/${m.id}`,
+                          type: 'button',
+                          className: `dt-model-item${picked ? ' dt-on' : ''}`,
+                          disabled: busy,
+                          onClick: () => {
+                            setProviderId(prov.id);
+                            setModelId(m.id);
+                          },
+                        },
+                          h('span', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+                            h('span', { className: 'dt-check-box' }, picked ? '[✓]' : '[ ]'),
+                            h('span', { style: { minWidth: 0 } },
+                              h('span', { style: { display: 'block' } }, m.label || m.id),
+                              m.label && m.label !== m.id ? h('span', { className: 'dt-label' }, m.id) : null,
+                            ),
+                          ),
+                          h('span', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                            m.isReasoningOnly
+                              ? h(Badge, { tone: 'warn' }, '纯推理')
+                              : h(Badge, { tone: 'good' }, '可关思考'),
+                          ),
+                        );
+                      })
+                      : [h('div', { key: 'empty', className: 'dt-label', style: { padding: '10px 12px' } }, '该供应商暂未列出模型，可用「手动指定 ID」填写。')]),
+                  ))
+                  : [h('div', { key: 'no-prov', className: 'dt-label' }, '暂未读取到额外供应商列表，将自动使用当前对话默认模型，或点击右上「手动指定 ID」填写。')]),
+              ),
+
+              showManual ? h('div', { className: 'dt-stat-editor', style: { marginTop: '10px' } },
+                h('div', { className: 'dt-field-row' },
+                  h('label', { className: 'dt-field' },
+                    h('span', { className: 'dt-label' }, 'Provider 路由 ID'),
+                    h('input', {
+                      type: 'text',
+                      className: 'dt-input',
+                      value: providerId,
+                      placeholder: '例如 deepseek 或自定义网关 id',
+                      disabled: busy,
+                      onChange: (e) => setProviderId(e.target.value),
+                    }),
+                  ),
+                  h('label', { className: 'dt-field' },
+                    h('span', { className: 'dt-label' }, 'Model 模型 ID'),
+                    h('input', {
+                      type: 'text',
+                      className: 'dt-input',
+                      value: modelId,
+                      placeholder: '例如 deepseek-flash',
+                      disabled: busy,
+                      onChange: (e) => setModelId(e.target.value),
+                    }),
+                  ),
+                ),
+              ) : null,
+            ),
+          ),
+
+          h('div', { className: 'dt-modal-foot' },
+            h('div', { className: 'dt-meta' },
+              activeSession && activeSession.sessionId
+                ? h(Badge, { tone: activeSession.applied ? 'good' : 'accent' },
+                  activeSession.applied ? '已同步至当前对话会话' : '保存后立即同步至当前对话会话')
+                : h(Badge, { tone: 'warn' }, '将在下次跑团点选或开场时自动生效'),
+            ),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              h('button', { type: 'button', className: 'dt-btn', disabled: busy, onClick: onClose }, '取消'),
+              h('button', {
+                type: 'button',
+                className: 'dt-btn dt-primary',
+                disabled: busy,
+                onClick: () => onSave({
+                  providerId: providerId.trim(),
+                  modelId: modelId.trim(),
+                  thinkingMode,
+                }),
+              }, busy ? '正在保存……' : '保存并应用'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
     /* 主页面 (Page)                                                            */
     /* ---------------------------------------------------------------------- */
 
     function Page() {
       const [state, setState] = useState(null);
+      const [presets, setPresets] = useState([]);
       const [mpStatus, setMpStatus] = useState(null);
+      const [modelCfg, setModelCfg] = useState({
+        saved: { providerId: '', modelId: '', thinkingMode: 'off' },
+        activeSession: null,
+        defaultModel: null,
+        providers: [],
+      });
+      const [modelModalOpen, setModelModalOpen] = useState(false);
+      const [modelBusy, setModelBusy] = useState(false);
       const [error, setError] = useState('');
       const [loading, setLoading] = useState(true);
       const [tab, setTab] = useState('overview');
@@ -1999,6 +3992,15 @@ window.__ModuleLoader__.load({
       }, []);
 
       useEffect(() => {
+        fetch(PRESETS_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && Array.isArray(d.presets)) setPresets(d.presets);
+          })
+          .catch(() => {});
+      }, []);
+
+      useEffect(() => {
         let cancelled = false;
         let controller = null;
         let inFlight = false;
@@ -2010,10 +4012,18 @@ window.__ModuleLoader__.load({
           const sig = controller ? controller.signal : undefined;
           try {
             const mpUrl = withRoomsRefresh ? `${MP_STATUS_ENDPOINT}?refresh=1` : MP_STATUS_ENDPOINT;
-            const [listResponse, mpResponse] = await Promise.all([
+            const [listResponse, mpResponse, modelResponse] = await Promise.all([
               fetch(CAMPAIGNS_ENDPOINT, { cache: 'no-store', credentials: 'same-origin', signal: sig }),
               fetch(mpUrl, { cache: 'no-store', credentials: 'same-origin', signal: sig }).catch(() => null),
+              fetch(MODEL_CONFIG_ENDPOINT, { cache: 'no-store', credentials: 'same-origin', signal: sig }).catch(() => null),
             ]);
+
+            if (modelResponse && modelResponse.ok) {
+              try {
+                const mData = await modelResponse.json();
+                if (!cancelled && mData && mData.ok) setModelCfg(mData);
+              } catch (_e) { /* ignore */ }
+            }
 
             let mpData = null;
             if (mpResponse && mpResponse.ok) {
@@ -2106,7 +4116,7 @@ window.__ModuleLoader__.load({
       }, [state, showToast]);
 
       const onCopyOpeningPrompt = useCallback((promptStr) => {
-        copyToClipboard(promptStr, (ok) => showToast(ok ? '已复制开场口令！回到对话粘贴发送即可开场。' : '复制失败，请检查剪贴板权限。'));
+        copyToClipboard(promptStr, (ok) => showToast(ok ? '已复制口令！回到对话粘贴发送即可。' : '复制失败，请检查剪贴板权限。'));
       }, [showToast]);
 
       const goBack = useCallback(() => {
@@ -2116,6 +4126,54 @@ window.__ModuleLoader__.load({
           // ignore
         }
       }, []);
+
+      const refreshModelConfig = useCallback(async () => {
+        setModelBusy(true);
+        try {
+          const res = await fetch(MODEL_CONFIG_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.ok) {
+              setModelCfg(data);
+              showToast('已刷新 DSH 原生模型供应商列表。');
+            }
+          }
+        } catch (_err) {
+          showToast('刷新模型配置失败，请稍后重试。');
+        } finally {
+          setModelBusy(false);
+        }
+      }, [showToast]);
+
+      const saveModelConfig = useCallback(async (nextDraft) => {
+        setModelBusy(true);
+        try {
+          const res = await fetch(MODEL_CONFIG_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'save-model-config',
+            },
+            body: JSON.stringify(nextDraft),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) {
+            throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          }
+          if (data && data.ok) setModelCfg(data);
+          setModelModalOpen(false);
+          const appliedNow = Boolean(data && data.activeSession && data.activeSession.sessionId && data.activeSession.applied);
+          showToast(appliedNow
+            ? '模型与思考配置已保存，并已同步至当前对话会话！'
+            : '模型与思考配置已保存，将在下次跑团点选或开场时自动生效！');
+        } catch (err) {
+          showToast(err && err.message ? err.message : '保存模型配置失败。');
+        } finally {
+          setModelBusy(false);
+        }
+      }, [showToast]);
 
       async function submitChoice(indexes, custom) {
         if (!state || state.empty || sending !== null) return;
@@ -2242,6 +4300,54 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function launchPresetOrForge(payload, actionHeader) {
+        if (desk.busy) return;
+        setDesk((previous) => ({ ...previous, busy: true, error: '', notice: '' }));
+        try {
+          const response = await fetch(CAMPAIGN_FROM_PRESET_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': actionHeader,
+            },
+            body: JSON.stringify(payload),
+          });
+          let data = null;
+          try { data = await response.json(); } catch (_e) { data = null; }
+          if (!response.ok) throw new Error((data && (data.message || data.error)) || tr('campaign.error'));
+
+          const cTitle = (data && data.campaign && data.campaign.title) || payload.title || '新剧本';
+          const isForge = data && data.mode === 'forge';
+          const noticeMsg = isForge
+            ? (data.wokeGm
+              ? `《${cTitle}》已建立，并已唤醒当前对话中的 AI 主持人为你动态锻造世界系统！`
+              : `《${cTitle}》已建立！点击下方「复制开场口令」粘贴到对话即可让 AI 锻造世界并开场。`)
+            : `标准剧本《${cTitle}》已一键载入！第一幕剧场、专属商城、技能树与同伴档案均已就绪，直接在下方点选即可开玩！`;
+
+          setDesk((previous) => ({
+            ...previous,
+            busy: false,
+            creating: false,
+            error: '',
+            notice: noticeMsg,
+          }));
+          setPendingOpeningPrompt(isForge ? ((data && data.openingPrompt) || '') : '');
+          setWakeSkippedNotice(Boolean(isForge && data && data.wakeSkipped));
+          setDraft({ selected: [], custom: '' });
+          setChoiceError('');
+          setTab('overview');
+          if (data && data.state) setState(data.state);
+          triggerRefresh(true);
+        } catch (err) {
+          setDesk((previous) => ({
+            ...previous,
+            busy: false,
+            error: err && err.message ? err.message : tr('campaign.error'),
+          }));
+        }
+      }
+
       async function submitWizard(actionType) {
         if (desk.busy) return;
         if (actionType === 'validate-title' || !wiz.title || !wiz.title.trim()) {
@@ -2332,16 +4438,24 @@ window.__ModuleLoader__.load({
               h('p', { className: 'dt-p' }, tr('page.errorHelp')),
               h('div', { className: 'dt-toptools', style: { marginTop: '12px' } },
                 h('button', { type: 'button', className: 'dt-btn dt-primary', onClick: () => { setLoading(true); triggerRefresh(false); } }, tr('page.retry')),
+                h(ModelConfigButton, { modelCfg, onClick: () => setModelModalOpen(true) }),
                 h('button', { type: 'button', className: 'dt-btn', onClick: goBack }, tr('page.back')),
               ),
             ),
+            h(ModelConfigModal, {
+              open: modelModalOpen,
+              modelCfg,
+              busy: modelBusy,
+              onClose: () => setModelModalOpen(false),
+              onRefresh: refreshModelConfig,
+              onSave: saveModelConfig,
+            }),
           ),
         );
       }
 
       const isEmptyCatalog = Boolean(state.empty) && desk.campaigns.length === 0 && !(mpStatus && mpStatus.activeRoom);
 
-      // 全新安装、尚无任何本地存档且未在联机房时：直接呈现四步创团向导 + 联机参团切换！
       if (isEmptyCatalog) {
         return h('div', { className: 'dt-page dt-font-maple' },
           h('style', null, CSS),
@@ -2349,20 +4463,21 @@ window.__ModuleLoader__.load({
             h('header', { className: 'dt-head' },
               h('div', null,
                 h('div', { className: 'dt-eyebrow' }, tr('page.eyebrow')),
-                h('h1', { className: 'dt-title' }, '欢迎来到跑团台'),
-                h('div', { className: 'dt-episode' }, '通过下方四步向导从零定制你的第一个跑团剧本，或直接连接好友的联机房间参团。'),
+                h('h1', { className: 'dt-title' }, '欢迎来到跑团台 v2.0'),
+                h('div', { className: 'dt-episode' }, '从 20 套跨题材标准剧本一键开玩，用「＋ AI 自适应创造」锻造专属新世界，或连接好友联机参团。'),
               ),
               h('div', { className: 'dt-toptools' },
                 h('button', {
                   type: 'button',
                   className: `dt-btn${tab !== 'mp' ? ' dt-primary' : ''}`,
                   onClick: () => setTab('overview'),
-                }, '向导创团'),
+                }, '📚 剧本库与创世'),
                 h('button', {
                   type: 'button',
                   className: `dt-btn${tab === 'mp' ? ' dt-primary' : ''}`,
                   onClick: () => setTab('mp'),
                 }, '多人联机参团'),
+                h(ModelConfigButton, { modelCfg, onClick: () => setModelModalOpen(true) }),
                 h('button', { type: 'button', className: 'dt-btn', onClick: goBack }, tr('page.back')),
               ),
             ),
@@ -2374,15 +4489,26 @@ window.__ModuleLoader__.load({
                 onRefreshAll: triggerRefresh,
                 onShowToast: showToast,
               })
-              : h(CampaignWizard, {
+              : h(CampaignLauncher, {
+                presets,
                 wiz,
                 setWiz,
                 busy: desk.busy,
                 error: desk.error,
                 mpStatus,
                 canCancel: false,
-                onSubmit: submitWizard,
+                onLaunchPreset: (p) => launchPresetOrForge(p, 'launch-preset'),
+                onForgeWorld: (p) => launchPresetOrForge(p, 'forge-campaign'),
+                onSubmitWizard: submitWizard,
               }),
+            h(ModelConfigModal, {
+              open: modelModalOpen,
+              modelCfg,
+              busy: modelBusy,
+              onClose: () => setModelModalOpen(false),
+              onRefresh: refreshModelConfig,
+              onSave: saveModelConfig,
+            }),
             h('div', { className: 'dt-fontcredit' }, tr('page.fontcredit')),
           ),
         );
@@ -2397,11 +4523,15 @@ window.__ModuleLoader__.load({
       const rolls = Array.isArray(state.rolls) ? state.rolls : [];
       const pendingChoice = state && state.pendingChoice ? state.pendingChoice : null;
       const activeMpRoom = mpStatus && mpStatus.activeRoom ? mpStatus.activeRoom : null;
+      const spLeft = state.progression ? (state.progression.skillPoints || 0) : 0;
 
       const tabs = [
-        ['overview', tr('tab.overview')],
+        ['overview', `${tr('tab.overview')}${state.pendingRoll ? ' 🎲' : ''}`],
         ['player', tr('tab.player')],
         ['party', `${tr('tab.party')}${party.length ? ` ${party.length}` : ''}`],
+        ['shop', `🏪 ${tr('tab.shop')}`],
+        ['skills', `🌟 ${tr('tab.skills')}${spLeft > 0 ? ` (+${spLeft})` : ''}`],
+        ['director', `🎛 ${tr('tab.director')}`],
         ['clues', `${tr('tab.clues')}${clues.length ? ` ${clues.length}` : ''}`],
         ['choices', `${tr('tab.choices')}${choiceHistory.length ? ` ${choiceHistory.length}` : ''}`],
         ['log', tr('tab.log')],
@@ -2412,12 +4542,36 @@ window.__ModuleLoader__.load({
       let body = null;
       if (tab === 'player') {
         body = player
-          ? h(ActorSheet, { actor: player, kicker: tr('character.title') })
+          ? h(ActorSheet, { actor: player, worldFramework: state.worldFramework, kicker: tr('character.title') })
           : h('p', { className: 'dt-empty' }, tr('character.missing'));
       } else if (tab === 'party') {
         body = party.length
-          ? h('div', { className: 'dt-stack' }, ...party.map((member) => h(ActorSheet, { key: member.id || member.name, actor: member, kicker: tr('party.title') })))
+          ? h('div', { className: 'dt-stack' }, ...party.map((member) => h(ActorSheet, {
+            key: member.id || member.name,
+            actor: member,
+            worldFramework: state.worldFramework,
+            kicker: tr('party.title'),
+          })))
           : h('p', { className: 'dt-empty' }, tr('party.empty'));
+      } else if (tab === 'shop') {
+        body = h(ShopAndCardsPanel, {
+          state,
+          onStateUpdate: setState,
+          onShowToast: showToast,
+        });
+      } else if (tab === 'skills') {
+        body = h(SkillsPanel, {
+          state,
+          onStateUpdate: setState,
+          onShowToast: showToast,
+        });
+      } else if (tab === 'director') {
+        body = h(DirectorPanel, {
+          state,
+          onStateUpdate: setState,
+          onShowToast: showToast,
+          onCopyPrompt: onCopyOpeningPrompt,
+        });
       } else if (tab === 'clues') {
         body = h(ClueList, { clues });
       } else if (tab === 'choices') {
@@ -2436,6 +4590,9 @@ window.__ModuleLoader__.load({
       } else {
         body = h(Overview, {
           state,
+          onStateUpdate: setState,
+          onShowToast: showToast,
+          onJumpTab: setTab,
           onChoose: chooseSingle,
           onToggleChoice: toggleDraftChoice,
           onSubmitDraft: submitDraft,
@@ -2463,12 +4620,14 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dt-episode' }, [campaign.episode, campaign.edition].filter(Boolean).join(' · ')),
               h('div', { className: 'dt-meta', style: { marginTop: '9px' } },
                 h(StatusBadge, { status: campaign.status, label: campaign.statusLabel }),
+                state.blueprint && state.blueprint.runCount > 1 ? h(Badge, { tone: 'accent' }, `第 ${state.blueprint.runCount} 周目`) : null,
                 activeMpRoom ? h(Badge, { tone: 'accent' }, `联机房 ${activeMpRoom.roomCode}（${activeMpRoom.isHost ? '房主' : '队员'}）`) : null,
                 h('span', null, `${tr('page.rev')} ${text(state.revision, '0')}`),
                 h('span', null, `${tr('page.updated')} ${fmtTime(state.updatedAt)}`),
               ),
             ),
             h('div', { className: 'dt-toptools' },
+              h(ModelConfigButton, { modelCfg, onClick: () => setModelModalOpen(true) }),
               h('button', { type: 'button', className: 'dt-btn', onClick: goBack }, tr('page.back')),
               h('button', { type: 'button', className: 'dt-btn', onClick: () => triggerRefresh(false) }, tr('page.refresh')),
               h('button', { type: 'button', className: 'dt-btn dt-primary', onClick: onCopyResume }, tr('page.copy')),
@@ -2516,7 +4675,8 @@ window.__ModuleLoader__.load({
           ),
           desk.notice ? h('div', { className: 'dt-banner dt-banner-accent', role: 'status', 'aria-live': 'polite' }, desk.notice) : null,
           !desk.creating && desk.error ? h('div', { className: 'dt-banner', role: 'alert' }, desk.error) : null,
-          desk.creating ? h(CampaignWizard, {
+          desk.creating ? h(CampaignLauncher, {
+            presets,
             wiz,
             setWiz,
             busy: desk.busy,
@@ -2524,7 +4684,9 @@ window.__ModuleLoader__.load({
             mpStatus,
             canCancel: true,
             onCancel: () => setDesk((p) => ({ ...p, creating: false, error: '' })),
-            onSubmit: submitWizard,
+            onLaunchPreset: (p) => launchPresetOrForge(p, 'launch-preset'),
+            onForgeWorld: (p) => launchPresetOrForge(p, 'forge-campaign'),
+            onSubmitWizard: submitWizard,
           }) : null,
           h('nav', { className: 'dt-tabs', 'aria-label': tr('tabs.label') },
             ...tabs.map(([key, label]) => h('button', {
@@ -2536,6 +4698,14 @@ window.__ModuleLoader__.load({
             }, label)),
           ),
           body,
+          h(ModelConfigModal, {
+            open: modelModalOpen,
+            modelCfg,
+            busy: modelBusy,
+            onClose: () => setModelModalOpen(false),
+            onRefresh: refreshModelConfig,
+            onSave: saveModelConfig,
+          }),
           h('div', { className: 'dt-footer' }, tr('page.note')),
           h('div', { className: 'dt-fontcredit' }, tr('page.fontcredit')),
         ),
