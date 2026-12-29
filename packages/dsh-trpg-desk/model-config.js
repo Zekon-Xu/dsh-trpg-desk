@@ -1,10 +1,13 @@
 /**
- * 跑团台 · 原生 DSH 模型供应商发现与「关闭深度思考」极速控制 (model-config.js)
+ * 跑团台 v2.1.0 · 原生 DSH 模型供应商发现与深度思考档位控制 (model-config.js)
  *
  * - 通过宿主的 ctx.get('llm') / ctx.get('agentDefaultModel') 原生发现已配置的供应商、模型与思考档位（reasoning.efforts）
- * - 辅以零密钥的 ~/.dsh/profiles/<profile>/cordis.patch.yml 只读结构解析兜底（绝不读取 .credentials.yaml 或任何密钥字段）
- * - 持久化跑团模型偏好到 <dataDir>/model-config.json（默认 thinkingMode: "off"，即关闭深度思考）
- * - 在每次唤醒 AI GM（单人点选、四步向导开场、联机小队汇总）前自动对活跃 agent 应用所选模型与思考开关
+ * - 完整支持真实 DSH ~/.dsh/profiles/<profile>/cordis.patch.yml 结构（支持顶层 [ ... ] 数组包裹或标准 - id: 块序列、
+ *   agent-default-model、llm-pi-ai 多模型配置、contextWindow/maxTokens/input/compat.thinkingFormat、
+ *   reasoningEfforts: { low, high, max, off: null }，以及 llm-deepseek models: [] 空供应商自动隐藏），
+ *   严格只读结构元数据，绝不读取 .credentials.yaml 或任何密钥/baseURL 值
+ * - 持久化跑团模型偏好到 <dataDir>/model-config.json（默认跟随 agent-default-model 且 thinkingMode: "off" 关闭思考）
+ * - 在每次唤醒 AI GM 前自动对活跃 agent 应用所选模型与思考档位（原生极速无思考模型自动省略 reasoningEffort）
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,9 +15,11 @@ import path from 'node:path';
 import { atomicWriteJson } from './engine.js';
 
 export const VALID_THINKING_MODES = new Set(['off', 'on', 'inherit']);
+export const CANONICAL_EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-const REASONING_ONLY_ID_RE = /(?:^|[-_/])(?:deepseek-reasoner|reasoner|r1|qwq|o1|o3|o4)(?:$|[-_/.])/i;
-const THINKING_CAPABLE_ID_RE = /(?:deepseek|v4|reasoner|r1|qwq|claude-3-[57]|claude-(?:sonnet|opus)-4|gemini-2\.5|gemini-3|o1|o3|o4|gpt-5|glm-[45]|qwen3|kimi-k2)/i;
+const REASONING_ONLY_ID_RE = /(?:^|[-_/])(?:reasoner|qwq|o1|o3|o4)(?:$|[-_/.])/i;
+const THINKING_CAPABLE_ID_RE = /(?:deepseek-v4\.1-flash-1214|reasoner|qwq|claude-3-7|claude-(?:sonnet|opus)-4|gemini-2\.5|gemini-3|o1|o3|o4|gpt-5)/i;
+const SENSITIVE_YAML_KEY_RE = /^(?:apiKey|apiKeyEnv|secret|password|authorization|auth|credential|credentials|headers|header|baseURL|endpoint|token|accessToken|refreshToken)$/i;
 
 function getOptionalService(ctx, name) {
   try {
@@ -43,63 +48,209 @@ function cleanId(value, max = 120) {
   return value.trim().slice(0, max);
 }
 
+function stripQuotes(raw) {
+  if (typeof raw !== 'string') return '';
+  const t = raw.trim().replace(/,\s*$/, '').trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function canonicalizeEfforts(rawEfforts) {
+  if (!Array.isArray(rawEfforts) || rawEfforts.length === 0) return [];
+  const lowerSet = new Set(
+    rawEfforts
+      .map((e) => (typeof e === 'string' ? e.trim().toLowerCase() : ''))
+      .filter(Boolean),
+  );
+  const ordered = [];
+  for (const known of CANONICAL_EFFORT_ORDER) {
+    if (lowerSet.has(known)) {
+      ordered.push(known);
+      lowerSet.delete(known);
+    }
+  }
+  for (const extra of lowerSet) ordered.push(extra);
+  return ordered;
+}
+
+function normalizeModalities(rawList) {
+  if (!Array.isArray(rawList)) return ['text'];
+  const out = [];
+  for (const item of rawList) {
+    const v = stripQuotes(String(item || '')).toLowerCase();
+    if ((v === 'text' || v === 'image') && !out.includes(v)) out.push(v);
+  }
+  return out.length > 0 ? out : ['text'];
+}
+
+function parseInlineBracketList(rawVal) {
+  const m = String(rawVal || '').trim().match(/^\[(.*)\]$/);
+  if (!m) return null;
+  const inner = m[1].trim();
+  if (!inner) return [];
+  return inner.split(',').map((part) => stripQuotes(part)).filter(Boolean);
+}
+
+function parseInlineBraceKeys(rawVal) {
+  const m = String(rawVal || '').trim().match(/^\{(.*)\}$/);
+  if (!m) return null;
+  const inner = m[1].trim();
+  if (!inner) return [];
+  const keys = [];
+  for (const pair of inner.split(',')) {
+    const idx = pair.indexOf(':');
+    if (idx > 0) {
+      const k = stripQuotes(pair.slice(0, idx)).toLowerCase();
+      if (k) keys.push(k);
+    }
+  }
+  return keys;
+}
+
 /**
- * 只读提取 cordis.patch.yml 中的非敏感 provider / model 标识与显示名。
- * 严格忽略并跳过任何包含 key / token / secret / password / auth / credential / header / url 的行。
+ * 若整个 cordis.patch.yml 被顶层 `[` ... `]` 包裹，安全剥离最外层一对方括号（保留行结构与内部 inline 数组）。
+ */
+function unwrapOuterYamlBrackets(yamlText) {
+  const rawLines = yamlText.split(/\r?\n/);
+  let firstIdx = -1;
+  let lastIdx = -1;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const cleaned = rawLines[i].replace(/\s+#.*$/, '').trim();
+    if (!cleaned || cleaned.startsWith('#')) continue;
+    if (firstIdx === -1) firstIdx = i;
+    lastIdx = i;
+  }
+  if (firstIdx === -1 || lastIdx === -1) return rawLines;
+  const firstTrim = rawLines[firstIdx].replace(/\s+#.*$/, '').trim();
+  const lastTrim = rawLines[lastIdx].replace(/\s+#.*$/, '').trim();
+  if (firstTrim.startsWith('[') && lastTrim.endsWith(']')) {
+    // 防止误剥单行键值（只有顶层整个文档以 [ 开头且以 ] 结尾时才剥离）
+    const openPos = rawLines[firstIdx].indexOf('[');
+    if (openPos >= 0) {
+      rawLines[firstIdx] = `${rawLines[firstIdx].slice(0, openPos)} ${rawLines[firstIdx].slice(openPos + 1)}`;
+    }
+    const lineNoComment = rawLines[lastIdx].replace(/\s+#.*$/, '');
+    const closePos = lineNoComment.lastIndexOf(']');
+    if (closePos >= 0) {
+      rawLines[lastIdx] = `${rawLines[lastIdx].slice(0, closePos)} ${rawLines[lastIdx].slice(closePos + 1)}`;
+    }
+  }
+  return rawLines;
+}
+
+/**
+ * 只读提取 cordis.patch.yml 中的非敏感 provider / model 元数据、默认模型与空供应商屏蔽列表。
+ * 绝不提取 apiKey / apiKeyEnv / baseURL / headers / secret 等敏感连接字段。
  */
 export function parseSafeProvidersFromPatchYaml(yamlText) {
   if (typeof yamlText !== 'string' || !yamlText.trim()) {
-    return { defaultSelection: null, providers: [] };
+    return { defaultSelection: null, providers: [], suppressedProviders: [] };
   }
-  const lines = yamlText.split(/\r?\n/);
+
+  const lines = unwrapOuterYamlBrackets(yamlText);
   let defaultProvider = '';
   let defaultModel = '';
+  let defaultEffort = '';
   const providersMap = new Map();
+  const suppressedSet = new Set();
 
+  let topEntryIndent = null;
   let section = '';
-  let currentProviderId = '';
+  let deepseekEntryDisabled = false;
+  let providersBlockIndent = -1;
   let currentProviderIndent = -1;
+  let currentProviderId = '';
   let inModelsList = false;
   let modelsIndent = -1;
+  let modelItemIndent = -1;
   let currentModel = null;
   let inReasoningEfforts = false;
   let reasoningEffortsIndent = -1;
+  let inInputList = false;
+  let inputIndent = -1;
 
-  const stripQuotes = (raw) => {
-    const t = raw.trim();
-    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-      return t.slice(1, -1).trim();
+  const detectSectionFromId = (idVal) => {
+    if (idVal === 'agent-default-model') return 'default-model';
+    if (idVal === 'llm-pi-ai') return 'pi-ai';
+    if (idVal === 'llm-deepseek' || idVal === 'llm-deepseek-api-key' || idVal === 'deepseek') return 'deepseek';
+    return '';
+  };
+
+  const detectSectionFromPkgName = (pkgVal) => {
+    if (pkgVal === '@deepseek-ai/dsh-agent-default-model') return 'default-model';
+    if (pkgVal === '@deepseek-ai/dsh-llm-pi-ai') return 'pi-ai';
+    if (
+      pkgVal === '@deepseek-ai/dsh-llm-deepseek-api-key'
+      || pkgVal === '@deepseek-ai/dsh-llm-deepseek'
+      || pkgVal === '@deepseek-ai/dsh-llm-deepseek-account'
+    ) {
+      return 'deepseek';
     }
-    return t;
+    return '';
+  };
+
+  const flushDeepseekSuppression = () => {
+    if (section === 'deepseek' && deepseekEntryDisabled) {
+      suppressedSet.add('deepseek');
+      suppressedSet.add('deepseek-official');
+      suppressedSet.add('llm-deepseek');
+      suppressedSet.add('llm-deepseek-api-key');
+    }
   };
 
   for (const rawLine of lines) {
-    const commentStripped = rawLine.replace(/\s+#.*$/, '');
-    if (!commentStripped.trim() || commentStripped.trim().startsWith('#')) continue;
-    if (/key|token|secret|password|auth|credential|header|baseurl/i.test(commentStripped)) {
-      continue;
-    }
+    const commentStripped = rawLine.replace(/(^|\s)#.*$/, '$1');
+    const trimmed = commentStripped.trim().replace(/,\s*$/, '').trim();
+    if (!trimmed) continue;
 
     const indent = commentStripped.match(/^\s*/)[0].length;
-    const trimmed = commentStripped.trim();
+    const isDashItem = trimmed === '-' || trimmed.startsWith('- ');
 
-    if (indent === 0 && trimmed.startsWith('- ')) {
-      section = '';
-      currentProviderId = '';
-      inModelsList = false;
-      currentModel = null;
-      inReasoningEfforts = false;
-      if (/id:\s*agent-default-model\b/.test(trimmed)) section = 'default-model';
-      else if (/id:\s*llm-pi-ai\b/.test(trimmed)) section = 'pi-ai';
-      else if (/id:\s*llm-deepseek\b/.test(trimmed)) section = 'deepseek';
+    // 识别顶层插件条目（兼容任意缩进，如 [ ... ] 内部缩进 0/2/4 空格，但绝不误判 models: 下的子项）
+    if (isDashItem && !inInputList && (!inModelsList || (topEntryIndent !== null && indent <= topEntryIndent))) {
+      if (topEntryIndent === null || indent <= topEntryIndent) {
+        flushDeepseekSuppression();
+        topEntryIndent = indent;
+        section = '';
+        deepseekEntryDisabled = false;
+        providersBlockIndent = -1;
+        currentProviderIndent = -1;
+        currentProviderId = '';
+        inModelsList = false;
+        modelsIndent = -1;
+        modelItemIndent = -1;
+        currentModel = null;
+        inReasoningEfforts = false;
+        inInputList = false;
+
+        const afterDash = trimmed === '-' ? '' : trimmed.slice(2).trim();
+        const idMatch = afterDash.match(/^id:\s*(.+)$/);
+        if (idMatch) {
+          section = detectSectionFromId(stripQuotes(idMatch[1]));
+        }
+        const nameMatch = afterDash.match(/^name:[ \t]*(.+)$/);
+        if (!section && nameMatch) {
+          section = detectSectionFromPkgName(stripQuotes(nameMatch[1]));
+        }
+        continue;
+      }
+    }
+
+    // 剥离敏感键（按 YAML key 精确拦截，绝不误伤 maxTokens / contextWindow / model ID）
+    const keyProbe = (isDashItem ? trimmed.slice(1).trim() : trimmed).match(/^([A-Za-z0-9._-]+)\s*:/);
+    if (keyProbe && SENSITIVE_YAML_KEY_RE.test(keyProbe[1])) {
       continue;
     }
 
-    if (!section && indent <= 4 && trimmed.startsWith('name:')) {
-      const val = stripQuotes(trimmed.slice(5));
-      if (val === '@deepseek-ai/dsh-agent-default-model') section = 'default-model';
-      else if (val === '@deepseek-ai/dsh-llm-pi-ai') section = 'pi-ai';
-      else if (val === '@deepseek-ai/dsh-llm-deepseek') section = 'deepseek';
+    // 顶层条目紧随其后的 id: / name: / disabled: 识别
+    if (topEntryIndent !== null && !inModelsList && indent <= topEntryIndent + 4) {
+      if (!section && trimmed.startsWith('id:')) {
+        section = detectSectionFromId(stripQuotes(trimmed.slice(3)));
+      } else if (!section && trimmed.startsWith('name:')) {
+        section = detectSectionFromPkgName(stripQuotes(trimmed.slice(5)));
+      }
     }
 
     if (section === 'default-model') {
@@ -107,74 +258,163 @@ export function parseSafeProvidersFromPatchYaml(yamlText) {
       if (pm) defaultProvider = cleanId(stripQuotes(pm[1]));
       const mm = trimmed.match(/^model:\s*(.+)$/);
       if (mm) defaultModel = cleanId(stripQuotes(mm[1]));
+      const em = trimmed.match(/^reasoningEffort:\s*(.+)$/);
+      if (em) {
+        const val = stripQuotes(em[1]);
+        if (val && val !== 'null' && val !== '~') defaultEffort = cleanId(val, 32).toLowerCase();
+      }
+      continue;
+    }
+
+    if (section === 'deepseek') {
+      if (/^disabled:\s*true$/i.test(trimmed) || /^enabled:\s*false$/i.test(trimmed)) {
+        deepseekEntryDisabled = true;
+      }
+      if (/^models:\s*\[\s*\]$/.test(trimmed)) {
+        deepseekEntryDisabled = true;
+      }
       continue;
     }
 
     if (section === 'pi-ai') {
       if (/^providers:\s*$/.test(trimmed)) {
-        currentProviderIndent = indent + 2;
+        providersBlockIndent = indent;
+        currentProviderIndent = -1;
         currentProviderId = '';
         inModelsList = false;
         currentModel = null;
-        continue;
-      }
-      if (currentProviderIndent > 0 && indent === currentProviderIndent && /^[A-Za-z0-9._-]+:\s*$/.test(trimmed)) {
-        currentProviderId = cleanId(trimmed.slice(0, -1));
-        inModelsList = false;
-        currentModel = null;
         inReasoningEfforts = false;
-        if (currentProviderId && !providersMap.has(currentProviderId)) {
-          providersMap.set(currentProviderId, {
-            id: currentProviderId,
-            label: currentProviderId,
-            models: [],
-          });
-        }
+        inInputList = false;
         continue;
       }
-      if (!currentProviderId) continue;
-      const provObj = providersMap.get(currentProviderId);
 
-      if (!inModelsList) {
-        if (trimmed.startsWith('displayName:') && provObj) {
-          const label = cleanId(stripQuotes(trimmed.slice('displayName:'.length)), 80);
-          if (label) provObj.label = label;
-        }
-        if (/^models:\s*$/.test(trimmed)) {
-          inModelsList = true;
-          modelsIndent = indent;
+      if (providersBlockIndent >= 0) {
+        // 识别 providers 下的直接子键 <providerId>:
+        const isProvHeader = /^[A-Za-z0-9._-]+:\s*$/.test(trimmed)
+          && !/^(?:compat|models|modelOverrides|retryPolicy|reasoningEfforts|input):\s*$/.test(trimmed);
+        if (
+          isProvHeader
+          && indent > providersBlockIndent
+          && (currentProviderIndent === -1 || indent === currentProviderIndent)
+          && (!inModelsList || indent <= modelsIndent)
+        ) {
+          currentProviderIndent = indent;
+          currentProviderId = cleanId(trimmed.slice(0, -1));
+          inModelsList = false;
+          modelsIndent = -1;
+          modelItemIndent = -1;
           currentModel = null;
           inReasoningEfforts = false;
+          inInputList = false;
+          if (currentProviderId && !providersMap.has(currentProviderId)) {
+            providersMap.set(currentProviderId, {
+              id: currentProviderId,
+              label: currentProviderId,
+              thinkingFormat: null,
+              disabled: false,
+              explicitEmptyModels: false,
+              models: [],
+            });
+          }
+          continue;
+        }
+      }
+
+      if (!currentProviderId) continue;
+      const provObj = providersMap.get(currentProviderId);
+      if (!provObj) continue;
+
+      if (inModelsList && indent <= modelsIndent && !isDashItem) {
+        inModelsList = false;
+        currentModel = null;
+        inReasoningEfforts = false;
+        inInputList = false;
+      }
+
+      if (!inModelsList) {
+        if (trimmed.startsWith('displayName:')) {
+          const label = cleanId(stripQuotes(trimmed.slice('displayName:'.length)), 80);
+          if (label) provObj.label = label;
+        } else if (/^disabled:\s*true$/i.test(trimmed) || /^enabled:\s*false$/i.test(trimmed)) {
+          provObj.disabled = true;
+        } else if (trimmed.startsWith('thinkingFormat:')) {
+          const tf = cleanId(stripQuotes(trimmed.slice('thinkingFormat:'.length)), 40);
+          if (tf) provObj.thinkingFormat = tf;
+        } else if (trimmed.startsWith('compat:')) {
+          const tfInline = trimmed.match(/thinkingFormat:\s*([A-Za-z0-9_-]+)/);
+          if (tfInline) provObj.thinkingFormat = cleanId(tfInline[1], 40);
+        } else if (/^models:\s*\[\s*\]$/.test(trimmed)) {
+          provObj.explicitEmptyModels = true;
+          provObj.models = [];
+        } else if (/^models:\s*$/.test(trimmed)) {
+          inModelsList = true;
+          modelsIndent = indent;
+          modelItemIndent = -1;
+          currentModel = null;
+          inReasoningEfforts = false;
+          inInputList = false;
         }
         continue;
       }
 
-      if (inModelsList && indent <= modelsIndent && !trimmed.startsWith('- ')) {
-        inModelsList = false;
-        currentModel = null;
-        inReasoningEfforts = false;
-        continue;
+      // 处理 input 多行列表（例如 - text / - image）
+      if (inInputList) {
+        if (indent > inputIndent && isDashItem && currentModel) {
+          const mod = stripQuotes(trimmed.slice(1)).toLowerCase();
+          if ((mod === 'text' || mod === 'image') && !currentModel.input.includes(mod)) {
+            currentModel.input.push(mod);
+          }
+          continue;
+        }
+        if (indent <= inputIndent && !(isDashItem && modelItemIndent >= 0 && indent > modelItemIndent)) {
+          inInputList = false;
+        } else if (isDashItem && modelItemIndent >= 0 && indent > modelItemIndent && currentModel) {
+          const mod = stripQuotes(trimmed.slice(1)).toLowerCase();
+          if ((mod === 'text' || mod === 'image') && !currentModel.input.includes(mod)) {
+            currentModel.input.push(mod);
+          }
+          continue;
+        }
       }
 
       if (inReasoningEfforts && indent <= reasoningEffortsIndent) {
         inReasoningEfforts = false;
       }
 
-      if (inReasoningEfforts && currentModel) {
-        const em = trimmed.match(/^([A-Za-z0-9_-]+):/);
+      if (inReasoningEfforts && currentModel && !isDashItem) {
+        const em = trimmed.match(/^([A-Za-z0-9_-]+)\s*:/);
         if (em) {
-          currentModel.efforts.push(em[1].toLowerCase());
+          const effKey = em[1].toLowerCase();
+          if (!currentModel.efforts.includes(effKey)) currentModel.efforts.push(effKey);
         }
         continue;
       }
 
-      if (trimmed.startsWith('- ')) {
-        currentModel = { id: '', label: '', efforts: [] };
+      // models: 列表中的单个模型项 `- id: xxx`
+      if (isDashItem && (modelItemIndent === -1 || indent === modelItemIndent)) {
+        modelItemIndent = indent;
+        inReasoningEfforts = false;
+        inInputList = false;
+        currentModel = {
+          id: '',
+          label: '',
+          contextWindow: null,
+          maxTokens: null,
+          input: [],
+          thinkingFormat: null,
+          efforts: [],
+          explicitReasoningFalse: false,
+        };
         provObj.models.push(currentModel);
-        const inlineId = trimmed.slice(2).trim().match(/^id:\s*(.+)$/);
+        const afterDash = trimmed === '-' ? '' : trimmed.slice(2).trim();
+        const inlineId = afterDash.match(/^id:\s*(.+)$/);
         if (inlineId) {
           currentModel.id = cleanId(stripQuotes(inlineId[1]));
           currentModel.label = currentModel.id;
+        }
+        const inlineName = afterDash.match(/^name:[ \t]*(.+)$/);
+        if (inlineName) {
+          currentModel.label = cleanId(stripQuotes(inlineName[1]), 80);
         }
         continue;
       }
@@ -184,39 +424,96 @@ export function parseSafeProvidersFromPatchYaml(yamlText) {
         if (idMatch) {
           currentModel.id = cleanId(stripQuotes(idMatch[1]));
           if (!currentModel.label) currentModel.label = currentModel.id;
+          continue;
         }
         if (trimmed.startsWith('name:')) {
           currentModel.label = cleanId(stripQuotes(trimmed.slice('name:'.length)), 80) || currentModel.id;
+          continue;
         }
-        if (/^reasoningEfforts:\s*$/.test(trimmed)) {
-          inReasoningEfforts = true;
-          reasoningEffortsIndent = indent;
+        const cwMatch = trimmed.match(/^contextWindow:\s*(\d+)/);
+        if (cwMatch) {
+          const n = Number(cwMatch[1]);
+          if (Number.isSafeInteger(n) && n > 0) currentModel.contextWindow = n;
+          continue;
+        }
+        const mtMatch = trimmed.match(/^maxTokens:\s*(\d+)/);
+        if (mtMatch) {
+          const n = Number(mtMatch[1]);
+          if (Number.isSafeInteger(n) && n > 0) currentModel.maxTokens = n;
+          continue;
+        }
+        if (trimmed.startsWith('thinkingFormat:')) {
+          const tf = cleanId(stripQuotes(trimmed.slice('thinkingFormat:'.length)), 40);
+          if (tf) currentModel.thinkingFormat = tf;
+          continue;
+        }
+        if (trimmed.startsWith('input:')) {
+          const rest = trimmed.slice('input:'.length).trim();
+          if (!rest) {
+            inInputList = true;
+            inputIndent = indent;
+          } else {
+            const parsedInput = parseInlineBracketList(rest);
+            if (parsedInput) currentModel.input = normalizeModalities(parsedInput);
+          }
+          continue;
+        }
+        if (trimmed.startsWith('reasoningEfforts:')) {
+          const rest = trimmed.slice('reasoningEfforts:'.length).trim();
+          if (!rest) {
+            inReasoningEfforts = true;
+            reasoningEffortsIndent = indent;
+          } else if (/^false$/i.test(rest)) {
+            currentModel.explicitReasoningFalse = true;
+            currentModel.efforts = [];
+          } else {
+            const inlineEfforts = parseInlineBraceKeys(rest);
+            if (inlineEfforts) {
+              currentModel.efforts = canonicalizeEfforts(inlineEfforts);
+            }
+          }
         }
       }
     }
   }
+
+  flushDeepseekSuppression();
 
   const providers = [];
   for (const prov of providersMap.values()) {
     const validModels = prov.models
       .filter((m) => Boolean(m.id))
       .map((m) => {
-        const hasEfforts = m.efforts.length > 0;
-        const hasOff = m.efforts.includes('off') || m.efforts.includes('none');
-        const hasNonOff = m.efforts.some((e) => e !== 'off' && e !== 'none');
-        const isReasoningOnly = hasEfforts ? !hasOff : inferIsReasoningOnlyFromId(m.id);
-        const supportsThinking = hasEfforts ? hasNonOff : inferSupportsThinkingFromId(m.id);
+        const efforts = m.explicitReasoningFalse ? [] : canonicalizeEfforts(m.efforts);
+        const hasEfforts = efforts.length > 0;
+        const hasOff = efforts.includes('off') || efforts.includes('none');
+        const hasNonOff = efforts.some((e) => e !== 'off' && e !== 'none');
+        // cordis.patch.yml 为权威模型声明：未配置 reasoningEfforts 的模型均为原生极速非思考模型，不做正则误判！
+        const supportsThinking = hasEfforts ? hasNonOff : false;
+        const isReasoningOnly = hasEfforts ? (hasNonOff && !hasOff) : false;
         return {
           id: m.id,
           label: m.label || m.id,
+          contextWindow: m.contextWindow || null,
+          maxTokens: m.maxTokens || null,
+          input: normalizeModalities(m.input),
+          thinkingFormat: m.thinkingFormat || prov.thinkingFormat || null,
           supportsThinking,
           isReasoningOnly,
-          efforts: m.efforts,
+          efforts,
+          fromPatch: true,
         };
       });
+
+    if (prov.disabled || prov.explicitEmptyModels || validModels.length === 0) {
+      suppressedSet.add(prov.id);
+      continue;
+    }
+
     providers.push({
       id: prov.id,
       label: prov.label || prov.id,
+      thinkingFormat: prov.thinkingFormat || null,
       source: 'dsh-profile',
       models: validModels,
     });
@@ -224,9 +521,14 @@ export function parseSafeProvidersFromPatchYaml(yamlText) {
 
   return {
     defaultSelection: defaultProvider && defaultModel
-      ? { provider: defaultProvider, model: defaultModel }
+      ? {
+        provider: defaultProvider,
+        model: defaultModel,
+        ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
+      }
       : null,
     providers,
+    suppressedProviders: Array.from(suppressedSet),
   };
 }
 
@@ -239,7 +541,7 @@ function attachFastSiblings(models) {
     let sibling = null;
     const lower = m.id.toLowerCase();
     if (lower.includes('reasoner')) {
-      const chatCand = nonReasoning.find((c) => c.id.toLowerCase().includes('chat') || c.id.toLowerCase().includes('flash'));
+      const chatCand = nonReasoning.find((c) => c.id.toLowerCase().includes('flash') || c.id.toLowerCase().includes('chat'));
       if (chatCand) sibling = chatCand.id;
     }
     if (!sibling && nonReasoning.length > 0) {
@@ -253,21 +555,29 @@ function attachFastSiblings(models) {
 }
 
 function sanitizeProviderList(rawProviders) {
-  return rawProviders.map((p) => ({
-    id: String(p.id),
-    label: String(p.label || p.id),
-    source: String(p.source || 'dsh-runtime'),
-    models: attachFastSiblings(
-      (Array.isArray(p.models) ? p.models : [])
-        .filter((m) => m && typeof m.id === 'string' && m.id.trim())
-        .map((m) => ({
-          id: String(m.id).trim(),
-          label: String(m.label || m.name || m.id).trim(),
-          supportsThinking: Boolean(m.supportsThinking),
-          isReasoningOnly: Boolean(m.isReasoningOnly),
-        })),
-    ),
-  }));
+  return rawProviders
+    .map((p) => ({
+      id: String(p.id),
+      label: String(p.label || p.id),
+      source: String(p.source || 'dsh-runtime'),
+      ...(p.thinkingFormat ? { thinkingFormat: String(p.thinkingFormat) } : {}),
+      models: attachFastSiblings(
+        (Array.isArray(p.models) ? p.models : [])
+          .filter((m) => m && typeof m.id === 'string' && m.id.trim())
+          .map((m) => ({
+            id: String(m.id).trim(),
+            label: String(m.label || m.name || m.id).trim(),
+            contextWindow: Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0 ? m.contextWindow : null,
+            maxTokens: Number.isSafeInteger(m.maxTokens) && m.maxTokens > 0 ? m.maxTokens : null,
+            input: normalizeModalities(m.input),
+            ...(m.thinkingFormat ? { thinkingFormat: String(m.thinkingFormat) } : {}),
+            supportsThinking: Boolean(m.supportsThinking),
+            isReasoningOnly: Boolean(m.isReasoningOnly),
+            efforts: canonicalizeEfforts(m.efforts),
+          })),
+      ),
+    }))
+    .filter((p) => p.models.length > 0);
 }
 
 export function readAgentModelState(agent) {
@@ -309,7 +619,7 @@ export function readAgentModelState(agent) {
     ? String(sel.reasoningEffort)
     : null;
 
-  let currentThinking = 'default';
+  let currentThinking = 'off';
   if (rawEffort === 'off' || rawEffort === 'none' || agent.thinking === false || agent.enableThinking === false) {
     currentThinking = 'off';
   } else if (rawEffort && rawEffort !== 'off' && rawEffort !== 'none') {
@@ -348,29 +658,59 @@ export function createModelConfigManager(options) {
     const thinkingMode = raw && typeof raw.thinkingMode === 'string' && VALID_THINKING_MODES.has(raw.thinkingMode)
       ? raw.thinkingMode
       : 'off';
+    const rawEffort = raw && typeof raw.reasoningEffort === 'string'
+      ? cleanId(raw.reasoningEffort, 24).toLowerCase()
+      : (thinkingMode === 'off' ? 'off' : '');
     return {
       providerId: cleanId(raw && raw.providerId ? raw.providerId : ''),
       modelId: cleanId(raw && raw.modelId ? raw.modelId : ''),
       thinkingMode,
+      reasoningEffort: rawEffort,
     };
   }
 
   function saveConfig(input = {}) {
     const current = loadSaved();
-    const nextThinking = input.thinkingMode !== undefined
+    let requestedEffort = input.reasoningEffort !== undefined
+      ? cleanId(String(input.reasoningEffort || ''), 24).toLowerCase()
+      : current.reasoningEffort;
+
+    let nextThinking = input.thinkingMode !== undefined
       ? String(input.thinkingMode).trim()
       : current.thinkingMode;
+
+    if (input.reasoningEffort !== undefined && input.thinkingMode === undefined) {
+      if (requestedEffort === 'off' || requestedEffort === 'none') {
+        nextThinking = 'off';
+      } else if (requestedEffort === 'inherit') {
+        nextThinking = 'inherit';
+        requestedEffort = '';
+      } else if (requestedEffort) {
+        nextThinking = 'on';
+      }
+    }
+
     if (!VALID_THINKING_MODES.has(nextThinking)) {
       const err = new Error('thinkingMode 只能是 off、on 或 inherit。');
       err.code = 'INVALID_THINKING_MODE';
       throw err;
     }
+
+    if (nextThinking === 'off') {
+      requestedEffort = 'off';
+    } else if (nextThinking === 'inherit') {
+      requestedEffort = '';
+    } else if (nextThinking === 'on' && (!requestedEffort || requestedEffort === 'off' || requestedEffort === 'none')) {
+      requestedEffort = 'high';
+    }
+
     const providerId = input.providerId !== undefined ? cleanId(String(input.providerId)) : current.providerId;
     const modelId = input.modelId !== undefined ? cleanId(String(input.modelId)) : current.modelId;
     const next = {
       providerId: modelId ? providerId : (providerId || ''),
       modelId,
       thinkingMode: nextThinking,
+      reasoningEffort: requestedEffort,
       updatedAt: new Date().toISOString(),
     };
     atomicWriteJson(configFile, next);
@@ -378,14 +718,15 @@ export function createModelConfigManager(options) {
       providerId: next.providerId,
       modelId: next.modelId,
       thinkingMode: next.thinkingMode,
+      reasoningEffort: next.reasoningEffort,
     };
   }
 
   function resolveDshRootCandidates() {
-    const roots = [];
     if (typeof dshHomeDir === 'string' && dshHomeDir.trim()) {
-      roots.push(path.resolve(dshHomeDir.trim()));
+      return [path.resolve(dshHomeDir.trim())];
     }
+    const roots = [];
     if (env && typeof env.DSH_HOME === 'string' && env.DSH_HOME.trim()) {
       roots.push(path.resolve(env.DSH_HOME.trim()));
     }
@@ -404,6 +745,7 @@ export function createModelConfigManager(options) {
 
   function readProfilePatchProviders() {
     const mergedMap = new Map();
+    const suppressedSet = new Set();
     let patchDefault = null;
 
     for (const root of resolveDshRootCandidates()) {
@@ -415,6 +757,8 @@ export function createModelConfigManager(options) {
       } catch {
         continue;
       }
+      // 优先读取 desktop profile，保证与桌面端一致
+      entries.sort((a, b) => (a.name === 'desktop' ? -1 : (b.name === 'desktop' ? 1 : a.name.localeCompare(b.name))));
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         const patchFile = path.join(profilesDir, entry.name, 'cordis.patch.yml');
@@ -423,6 +767,9 @@ export function createModelConfigManager(options) {
           const parsed = parseSafeProvidersFromPatchYaml(fs.readFileSync(patchFile, 'utf8'));
           if (!patchDefault && parsed.defaultSelection) {
             patchDefault = parsed.defaultSelection;
+          }
+          for (const sup of parsed.suppressedProviders || []) {
+            suppressedSet.add(sup);
           }
           for (const prov of parsed.providers) {
             if (!mergedMap.has(prov.id)) {
@@ -444,48 +791,111 @@ export function createModelConfigManager(options) {
       }
     }
 
+    // 若某 provider 在有效列表中真的有模型，不屏蔽它
+    for (const validId of mergedMap.keys()) {
+      suppressedSet.delete(validId);
+    }
+
     return {
       defaultSelection: patchDefault,
       providers: Array.from(mergedMap.values()),
+      suppressedProviders: Array.from(suppressedSet),
     };
   }
 
   async function inspectModelReasoning(llm, providerId, modelId, fallbackHint = null) {
+    let resolvedContextWindow = fallbackHint && fallbackHint.contextWindow ? fallbackHint.contextWindow : null;
+    let resolvedMaxTokens = fallbackHint && fallbackHint.maxTokens ? fallbackHint.maxTokens : null;
+    let resolvedInput = fallbackHint && Array.isArray(fallbackHint.input) ? normalizeModalities(fallbackHint.input) : ['text'];
+    const resolvedThinkingFormat = (fallbackHint && fallbackHint.thinkingFormat) || null;
+
     if (llm && typeof llm.resolveModelInfo === 'function') {
       try {
         const info = await llm.resolveModelInfo(providerId, modelId);
-        const reasoning = info && info.reasoning;
-        if (reasoning && Array.isArray(reasoning.efforts) && reasoning.efforts.length > 0) {
-          const efforts = reasoning.efforts.map((e) => String(e && e.id !== undefined ? e.id : e).toLowerCase());
-          const offEffort = efforts.find((e) => e === 'off' || e === 'none') || null;
-          const nonOff = efforts.filter((e) => e !== 'off' && e !== 'none');
-          const defaultEff = reasoning.defaultEffort ? String(reasoning.defaultEffort).toLowerCase() : '';
-          const onEffort = (defaultEff && defaultEff !== 'off' && defaultEff !== 'none' ? defaultEff : null)
-            || nonOff.find((e) => e === 'high' || e === 'medium')
-            || nonOff[0]
-            || null;
-          return {
-            supportsThinking: nonOff.length > 0,
-            isReasoningOnly: offEffort === null && nonOff.length > 0,
-            offEffort,
-            onEffort,
-            efforts,
-          };
+        if (info) {
+          if (info.context && Number.isSafeInteger(info.context.contextWindow) && info.context.contextWindow > 0) {
+            resolvedContextWindow = info.context.contextWindow;
+          }
+          if (Number.isSafeInteger(info.defaultMaxTokens) && info.defaultMaxTokens > 0) {
+            resolvedMaxTokens = info.defaultMaxTokens;
+          }
+          if (Array.isArray(info.inputModalities) && info.inputModalities.length > 0) {
+            resolvedInput = normalizeModalities(info.inputModalities);
+          }
+          const reasoning = info.reasoning;
+          if (reasoning && Array.isArray(reasoning.efforts) && reasoning.efforts.length > 0) {
+            const efforts = canonicalizeEfforts(
+              reasoning.efforts.map((e) => String(e && e.id !== undefined ? e.id : e).toLowerCase()),
+            );
+            const offEffort = efforts.find((e) => e === 'off' || e === 'none') || null;
+            const nonOff = efforts.filter((e) => e !== 'off' && e !== 'none');
+            const defaultEff = reasoning.defaultEffort ? String(reasoning.defaultEffort).toLowerCase() : '';
+            const onEffort = (defaultEff && defaultEff !== 'off' && defaultEff !== 'none' ? defaultEff : null)
+              || nonOff.find((e) => e === 'high' || e === 'medium' || e === 'low')
+              || nonOff[0]
+              || null;
+            return {
+              contextWindow: resolvedContextWindow,
+              maxTokens: resolvedMaxTokens,
+              input: resolvedInput,
+              thinkingFormat: resolvedThinkingFormat,
+              supportsThinking: nonOff.length > 0,
+              isReasoningOnly: offEffort === null && nonOff.length > 0,
+              offEffort,
+              onEffort,
+              efforts,
+            };
+          }
+          // llm.resolveModelInfo 成功解析且无 reasoning：若 cordis.patch.yml 也没有声明 efforts，则为权威非思考极速模型
+          if (!fallbackHint || !Array.isArray(fallbackHint.efforts) || fallbackHint.efforts.length === 0) {
+            return {
+              contextWindow: resolvedContextWindow,
+              maxTokens: resolvedMaxTokens,
+              input: resolvedInput,
+              thinkingFormat: resolvedThinkingFormat,
+              supportsThinking: false,
+              isReasoningOnly: false,
+              offEffort: null,
+              onEffort: null,
+              efforts: [],
+            };
+          }
         }
       } catch {
-        // fall back to static hints
+        // fall back to patch hints
       }
     }
 
-    if (fallbackHint && Array.isArray(fallbackHint.efforts) && fallbackHint.efforts.length > 0) {
-      const efforts = fallbackHint.efforts;
+    if (fallbackHint && fallbackHint.fromPatch) {
+      const efforts = canonicalizeEfforts(fallbackHint.efforts || []);
       const offEffort = efforts.find((e) => e === 'off' || e === 'none') || null;
       const nonOff = efforts.filter((e) => e !== 'off' && e !== 'none');
       return {
+        contextWindow: resolvedContextWindow,
+        maxTokens: resolvedMaxTokens,
+        input: resolvedInput,
+        thinkingFormat: resolvedThinkingFormat,
         supportsThinking: nonOff.length > 0,
         isReasoningOnly: offEffort === null && nonOff.length > 0,
         offEffort,
-        onEffort: nonOff.find((e) => e === 'high' || e === 'medium') || nonOff[0] || null,
+        onEffort: nonOff.find((e) => e === 'high' || e === 'medium' || e === 'low') || nonOff[0] || null,
+        efforts,
+      };
+    }
+
+    if (fallbackHint && Array.isArray(fallbackHint.efforts) && fallbackHint.efforts.length > 0) {
+      const efforts = canonicalizeEfforts(fallbackHint.efforts);
+      const offEffort = efforts.find((e) => e === 'off' || e === 'none') || null;
+      const nonOff = efforts.filter((e) => e !== 'off' && e !== 'none');
+      return {
+        contextWindow: resolvedContextWindow,
+        maxTokens: resolvedMaxTokens,
+        input: resolvedInput,
+        thinkingFormat: resolvedThinkingFormat,
+        supportsThinking: nonOff.length > 0,
+        isReasoningOnly: offEffort === null && nonOff.length > 0,
+        offEffort,
+        onEffort: nonOff.find((e) => e === 'high' || e === 'medium' || e === 'low') || nonOff[0] || null,
         efforts,
       };
     }
@@ -493,11 +903,15 @@ export function createModelConfigManager(options) {
     const isReasoningOnly = inferIsReasoningOnlyFromId(modelId);
     const supportsThinking = isReasoningOnly || inferSupportsThinkingFromId(modelId);
     return {
+      contextWindow: resolvedContextWindow,
+      maxTokens: resolvedMaxTokens,
+      input: resolvedInput,
+      thinkingFormat: resolvedThinkingFormat,
       supportsThinking,
       isReasoningOnly,
-      offEffort: isReasoningOnly ? null : 'off',
+      offEffort: supportsThinking && !isReasoningOnly ? 'off' : null,
       onEffort: supportsThinking ? 'high' : null,
-      efforts: [],
+      efforts: supportsThinking ? (isReasoningOnly ? ['high'] : ['off', 'low', 'high']) : [],
     };
   }
 
@@ -506,13 +920,18 @@ export function createModelConfigManager(options) {
     const agentDefaultSvc = getOptionalService(ctx, 'agentDefaultModel');
     const patchInfo = readProfilePatchProviders();
     const patchByProvider = new Map(patchInfo.providers.map((p) => [p.id, p]));
+    const suppressedSet = new Set(patchInfo.suppressedProviders || []);
 
     let defaultModel = null;
     if (agentDefaultSvc && typeof agentDefaultSvc.currentSelection === 'function') {
       try {
         const sel = agentDefaultSvc.currentSelection();
         if (sel && sel.provider && sel.model) {
-          defaultModel = { provider: String(sel.provider), model: String(sel.model) };
+          defaultModel = {
+            provider: String(sel.provider),
+            model: String(sel.model),
+            ...(sel.reasoningEffort ? { reasoningEffort: String(sel.reasoningEffort) } : {}),
+          };
         }
       } catch {
         defaultModel = null;
@@ -550,7 +969,14 @@ export function createModelConfigManager(options) {
       for (const prov of Array.isArray(runtimeProviders) ? runtimeProviders : []) {
         if (!prov || typeof prov.id !== 'string' || !prov.id.trim()) continue;
         const pid = prov.id.trim();
-        const label = prov.name || configurableNames.get(pid) || (patchByProvider.get(pid) && patchByProvider.get(pid).label) || pid;
+        if (suppressedSet.has(pid) && !patchByProvider.has(pid)) continue;
+
+        const patchProv = patchByProvider.get(pid);
+        const label = (patchProv && patchProv.label && patchProv.label !== pid ? patchProv.label : '')
+          || prov.name
+          || configurableNames.get(pid)
+          || pid;
+
         let listedModels = [];
         if (typeof llm.listModels === 'function') {
           try {
@@ -559,7 +985,6 @@ export function createModelConfigManager(options) {
             listedModels = [];
           }
         }
-        const patchProv = patchByProvider.get(pid);
         const modelEntries = [];
         const seenModels = new Set();
 
@@ -569,18 +994,28 @@ export function createModelConfigManager(options) {
           if (seenModels.has(mid)) continue;
           seenModels.add(mid);
           const patchHint = patchProv ? patchProv.models.find((pm) => pm.id === mid) : null;
-          const caps = await inspectModelReasoning(llm, pid, mid, patchHint);
+          const hintWithRuntime = {
+            ...(patchHint || {}),
+            ...(Array.isArray(m.inputModalities) ? { input: m.inputModalities } : {}),
+            ...(Number.isSafeInteger(m.contextWindow) ? { contextWindow: m.contextWindow } : {}),
+            ...(Number.isSafeInteger(m.maxTokens) ? { maxTokens: m.maxTokens } : {}),
+          };
+          const caps = await inspectModelReasoning(llm, pid, mid, patchHint ? { ...hintWithRuntime, fromPatch: true } : hintWithRuntime);
           modelEntries.push({
             id: mid,
             label: m.name || (patchHint && patchHint.label) || mid,
+            contextWindow: caps.contextWindow,
+            maxTokens: caps.maxTokens,
+            input: caps.input,
+            thinkingFormat: caps.thinkingFormat || (patchProv && patchProv.thinkingFormat) || null,
             supportsThinking: caps.supportsThinking,
             isReasoningOnly: caps.isReasoningOnly,
             offEffort: caps.offEffort,
             onEffort: caps.onEffort,
+            efforts: caps.efforts,
           });
         }
 
-        // Merge any extra models configured in cordis.patch.yml for this provider
         if (patchProv) {
           for (const pm of patchProv.models) {
             if (!seenModels.has(pm.id)) {
@@ -589,44 +1024,65 @@ export function createModelConfigManager(options) {
               modelEntries.push({
                 id: pm.id,
                 label: pm.label || pm.id,
+                contextWindow: caps.contextWindow,
+                maxTokens: caps.maxTokens,
+                input: caps.input,
+                thinkingFormat: caps.thinkingFormat || patchProv.thinkingFormat || null,
                 supportsThinking: caps.supportsThinking,
                 isReasoningOnly: caps.isReasoningOnly,
                 offEffort: caps.offEffort,
                 onEffort: caps.onEffort,
+                efforts: caps.efforts,
               });
             }
           }
         }
 
-        providerMap.set(pid, {
-          id: pid,
-          label,
-          source: 'dsh-runtime',
-          models: modelEntries,
-        });
+        if (modelEntries.length > 0) {
+          providerMap.set(pid, {
+            id: pid,
+            label,
+            thinkingFormat: (patchProv && patchProv.thinkingFormat) || null,
+            source: 'dsh-runtime',
+            models: modelEntries,
+          });
+        }
       }
     }
 
-    // Merge providers from cordis.patch.yml that were not yet in runtime list
+    // 合并 cordis.patch.yml 中尚未出现在 runtime 列表里的有效供应商
     for (const patchProv of patchInfo.providers) {
-      if (!providerMap.has(patchProv.id)) {
-        providerMap.set(patchProv.id, {
-          id: patchProv.id,
-          label: configurableNames.get(patchProv.id) || patchProv.label || patchProv.id,
-          source: 'dsh-profile',
-          models: patchProv.models.map((pm) => ({
+      if (!providerMap.has(patchProv.id) && !suppressedSet.has(patchProv.id)) {
+        const mappedModels = [];
+        for (const pm of patchProv.models) {
+          const caps = await inspectModelReasoning(llm, patchProv.id, pm.id, pm);
+          mappedModels.push({
             id: pm.id,
             label: pm.label || pm.id,
-            supportsThinking: pm.supportsThinking,
-            isReasoningOnly: pm.isReasoningOnly,
-            offEffort: pm.isReasoningOnly ? null : 'off',
-            onEffort: pm.supportsThinking ? 'high' : null,
-          })),
-        });
+            contextWindow: caps.contextWindow,
+            maxTokens: caps.maxTokens,
+            input: caps.input,
+            thinkingFormat: caps.thinkingFormat || patchProv.thinkingFormat || null,
+            supportsThinking: caps.supportsThinking,
+            isReasoningOnly: caps.isReasoningOnly,
+            offEffort: caps.offEffort,
+            onEffort: caps.onEffort,
+            efforts: caps.efforts,
+          });
+        }
+        if (mappedModels.length > 0) {
+          providerMap.set(patchProv.id, {
+            id: patchProv.id,
+            label: patchProv.label || configurableNames.get(patchProv.id) || patchProv.id,
+            thinkingFormat: patchProv.thinkingFormat || null,
+            source: 'dsh-profile',
+            models: mappedModels,
+          });
+        }
       }
     }
 
-    // Ensure defaultModel and activeSession's model appear in the list
+    // 确保 defaultModel 与当前活跃会话所选模型出现在列表中（除非该 provider 被显式禁用且无此模型）
     const agentState = readAgentModelState(activeAgent);
     for (const extra of [
       defaultModel,
@@ -635,6 +1091,7 @@ export function createModelConfigManager(options) {
         : null,
     ]) {
       if (!extra || !extra.provider || !extra.model) continue;
+      if (suppressedSet.has(extra.provider) && (!defaultModel || extra.provider !== defaultModel.provider)) continue;
       if (!providerMap.has(extra.provider)) {
         const caps = await inspectModelReasoning(llm, extra.provider, extra.model, null);
         providerMap.set(extra.provider, {
@@ -644,10 +1101,15 @@ export function createModelConfigManager(options) {
           models: [{
             id: extra.model,
             label: extra.model,
+            contextWindow: caps.contextWindow,
+            maxTokens: caps.maxTokens,
+            input: caps.input,
+            thinkingFormat: caps.thinkingFormat,
             supportsThinking: caps.supportsThinking,
             isReasoningOnly: caps.isReasoningOnly,
             offEffort: caps.offEffort,
             onEffort: caps.onEffort,
+            efforts: caps.efforts,
           }],
         });
       } else {
@@ -657,10 +1119,15 @@ export function createModelConfigManager(options) {
           prov.models.push({
             id: extra.model,
             label: extra.model,
+            contextWindow: caps.contextWindow,
+            maxTokens: caps.maxTokens,
+            input: caps.input,
+            thinkingFormat: caps.thinkingFormat,
             supportsThinking: caps.supportsThinking,
             isReasoningOnly: caps.isReasoningOnly,
             offEffort: caps.offEffort,
             onEffort: caps.onEffort,
+            efforts: caps.efforts,
           });
         }
       }
@@ -668,14 +1135,14 @@ export function createModelConfigManager(options) {
 
     return {
       defaultModel,
+      suppressedProviders: Array.from(suppressedSet),
       internalProviders: Array.from(providerMap.values()),
       publicProviders: sanitizeProviderList(Array.from(providerMap.values())),
     };
   }
 
   /**
-   * 在唤醒 AI GM 前，将跑团模型配置与思考开关（默认关闭思考 reasoningEffort: "off"）
-   * 同步应用到当前活跃 DSH 会话 Agent。
+   * 在唤醒 AI GM 前，将跑团模型配置与思考档位（默认关闭思考 off）同步应用到活跃 DSH 会话 Agent。
    */
   async function applyModelAndThinkingConfig(agent = (typeof findCurrentAgent === 'function' ? findCurrentAgent() : null)) {
     const saved = loadSaved();
@@ -692,14 +1159,22 @@ export function createModelConfigManager(options) {
     const catalog = await discoverCatalog(agent);
     const beforeState = readAgentModelState(agent);
 
-    let targetProvider = saved.providerId || beforeState.currentProvider || (catalog.defaultModel && catalog.defaultModel.provider) || '';
+    let targetProvider = saved.providerId || (catalog.defaultModel && catalog.defaultModel.provider) || beforeState.currentProvider || '';
+    if (saved.providerId) {
+      targetProvider = saved.providerId;
+    } else if (beforeState.currentProvider && !catalog.suppressedProviders.includes(beforeState.currentProvider)) {
+      targetProvider = beforeState.currentProvider;
+    }
+
     let targetModel = saved.modelId;
     if (!targetModel) {
       if (saved.providerId && saved.providerId !== beforeState.currentProvider) {
         const provEntry = catalog.internalProviders.find((p) => p.id === saved.providerId);
         targetModel = (provEntry && provEntry.models[0] && provEntry.models[0].id) || '';
+      } else if (beforeState.currentModel && beforeState.currentProvider === targetProvider) {
+        targetModel = beforeState.currentModel;
       } else {
-        targetModel = beforeState.currentModel || (catalog.defaultModel && catalog.defaultModel.model) || '';
+        targetModel = (catalog.defaultModel && catalog.defaultModel.model) || beforeState.currentModel || '';
       }
     }
     if (!targetProvider && targetModel) {
@@ -707,7 +1182,6 @@ export function createModelConfigManager(options) {
       if (owning) targetProvider = owning.id;
     }
 
-    // 若既没有显式指定模型、也处于 inherit 模式，无需覆写会话原本设置
     if (!saved.providerId && !saved.modelId && saved.thinkingMode === 'inherit') {
       return {
         applied: true,
@@ -717,13 +1191,11 @@ export function createModelConfigManager(options) {
       };
     }
 
-    let desiredEffort;
     const provEntry = catalog.internalProviders.find((p) => p.id === targetProvider);
     const pubProvEntry = catalog.publicProviders.find((p) => p.id === targetProvider);
     let modelMeta = provEntry ? provEntry.models.find((m) => m.id === targetModel) : null;
     const pubModelMeta = pubProvEntry ? pubProvEntry.models.find((m) => m.id === targetModel) : null;
 
-    // 当用户要求关闭思考、且未锁死纯推理模型时，若当前默认模型为纯推理模型且同源存在非思考兄弟模型，自动切至非思考模型
     if (
       saved.thinkingMode === 'off'
       && !saved.modelId
@@ -736,13 +1208,25 @@ export function createModelConfigManager(options) {
     }
 
     const caps = targetProvider && targetModel
-      ? await inspectModelReasoning(llm, targetProvider, targetModel, modelMeta)
-      : { supportsThinking: true, isReasoningOnly: false, offEffort: 'off', onEffort: 'high' };
+      ? await inspectModelReasoning(llm, targetProvider, targetModel, modelMeta ? { ...modelMeta, fromPatch: true } : null)
+      : { supportsThinking: false, isReasoningOnly: false, offEffort: null, onEffort: null, efforts: [] };
 
+    let desiredEffort;
     if (saved.thinkingMode === 'off') {
-      desiredEffort = caps.isReasoningOnly ? undefined : (caps.offEffort || 'off');
+      if (caps.isReasoningOnly || (!caps.supportsThinking && (!caps.efforts || caps.efforts.length === 0))) {
+        // 原生非思考极速模型或纯推理模型：省略 reasoningEffort，避免 UNSUPPORTED_REASONING_EFFORT
+        desiredEffort = undefined;
+      } else {
+        desiredEffort = caps.offEffort || 'off';
+      }
     } else if (saved.thinkingMode === 'on') {
-      desiredEffort = caps.onEffort || 'high';
+      if (!caps.supportsThinking && (!caps.efforts || caps.efforts.length === 0)) {
+        desiredEffort = undefined;
+      } else if (saved.reasoningEffort && saved.reasoningEffort !== 'off' && (!caps.efforts.length || caps.efforts.includes(saved.reasoningEffort))) {
+        desiredEffort = saved.reasoningEffort;
+      } else {
+        desiredEffort = caps.onEffort || 'high';
+      }
     } else {
       desiredEffort = undefined;
     }
@@ -759,7 +1243,6 @@ export function createModelConfigManager(options) {
       try {
         await llm.resolveCallConfig(selection);
       } catch {
-        // 若适配器不接受该 reasoningEffort（例如不识别 off 参数的第三方自定义模型），回退为仅路由 provider+model
         if (selection.reasoningEffort !== undefined) {
           const fallbackSel = { provider: selection.provider, model: selection.model };
           try {
@@ -847,6 +1330,7 @@ export function createModelConfigManager(options) {
       ok: true,
       saved,
       defaultModel: catalog.defaultModel,
+      suppressedProviders: catalog.suppressedProviders,
       activeSession: {
         sessionId: sessionState.sessionId,
         currentProvider: sessionState.currentProvider,

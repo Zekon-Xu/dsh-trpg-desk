@@ -78,24 +78,68 @@ import {
   useInventoryItem,
 } from './systems/items-economy-skills.js';
 
-import {
-  BUILT_IN_CAMPAIGNS,
-  applyWorldFramework,
-  buildAiWorldForgePrompt,
-  instantiatePresetCampaign,
-  listPresetSummaries,
-  normalizeWorldFramework,
-} from './systems/world-presets.js';
+import * as DirectorSystem from './systems/director-config.js';
+import * as EconomySystem from './systems/items-economy-skills.js';
+import * as WorldPresets from './systems/world-presets.js';
+
+let cachedTraitsMod = null;
+let traitsLoadAttempted = false;
+
+export async function ensureTraitsWerewolfLoaded() {
+  if (cachedTraitsMod) return cachedTraitsMod;
+  if (traitsLoadAttempted) return null;
+  try {
+    const mod = await import('./systems/traits-werewolf.js');
+    cachedTraitsMod = mod;
+    return mod;
+  } catch {
+    traitsLoadAttempted = true;
+    return null;
+  }
+}
+
+export function getTraitsWerewolfSync() {
+  return cachedTraitsMod;
+}
+
+export async function refreshTraitsWerewolfCache() {
+  traitsLoadAttempted = false;
+  return ensureTraitsWerewolfLoaded();
+}
+
+// 预热加载 traits-werewolf.js（若已存在则立即就绪，不存在时静默回退）
+ensureTraitsWerewolfLoaded().catch(() => {});
+
+let cachedWorldMapMod = null;
+
+export async function ensureWorldMapLoaded() {
+  if (cachedWorldMapMod) return cachedWorldMapMod;
+  try {
+    const mod = await import('./systems/world-map.js');
+    cachedWorldMapMod = mod;
+    return mod;
+  } catch {
+    return null;
+  }
+}
+
+export function getWorldMapSync() {
+  return cachedWorldMapMod;
+}
+
+// 预热加载 world-map.js（若已存在则立即就绪，不存在时等待按需加载）
+ensureWorldMapLoaded().catch(() => {});
 
 export async function ensureWorldPresetsLoaded() {
-  return {
-    BUILT_IN_CAMPAIGNS,
-    applyWorldFramework,
-    buildAiWorldForgePrompt,
-    instantiatePresetCampaign,
-    listPresetSummaries,
-    normalizeWorldFramework,
-  };
+  return WorldPresets;
+}
+
+export function isUnupgradedYunjinSave(state) {
+  if (!state || typeof state !== 'object' || state.empty === true) return false;
+  if (state.worldFramework && typeof state.worldFramework === 'object') return false;
+  const cid = String((state.campaign && state.campaign.id) || '').trim();
+  const ctitle = String((state.campaign && state.campaign.title) || '').trim();
+  return cid === 'yunjin-wenjian' || cid === 'yunjin' || ctitle.includes('云津问剑录');
 }
 
 const MAX_DICE = 24;
@@ -247,6 +291,9 @@ function bridgeWorldFrameworkAliases(state) {
  */
 export function hydrateCampaignState(state) {
   if (!state || typeof state !== 'object' || state.empty === true) return state;
+  if (isUnupgradedYunjinSave(state) && typeof WorldPresets.upgradeExistingYunjinSave === 'function') {
+    WorldPresets.upgradeExistingYunjinSave(state);
+  }
   bridgeWorldFrameworkAliases(state);
 
   // 兼容数组格式的 player.skillTree / state.skillTree 转为按 id 索引的对象树
@@ -318,6 +365,14 @@ export function hydrateCampaignState(state) {
       state.scene.partyBeats = [];
     }
   }
+  const wm = getWorldMapSync();
+  if (wm && typeof wm.ensureWorldMap === 'function') {
+    try {
+      wm.ensureWorldMap(state);
+    } catch {
+      // ignore worldMap hydration failure on minimal stub states
+    }
+  }
   return state;
 }
 
@@ -373,9 +428,397 @@ export function projectPlayerState(rawState, options = {}) {
     resurrectionLaws: RESURRECTION_LAWS,
     lifeStatusMeta: LIFE_STATUS_META,
     endingArchetypes: ENDING_ARCHETYPES,
+    durationModes: DirectorSystem.DURATION_MODES || null,
+    shopConditionTriggers: EconomySystem.SHOP_CONDITION_TRIGGERS || ['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up'],
+    worldDay: working.worldDay || 1,
+    shopEligibilityByActor: (() => {
+      const out = {};
+      if (typeof EconomySystem.checkShopRefreshEligibility === 'function') {
+        const actorIds = Object.keys(working.characterShops || {});
+        if (!actorIds.includes('pc')) actorIds.unshift('pc');
+        for (const aid of actorIds) {
+          try {
+            out[aid] = EconomySystem.checkShopRefreshEligibility(working, aid);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return out;
+    })(),
   };
 
   return masked;
+}
+
+export function computeRunScoreboard(state, roomMembers = null) {
+  if (typeof DirectorSystem.calculateRunScoreboard === 'function') {
+    return DirectorSystem.calculateRunScoreboard(state, roomMembers);
+  }
+  const eco = state.economy || { balance: 0, tokens: 0 };
+  const prog = state.progression || { level: 1, skillPoints: 0 };
+  const tree = state.skillTree || {};
+  const spentSkills = Object.values(tree).reduce((s, e) => s + (Number(e && e.level) || 0), 0);
+  const cluesCount = Array.isArray(state.clues) ? state.clues.length : 0;
+  const invCount = Array.isArray(state.inventory) ? state.inventory.length : 0;
+  const dur = (state.directorConfig && state.directorConfig.duration) || {};
+  const actors = [state.player, ...(Array.isArray(state.party) ? state.party : [])].filter(Boolean);
+  const entries = actors.map((a, idx) => {
+    const isPc = idx === 0 || a.id === 'pc';
+    const hpRatio = (Number(a.maxHp) > 0) ? Math.max(0, Math.min(1, (Number(a.hp) || 0) / Number(a.maxHp))) : 1;
+    const aliveBonus = a.lifeStatus === 'dead' ? 0 : 120;
+    const goldScore = isPc ? Math.round((Number(eco.balance) || 0) * 1.2 + (Number(eco.tokens) || 0) * 40) : Math.round((Number(eco.balance) || 0) * 0.6);
+    const hpScore = Math.round(hpRatio * 180) + aliveBonus;
+    const levelSkillScore = (Number(prog.level) || 1) * 80 + (isPc ? spentSkills * 35 : 20);
+    const lootClueScore = cluesCount * 35 + (isPc ? invCount * 25 : (Array.isArray(a.items) ? a.items.length * 20 : 0));
+    const stageBonus = Math.max(1, Number(dur.currentNode) || 1) * 60 + (state.ending ? 100 : 0);
+    const totalScore = goldScore + hpScore + levelSkillScore + lootClueScore + stageBonus;
+    const grade = totalScore >= 1200 ? 'SSS' : totalScore >= 950 ? 'SS' : totalScore >= 750 ? 'S' : totalScore >= 550 ? 'A' : totalScore >= 380 ? 'B' : 'C';
+    const member = Array.isArray(roomMembers) ? roomMembers.find((m) => m && m.claimedActorId === a.id) : null;
+    return {
+      actorId: a.id || (isPc ? 'pc' : `ally-${idx}`),
+      name: a.name || '无名旅人',
+      playerNickname: (member && member.nickname) || (isPc ? '主角' : '同行同伴'),
+      totalScore,
+      grade,
+      titleBadge: isPc ? '核心主角' : (a.publicRole || a.role || '同伴'),
+      breakdown: { goldScore, hpScore, levelSkillScore, lootClueScore, stageBonus },
+    };
+  });
+  entries.sort((a, b) => b.totalScore - a.totalScore);
+  const medals = ['🥇', '🥈', '🥉'];
+  const ranked = entries.map((e, i) => ({ ...e, rank: i + 1, medal: medals[i] || `#${i + 1}` }));
+  if (!Array.isArray(state.leaderboard)) state.leaderboard = [];
+  if (ranked.length > 0) {
+    state.leaderboard.unshift({
+      id: `run-${Date.now().toString(36)}`,
+      campaignTitle: (state.campaign && state.campaign.title) || '',
+      mode: dur.mode || 'feature-4h',
+      settledAt: nowIso(),
+      rankings: ranked,
+    });
+    state.leaderboard = state.leaderboard.slice(0, 20);
+  }
+  return {
+    mode: dur.mode || 'feature-4h',
+    rankings: ranked,
+    leaderboard: state.leaderboard,
+  };
+}
+
+export function advanceCampaignStage(state, options = {}) {
+  if (typeof DirectorSystem.advanceStageOrChapter === 'function') {
+    return DirectorSystem.advanceStageOrChapter(state, options);
+  }
+  state.directorConfig = normalizeDirectorConfig(state.directorConfig || {});
+  const dur = state.directorConfig.duration || { mode: 'feature-4h', targetNodes: 3, currentNode: 1, chapterIndex: 1 };
+  state.directorConfig.duration = dur;
+  if (dur.mode === 'short-sprint') {
+    dur.currentNode = (Number(dur.currentNode) || 1) + 1;
+    const finished = dur.currentNode > (Number(dur.targetNodes) || 3);
+    if (finished) {
+      const scoreboard = computeRunScoreboard(state, options.roomMembers);
+      state.campaign = state.campaign || {};
+      state.campaign.status = 'finished';
+      state.campaign.statusLabel = '速通完赛';
+      return {
+        mode: 'short-sprint',
+        finished: true,
+        currentNode: dur.currentNode,
+        targetNodes: dur.targetNodes,
+        scoreboard,
+        summary: `⚡ 速通短局全部 ${dur.targetNodes} 个节点已完赛！已生成最终综合战绩排行榜！`,
+      };
+    }
+    return {
+      mode: 'short-sprint',
+      finished: false,
+      currentNode: dur.currentNode,
+      targetNodes: dur.targetNodes,
+      summary: `⚡ 速通短局推进至第 ${dur.currentNode}/${dur.targetNodes} 节点！`,
+    };
+  }
+  if (dur.mode === 'endless-chapters') {
+    dur.chapterIndex = (Number(dur.chapterIndex) || 1) + 1;
+    state.ending = null;
+    if (state.campaign) {
+      state.campaign.status = 'playing';
+      state.campaign.statusLabel = `第 ${dur.chapterIndex} 章进行中`;
+      state.campaign.episode = `第 ${dur.chapterIndex} 章`;
+    }
+    adjustCurrency(state, 80, `无限章节第 ${dur.chapterIndex - 1} 章通关奖励`, 1);
+    grantProgression(state, { xp: 60, skillPoints: 1 });
+    refreshShop(state, { actorId: 'all', free: true, trigger: 'admin-force' });
+    return {
+      mode: 'endless-chapters',
+      chapterIndex: dur.chapterIndex,
+      summary: `♾ 第 ${dur.chapterIndex - 1} 章圆满收官！已发放章节货币 + 1 技能点并刷新全员货架，无缝开启第 ${dur.chapterIndex} 章！`,
+    };
+  }
+  dur.currentNode = (Number(dur.currentNode) || 1) + 1;
+  return {
+    mode: dur.mode,
+    currentNode: dur.currentNode,
+    summary: `已推进至第 ${dur.currentNode} 阶段节点。`,
+  };
+}
+
+export function applySquadSplitState(state, spec = {}) {
+  if (typeof DirectorSystem.applySquadSplit === 'function') {
+    return DirectorSystem.applySquadSplit(state, spec);
+  }
+  const subAction = String(spec.subAction || 'split').trim();
+  const reason = typeof spec.reason === 'string' ? spec.reason.trim() : '';
+  if (subAction === 'reunite') {
+    const allIds = [state.player && state.player.id, ...(state.party || []).map((m) => m && m.id)].filter(Boolean);
+    state.squadTopology = {
+      mode: 'united',
+      updatedAt: nowIso(),
+      reason: reason || '小队重新汇合',
+      groups: [{
+        id: 'main-party',
+        name: '主力全队',
+        location: (state.scene && state.scene.title) || '当前场景',
+        objective: (state.scene && state.scene.goal) || '协同推进',
+        alignment: 'ally',
+        memberIds: allIds,
+        isPlayerGroup: true,
+      }],
+    };
+    return { squadTopology: state.squadTopology, summary: '🤝 分散小队已重新汇合！' };
+  }
+  const rawGroups = Array.isArray(spec.groups) ? spec.groups : [];
+  const groups = rawGroups.map((g, idx) => {
+    const mIds = Array.isArray(g.memberIds) ? g.memberIds.map(String) : [];
+    return {
+      id: String(g.id || `squad-${idx + 1}`),
+      name: String(g.name || `分队 ${idx + 1}`),
+      location: String(g.location || '异地区域'),
+      objective: String(g.objective || ''),
+      alignment: ['ally', 'rival', 'hostile', 'neutral'].includes(g.alignment) ? g.alignment : (subAction === 'faction_standoff' && idx > 0 ? 'rival' : 'ally'),
+      memberIds: mIds,
+      isPlayerGroup: typeof g.isPlayerGroup === 'boolean' ? g.isPlayerGroup : mIds.includes('pc'),
+    };
+  });
+  state.squadTopology = {
+    mode: subAction === 'faction_standoff' ? 'faction-standoff' : 'split-squads',
+    updatedAt: nowIso(),
+    reason: reason || (subAction === 'faction_standoff' ? '突发阵营对峙' : '突发分头行动'),
+    groups,
+  };
+  return {
+    squadTopology: state.squadTopology,
+    summary: subAction === 'faction_standoff'
+      ? `⚔️ 突发阵营撕裂对峙（${groups.length} 方立场）：${reason || '利益冲突爆发'}`
+      : `📍 队伍已临时拆分为 ${groups.length} 支异地分队：${reason || '分头行动'}`,
+  };
+}
+
+export function applyDeceptionState(state, args = {}) {
+  if (typeof DirectorSystem.applyCompanionDeception === 'function') {
+    return DirectorSystem.applyCompanionDeception(state, args);
+  }
+  if (typeof DirectorSystem.applyDeceptionAction === 'function') {
+    return DirectorSystem.applyDeceptionAction(state, args);
+  }
+  const target = findActor(state, args.actor || args.actorId);
+  if (!target) {
+    throw new Error(`找不到角色：${args.actor || args.actorId || '未指定'}`);
+  }
+  const subAction = String(args.subAction || 'set').trim();
+  if (subAction === 'clear') {
+    target.deception = {
+      ...(target.deception || {}),
+      active: false,
+      exposedAspects: { items: true, stats: true, allegiance: true },
+    };
+    return { actor: target.name, summary: `已清除「${target.name}」的面板伪装。` };
+  }
+  if (subAction === 'trigger_betrayal') {
+    const ecoMode = (state.directorConfig && state.directorConfig.partyEcology) || 'pure-coop';
+    if (ecoMode === 'pure-coop') {
+      throw new Error('当前为「纯粹合作探求」队伍生态，禁止触发高信赖反目背叛。');
+    }
+    target.faction = 'hostile';
+    target.factionRevealed = true;
+    target.lifeStatus = 'turned_hostile';
+    target.lifeStatusLabel = '反目敌对';
+    if (target.deception) {
+      target.deception.exposedAspects = { items: true, stats: true, allegiance: true };
+    }
+    return { actor: target.name, summary: `🗡️ 突发高信赖反目！「${target.name}」亮出真实立场并转向敌对！` };
+  }
+  const prev = target.deception && typeof target.deception === 'object' ? target.deception : {};
+  target.deception = {
+    active: true,
+    deceptionDc: Number.isFinite(Number(args.deceptionDc)) ? Math.max(8, Math.min(25, Math.trunc(Number(args.deceptionDc)))) : (prev.deceptionDc || 14),
+    canBetrayAtHighTrust: typeof args.canBetrayAtHighTrust === 'boolean' ? args.canBetrayAtHighTrust : Boolean(prev.canBetrayAtHighTrust),
+    ...(args.betrayalCondition ? { betrayalCondition: String(args.betrayalCondition) } : {}),
+    ...(args.fakeRole ? { fakeRole: String(args.fakeRole) } : {}),
+    ...(args.fakeAttributes && typeof args.fakeAttributes === 'object' ? { fakeAttributes: args.fakeAttributes } : {}),
+    ...(args.fakeHp !== undefined ? { fakeHp: Number(args.fakeHp) } : {}),
+    ...(args.fakeMaxHp !== undefined ? { fakeMaxHp: Number(args.fakeMaxHp) } : {}),
+    hiddenItems: Array.isArray(args.hiddenItems) ? args.hiddenItems.map(String) : (prev.hiddenItems || []),
+    plantedFakeItems: Array.isArray(args.plantedFakeItems) ? args.plantedFakeItems.map(String) : (prev.plantedFakeItems || []),
+    exposedAspects: prev.exposedAspects || { items: false, stats: false, allegiance: false },
+  };
+  return { actor: target.name, summary: `🎭 已为「${target.name}」设置面板伪装/藏匿底牌（识破 DC ${target.deception.deceptionDc}）。` };
+}
+
+export function verifyCompanionSheetState(state, args = {}) {
+  if (typeof DirectorSystem.verifyCompanionSheet === 'function') {
+    return DirectorSystem.verifyCompanionSheet(state, args);
+  }
+  const target = findActor(state, args.actorId || args.actor);
+  if (!target) {
+    const err = new Error('找不到要查验的同伴。');
+    err.code = 'ACTOR_NOT_FOUND';
+    throw err;
+  }
+  const aspect = ['items', 'stats', 'allegiance'].includes(args.aspect) ? args.aspect : 'items';
+  const dec = target.deception && typeof target.deception === 'object' ? target.deception : null;
+  const dc = (dec && Number(dec.deceptionDc)) || 13;
+  const d20 = randomInt(1, 21);
+  const tree = state.skillTree || {};
+  const skBonus = args.skillId && tree[args.skillId] ? (Number(tree[args.skillId].level) || 0) : 2;
+  const total = d20 + skBonus + 2;
+  const success = d20 === 20 || (d20 !== 1 && total >= dc);
+  const roll = { d20, bonus: skBonus + 2, total, dc, success, detail: `1d20(${d20}) + ${skBonus + 2} = ${total} vs DC ${dc}` };
+
+  if (!success) {
+    if (d20 === 1 && target.relationship) {
+      target.relationship.trust = Math.max(0, (Number(target.relationship.trust) || 0) - 4);
+    }
+    return {
+      ok: true,
+      roll,
+      aspect,
+      actorId: target.id,
+      actorName: target.name,
+      verdict: 'inconclusive',
+      message: `对方滴水不漏，本次查验未能确认「${target.name}」的真伪（${roll.detail}）。`,
+      findings: [],
+    };
+  }
+
+  const hasFakeOnAspect = Boolean(
+    dec && dec.active && (
+      (aspect === 'items' && ((dec.hiddenItems && dec.hiddenItems.length > 0) || (dec.plantedFakeItems && dec.plantedFakeItems.length > 0)))
+      || (aspect === 'stats' && (dec.fakeAttributes || dec.fakeHp !== undefined))
+      || (aspect === 'allegiance' && (target.faction === 'undercover-traitor' || target.faction === 'hostile' || dec.canBetrayAtHighTrust))
+    ),
+  );
+
+  if (hasFakeOnAspect) {
+    if (!dec.exposedAspects) dec.exposedAspects = {};
+    dec.exposedAspects[aspect] = true;
+    const findings = [];
+    if (aspect === 'items') {
+      if (dec.hiddenItems && dec.hiddenItems.length) findings.push(`暗中藏匿了：${dec.hiddenItems.join('、')}`);
+      if (dec.plantedFakeItems && dec.plantedFakeItems.length) findings.push(`伪造摆设：${dec.plantedFakeItems.join('、')}`);
+    } else if (aspect === 'stats') {
+      findings.push('其对外展示的属性或生命数据存在刻意隐瞒/伪装，真实底细已暴露！');
+    } else {
+      target.factionRevealed = true;
+      findings.push(`真实立场暴露：${target.faction}！`);
+    }
+    if (!Array.isArray(state.clues)) state.clues = [];
+    state.clues.push({
+      id: `clue-verify-${Date.now().toString(36)}`,
+      title: `💥 识破「${target.name}」的伪装`,
+      detail: findings.join('；'),
+      status: '关键证据',
+      foundAt: (state.scene && state.scene.title) || '面板技能查验',
+      time: nowIso(),
+    });
+    return {
+      ok: true,
+      roll,
+      aspect,
+      actorId: target.id,
+      actorName: target.name,
+      verdict: 'deception_exposed',
+      findings,
+      message: `💥 识破伪装！「${target.name}」隐瞒了真相：${findings.join('；')}`,
+      promptForGm: `【技能验真 · 识破伪装】玩家刚刚对「${target.name}」发起「${aspect}」技能查验并大获成功（${roll.detail}），当场识破：${findings.join('；')}。请呈现对峙反应！`,
+    };
+  }
+
+  if (!target.verifiedAspects || typeof target.verifiedAspects !== 'object') target.verifiedAspects = {};
+  target.verifiedAspects[aspect] = true;
+  return {
+    ok: true,
+    roll,
+    aspect,
+    actorId: target.id,
+    actorName: target.name,
+    verdict: 'verified_genuine',
+    findings: ['信息真实可信，未发现伪造或藏私痕迹。'],
+    message: `✅ 已验真！「${target.name}」在该维度未发现伪造或藏私（${roll.detail}）。`,
+  };
+}
+
+export function registerCustomEventState(state, spec = {}) {
+  if (typeof DirectorSystem.registerCustomEvent === 'function') {
+    return DirectorSystem.registerCustomEvent(state, spec);
+  }
+  if (!Array.isArray(state.customEventPool)) state.customEventPool = [];
+  const evt = {
+    id: String(spec.id || `custom-ev-${Date.now().toString(36)}`),
+    category: String(spec.category || 'twist'),
+    title: String(spec.title || '动态剧情突发事件').trim().slice(0, 80),
+    hook: String(spec.hook || spec.text || '').trim().slice(0, 500),
+    suggestedImpact: String(spec.suggestedImpact || '由主持人按当下局势裁定检定与后果。').trim().slice(0, 300),
+    createdAt: nowIso(),
+  };
+  state.customEventPool.push(evt);
+  return { event: evt, totalCustomEvents: state.customEventPool.length, summary: `✨ 已向随机事件池登记自定义事件：《${evt.title}》` };
+}
+
+export async function resolvePokerDuelState(state, args = {}) {
+  const tw = await ensureTraitsWerewolfLoaded();
+  let res;
+  if (tw && typeof tw.resolvePokerDuelCheck === 'function') {
+    res = tw.resolvePokerDuelCheck(state, args);
+  } else {
+    const pDraw = drawPoker(state, Number(args.handSize) === 3 ? 3 : 5);
+    const pEval = evaluatePokerHand(pDraw.drawn || []);
+    const oppTarget = args.opponentDifficulty === 'hard' ? 4 : (args.opponentDifficulty === 'easy' ? 1 : 2);
+    const pRankVal = Number(pEval && pEval.rankScore) || 1;
+    const win = pRankVal >= oppTarget;
+    res = {
+      playerHand: pDraw.drawn || [],
+      opponentHand: [],
+      playerRank: pEval,
+      opponentRank: { comboLabel: args.opponentDifficulty === 'hard' ? '强敌暗牌' : '庄家手牌' },
+      outcomeTier: win ? 'success' : 'fail',
+      outcomeLabel: win ? '比牌胜出' : '比牌惜败',
+      summaryText: `🃏 扑克比手牌检定：玩家【${(pEval && pEval.comboLabel) || '高牌'}】→ ${win ? '胜出' : '落败'}`,
+      followupPrompt: `【玩家扑克比手牌检定结果】${(pEval && pEval.comboLabel) || '高牌'} → ${win ? '胜出' : '落败'}。请据此推进剧情！`,
+    };
+  }
+  const seq = getMaxSeq(state.rolls) + 1;
+  const rollRecord = {
+    id: `poker-duel-${seq}`,
+    seq,
+    checkMethod: 'poker_duel',
+    checkPhase: args.checkPhase || 'mid_exchange',
+    actor: (state.player && state.player.name) || '主角',
+    label: args.label || '扑克比手牌对抗',
+    total: res.playerRank && res.playerRank.rankScore ? res.playerRank.rankScore : (res.outcomeTier === 'success' || res.outcomeTier === 'crit-success' ? 20 : 8),
+    success: res.outcomeTier === 'success' || res.outcomeTier === 'crit-success' || res.outcomeTier === 'partial',
+    outcomeLabel: res.outcomeLabel,
+    detail: res.summaryText,
+    formulaText: res.summaryText,
+    followupPrompt: res.followupPrompt,
+    pokerDuel: res,
+    time: nowIso(),
+  };
+  if (!Array.isArray(state.rolls)) state.rolls = [];
+  state.rolls.push(rollRecord);
+  state.pendingRoll = null;
+  state.lastManualRoll = rollRecord;
+  return rollRecord;
 }
 
 function fallbackApplyWorldFramework(state, rawFramework = {}) {
@@ -434,6 +877,25 @@ function fallbackApplyWorldFramework(state, rawFramework = {}) {
   return state;
 }
 
+export function maybePersistYunjinUpgrade(statePath) {
+  if (!statePath || !fs.existsSync(statePath)) return false;
+  if (typeof WorldPresets.upgradeExistingYunjinSave !== 'function') return false;
+  try {
+    const diskState = readState(statePath);
+    if (!isUnupgradedYunjinSave(diskState)) return false;
+    const prevRev = Number.isInteger(diskState.revision) ? diskState.revision : 0;
+    const prevUpdatedAt = diskState.updatedAt;
+    WorldPresets.upgradeExistingYunjinSave(diskState);
+    hydrateCampaignState(diskState);
+    diskState.revision = prevRev;
+    if (prevUpdatedAt) diskState.updatedAt = prevUpdatedAt;
+    atomicWriteJson(statePath, diskState, { keepBackup: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function applyDynamicWorldFramework(state, rawFramework, options = {}) {
   const prevSpent = state && state.economy && Number.isFinite(Number(state.economy.totalSpent))
     ? Number(state.economy.totalSpent)
@@ -450,8 +912,8 @@ export function applyDynamicWorldFramework(state, rawFramework, options = {}) {
     ...(prevSpent === 0 && hasExplicitStartingBalance ? { resetBalance: true } : {}),
     ...options,
   };
-  if (typeof applyWorldFramework === 'function') {
-    applyWorldFramework(state, rawFramework, effectiveOptions);
+  if (typeof WorldPresets.applyWorldFramework === 'function') {
+    WorldPresets.applyWorldFramework(state, rawFramework, effectiveOptions);
   } else {
     fallbackApplyWorldFramework(state, rawFramework);
   }
@@ -471,9 +933,239 @@ export function applyDynamicWorldFramework(state, rawFramework, options = {}) {
   return state;
 }
 
-/* -------------------------------------------------------------------------- */
-/* 存档读写                                                                     */
-/* -------------------------------------------------------------------------- */
+const MAX_SCENE_SNAPSHOTS = 12;
+
+export function getSceneSnapshotsPath(statePath) {
+  return `${statePath}.snapshots.json`;
+}
+
+function readSceneSnapshots(statePath) {
+  const snapFile = getSceneSnapshotsPath(statePath);
+  if (!fs.existsSync(snapFile)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSceneSnapshots(statePath, list) {
+  const snapFile = getSceneSnapshotsPath(statePath);
+  atomicWriteJson(snapFile, list.slice(-MAX_SCENE_SNAPSHOTS), { keepBackup: false });
+}
+
+export function pushSceneSnapshot(statePath, currentState, reason = 'scene') {
+  if (!statePath || !currentState || typeof currentState !== 'object') return;
+  try {
+    const clean = JSON.parse(JSON.stringify(currentState));
+    delete clean.pendingChoice;
+    clean.pendingRoll = null;
+    if (clean.lastManualRoll && clean.lastManualRoll._rollContext) {
+      delete clean.lastManualRoll._rollContext;
+    }
+    const list = readSceneSnapshots(statePath);
+    const top = list.length > 0 ? list[list.length - 1] : null;
+    const topScene = (top && top.state && top.state.scene) || {};
+    const curScene = clean.scene || {};
+    const topChoicesLen = Array.isArray(top && top.state && top.state.choiceHistory) ? top.state.choiceHistory.length : -1;
+    const curChoicesLen = Array.isArray(clean.choiceHistory) ? clean.choiceHistory.length : 0;
+    const isDuplicate = Boolean(
+      top
+      && topScene.id === curScene.id
+      && topScene.title === curScene.title
+      && topScene.context === curScene.context
+      && topChoicesLen === curChoicesLen,
+    );
+    if (!isDuplicate) {
+      list.push({
+        reason,
+        savedAt: nowIso(),
+        revision: clean.revision || 0,
+        state: clean,
+      });
+      writeSceneSnapshots(statePath, list);
+    }
+  } catch {
+    // 快照写入失败不阻断主存档写入
+  }
+}
+
+export function manageSceneState(statePath, args = {}) {
+  const subAction = typeof args.subAction === 'string' ? args.subAction.trim() : '';
+  const state = readState(statePath);
+  hydrateCampaignState(state);
+
+  if (subAction === 'rollback-scene') {
+    const snaps = readSceneSnapshots(statePath);
+    while (snaps.length > 0) {
+      const candidate = snaps.pop();
+      if (!candidate || !candidate.state || typeof candidate.state !== 'object') continue;
+      const candScene = candidate.state.scene || {};
+      const curScene = state.scene || {};
+      const sameUnchosenScene = !state.pendingChoice
+        && candScene.id === curScene.id
+        && candScene.title === curScene.title
+        && candScene.context === curScene.context
+        && JSON.stringify(candScene.choices || []) === JSON.stringify(curScene.choices || []);
+      if (sameUnchosenScene && snaps.length > 0) {
+        continue;
+      }
+      writeSceneSnapshots(statePath, snaps);
+      const restored = hydrateCampaignState(candidate.state);
+      delete restored.pendingChoice;
+      restored.pendingRoll = null;
+      restored.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1;
+      restored.updatedAt = nowIso();
+      atomicWriteJson(statePath, restored, { keepBackup: false });
+      return {
+        subAction: 'rollback-scene',
+        source: 'snapshots',
+        revision: restored.revision,
+        summary: `已撤回至上一拍场景：「${(restored.scene && restored.scene.title) || '上一幕'}」`,
+        state: restored,
+      };
+    }
+
+    const bakPath = `${statePath}.bak`;
+    if (fs.existsSync(bakPath)) {
+      let bakState = null;
+      try {
+        bakState = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+      } catch {
+        bakState = null;
+      }
+      if (bakState && typeof bakState === 'object' && !Array.isArray(bakState)) {
+        const restored = hydrateCampaignState(bakState);
+        delete restored.pendingChoice;
+        restored.pendingRoll = null;
+        restored.revision = Math.max(Number(state.revision) || 0, Number(restored.revision) || 0) + 1;
+        restored.updatedAt = nowIso();
+        atomicWriteJson(statePath, restored, { keepBackup: false });
+        try { fs.unlinkSync(bakPath); } catch { /* ignore */ }
+        return {
+          subAction: 'rollback-scene',
+          source: 'bak',
+          revision: restored.revision,
+          summary: `已从备份撤回场景：「${(restored.scene && restored.scene.title) || '上一拍'}」`,
+          state: restored,
+        };
+      }
+    }
+
+    if (state.pendingChoice || (Array.isArray(state.choiceHistory) && state.choiceHistory.length > 0)) {
+      delete state.pendingChoice;
+      state.pendingRoll = null;
+      if (Array.isArray(state.choiceHistory) && state.choiceHistory.length > 0) {
+        const lastChoice = state.choiceHistory.pop();
+        if (lastChoice && state.scene && typeof state.scene === 'object') {
+          if (lastChoice.sceneTitle) state.scene.title = lastChoice.sceneTitle;
+          if (lastChoice.act) state.scene.act = lastChoice.act;
+          if (lastChoice.context) state.scene.context = lastChoice.context;
+        }
+      }
+      const next = writeState(statePath, state);
+      return {
+        subAction: 'rollback-scene',
+        source: 'choice-history',
+        revision: next.revision,
+        summary: `已撤回最近一次行动点选，回到「${(next.scene && next.scene.title) || '当前场景'}」`,
+        state: next,
+      };
+    }
+
+    const noSnap = new Error('当前已是最初状态，没有可撤回的上一幕场景。');
+    noSnap.code = 'NO_SCENE_SNAPSHOT';
+    throw noSnap;
+  }
+
+  if (subAction === 'delete-log') {
+    const list = Array.isArray(state.log) ? state.log : [];
+    const beforeLen = list.length;
+    const targetSeq = args.seq !== undefined && args.seq !== null ? Number(args.seq) : NaN;
+    const targetTitle = typeof args.title === 'string' ? args.title.trim() : '';
+    state.log = list.filter((entry) => {
+      if (!entry) return false;
+      if (Number.isFinite(targetSeq) && Number(entry.seq) === targetSeq) return false;
+      if (!Number.isFinite(targetSeq) && targetTitle && entry.title === targetTitle) return false;
+      return true;
+    });
+    if (state.log.length === beforeLen) {
+      const err = new Error('找不到要删除的战报记录。');
+      err.code = 'ENTRY_NOT_FOUND';
+      throw err;
+    }
+    const next = writeState(statePath, state);
+    return {
+      subAction,
+      deletedCount: beforeLen - next.log.length,
+      revision: next.revision,
+      summary: '已删除该条战报记录。',
+      state: next,
+    };
+  }
+
+  if (subAction === 'delete-choice') {
+    const list = Array.isArray(state.choiceHistory) ? state.choiceHistory : [];
+    const beforeLen = list.length;
+    const targetId = typeof args.id === 'string' ? args.id.trim() : '';
+    const targetSeq = args.seq !== undefined && args.seq !== null ? Number(args.seq) : NaN;
+    state.choiceHistory = list.filter((entry) => {
+      if (!entry) return false;
+      if (targetId && entry.id === targetId) return false;
+      if (Number.isFinite(targetSeq) && Number(entry.seq) === targetSeq) return false;
+      return true;
+    });
+    if (state.pendingChoice) {
+      if ((targetId && state.pendingChoice.id === targetId) || (Number.isFinite(targetSeq) && Number(state.pendingChoice.seq) === targetSeq)) {
+        delete state.pendingChoice;
+      }
+    }
+    if (state.choiceHistory.length === beforeLen) {
+      const err = new Error('找不到要删除的选择记录。');
+      err.code = 'ENTRY_NOT_FOUND';
+      throw err;
+    }
+    const next = writeState(statePath, state);
+    return {
+      subAction,
+      deletedCount: beforeLen - next.choiceHistory.length,
+      revision: next.revision,
+      summary: '已删除该条选择记录。',
+      state: next,
+    };
+  }
+
+  if (subAction === 'delete-clue') {
+    const list = Array.isArray(state.clues) ? state.clues : [];
+    const beforeLen = list.length;
+    const targetId = typeof args.id === 'string' ? args.id.trim() : '';
+    const targetTitle = typeof args.title === 'string' ? args.title.trim() : '';
+    state.clues = list.filter((clue) => {
+      if (!clue) return false;
+      if (targetId && clue.id === targetId) return false;
+      if (targetTitle && clue.title === targetTitle) return false;
+      return true;
+    });
+    if (state.clues.length === beforeLen) {
+      const err = new Error('找不到要删除的线索。');
+      err.code = 'ENTRY_NOT_FOUND';
+      throw err;
+    }
+    const next = writeState(statePath, state);
+    return {
+      subAction,
+      deletedCount: beforeLen - next.clues.length,
+      revision: next.revision,
+      summary: '已从线索簿移除该条线索。',
+      state: next,
+    };
+  }
+
+  const invalid = new Error(`不支持的场景/记录管理动作：${subAction}（可选：rollback-scene、delete-log、delete-choice、delete-clue）`);
+  invalid.code = 'INVALID_SCENE_MANAGE_ACTION';
+  throw invalid;
+}
 
 export function readState(statePath) {
   let raw;
@@ -1081,6 +1773,9 @@ export function applyUpdate(statePath, args = {}) {
     message = `已记入战报 #${seq}。`;
     extra = { logSeq: seq };
   } else if (action === 'scene') {
+    if (state.scene && (state.scene.title || (Array.isArray(state.scene.choices) && state.scene.choices.length > 0))) {
+      pushSceneSnapshot(statePath, state, 'before-scene');
+    }
     const prevAct = state.scene && state.scene.act ? state.scene.act : '';
     const scene = state.scene && typeof state.scene === 'object' ? state.scene : {};
     if (args.id !== undefined) scene.id = String(args.id);
@@ -1128,6 +1823,37 @@ export function applyUpdate(statePath, args = {}) {
       scene.partyBeats = normalizePartyBeats(args.partyBeats, state);
     } else if (!args.keepPartyBeats) {
       scene.partyBeats = [];
+    }
+    const wmForScene = getWorldMapSync();
+    if (Array.isArray(args.offscreenNarratives)) {
+      if (wmForScene && typeof wmForScene.normalizeOffscreenNarratives === 'function') {
+        scene.offscreenNarratives = wmForScene.normalizeOffscreenNarratives(args.offscreenNarratives, state);
+      } else {
+        scene.offscreenNarratives = args.offscreenNarratives
+          .filter((item) => item && typeof item === 'object' && (item.narration || item.text))
+          .map((item) => ({
+            locationId: String(item.locationId || ''),
+            locationName: String(item.locationName || '另一处地点'),
+            actorIds: Array.isArray(item.actorIds) ? item.actorIds.map(String) : [],
+            actorNames: Array.isArray(item.actorNames) ? item.actorNames.map(String) : [],
+            activityTag: String(item.activityTag || '平行动态'),
+            narration: String(item.narration || item.text || '').trim(),
+            ...(item.clueOrImpact ? { clueOrImpact: String(item.clueOrImpact) } : {}),
+          }));
+      }
+    } else if (wmForScene && typeof wmForScene.simulateOffscreenCompanions === 'function' && state.worldMap) {
+      try {
+        const sim = wmForScene.simulateOffscreenCompanions(state);
+        if (Array.isArray(sim) && sim.length > 0) {
+          scene.offscreenNarratives = sim;
+        } else if (!args.keepOffscreenNarratives) {
+          scene.offscreenNarratives = [];
+        }
+      } catch {
+        // ignore offscreen simulation error
+      }
+    } else if (!args.keepOffscreenNarratives) {
+      scene.offscreenNarratives = [];
     }
 
     state.scene = scene;
@@ -1246,6 +1972,52 @@ export function applyUpdate(statePath, args = {}) {
       shopCount: state.shop.stock.length,
       skillCount: Object.keys(state.skillTree).length,
     };
+  } else if (action === 'squad_split') {
+    const splitRes = applySquadSplitState(state, args);
+    message = splitRes.summary || '分队/阵营拓扑已更新。';
+    extra = { squadTopology: splitRes.squadTopology };
+  } else if (action === 'deception') {
+    const decRes = applyDeceptionState(state, args);
+    message = decRes.summary || '角色伪装状态已更新。';
+    extra = { deception: decRes };
+  } else if (action === 'register_event') {
+    const evRes = registerCustomEventState(state, args);
+    message = evRes.summary || '自定义事件已登记。';
+    extra = { customEvent: evRes.event || evRes };
+  } else if (action === 'social_skill') {
+    const tw = getTraitsWerewolfSync();
+    const sub = String(args.subAction || 'use_skill').trim();
+    if (tw && sub === 'assign_roles' && typeof tw.assignSocialRoles === 'function') {
+      const assigned = tw.assignSocialRoles(state, args.roleMap || args.roles || 'auto');
+      message = '🐺 已完成本局心理博弈/狼人杀身份牌暗中分配。';
+      extra = { socialRoles: assigned };
+    } else if (tw && sub === 'vote' && typeof tw.castSocialVote === 'function') {
+      const voted = tw.castSocialVote(state, args.votes || {});
+      message = (voted && voted.summary) || '🗳️ 已完成本轮阵营投票结算。';
+      extra = { voteResult: voted };
+    } else if (tw && typeof tw.useWerewolfSkill === 'function') {
+      const used = tw.useWerewolfSkill(state, {
+        actorId: args.actorId || args.actor || 'pc',
+        skillId: args.skillId || args.skill,
+        targetActorId: args.targetActorId || args.target,
+        secondaryTargetId: args.secondaryTargetId,
+        elixirMode: args.elixirMode,
+      });
+      message = (used && (used.narrativePrompt || used.summary || used.verdict)) || '🐺 已发动身份技能。';
+      extra = { socialSkillResult: used };
+    } else {
+      throw new Error('心理博弈/身份技能引擎尚未就绪，请稍后再试。');
+    }
+  } else if (action === 'map_action') {
+    const wm = getWorldMapSync();
+    if (!wm) {
+      throw new Error('大世界地图引擎（world-map.js）尚未就绪。');
+    }
+    wm.ensureWorldMap(state);
+    const sub = String(args.subAction || 'travel').trim();
+    const res = executeWorldMapActionSync(wm, state, sub, args);
+    message = res.summary || '世界地图状态已更新。';
+    extra = { mapResult: res };
   } else if (action === 'director') {
     if (typeof args.presetId === 'string' && args.presetId.trim()) {
       state.directorConfig = applyDirectorPreset(state.directorConfig, args.presetId.trim());
@@ -1287,7 +2059,7 @@ export function applyUpdate(statePath, args = {}) {
     message = `本话已标记为完结，并点亮结局图鉴【${unlockInfo.unlockedKey}】（已收集 ${unlockInfo.unlockedCount}/${unlockInfo.totalEndings}）。`;
     extra = { endingUnlocked: unlockInfo };
   } else {
-    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、reveal、blueprint、economy、forge_world、director、ending。`);
+    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、reveal、blueprint、economy、forge_world、squad_split、deception、register_event、social_skill、map_action、director、ending。`);
   }
 
   const next = writeState(statePath, state);
@@ -1350,6 +2122,7 @@ export function recordChoice(statePath, input = {}) {
     empty.code = 'CHOICE_EMPTY';
     throw empty;
   }
+  pushSceneSnapshot(statePath, state, 'before-choice');
   if (!Array.isArray(state.choiceHistory)) state.choiceHistory = [];
   const seq = getMaxSeq(state.choiceHistory) + 1;
   const selected = indexes.map((index) => ({ index: index + 1, text: choices[index] }));
@@ -1562,6 +2335,28 @@ export function buildStatus(statePath, args = {}) {
   if (view === 'choices') return JSON.stringify(state.choiceHistory ?? [], null, 2);
   if (view === 'full') return JSON.stringify(state, null, 2);
   throw new Error(`view 只能是 overview、player、party、gm_secrets、director、economy、skills、blueprint、clues、log、rolls、choices、full。收到：${view}`);
+}
+
+export function executeWorldMapActionSync(wm, state, subAction, args = {}) {
+  wm.ensureWorldMap(state);
+  const sub = String(subAction || 'travel').trim().toLowerCase().replace(/-/g, '_');
+  if (typeof wm.applyWorldMapAction === 'function') {
+    return wm.applyWorldMapAction(state, {
+      ...args,
+      subAction: sub,
+      destinationId: args.destinationId || args.locationId,
+      locationId: args.locationId || args.destinationId,
+      targetActorId: args.targetActorId || args.actorId,
+      realmId: args.realmId || (sub === 'travel_realm' ? args.destinationId : undefined),
+    });
+  }
+  if (sub === 'travel') {
+    return wm.travelToLocation(state, {
+      destinationId: args.destinationId || args.locationId,
+      bringExpedition: args.bringExpedition !== false,
+    });
+  }
+  throw new Error(`不支持的地图操作：${subAction}`);
 }
 
 export {

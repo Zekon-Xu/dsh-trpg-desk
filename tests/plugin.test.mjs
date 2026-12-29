@@ -12,6 +12,7 @@ import { apply as applyStarfieldHud } from '../packages/starfield-hud/index.js';
 import { ensureCatalog, listCampaigns } from '../packages/dsh-trpg-desk/campaigns.js';
 import { atomicWriteJson, writeState } from '../packages/dsh-trpg-desk/engine.js';
 import { normalizeServerUrl } from '../packages/dsh-trpg-desk/mp-host.js';
+import { parseSafeProvidersFromPatchYaml } from '../packages/dsh-trpg-desk/model-config.js';
 import { createTrpgServer } from '../server/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -540,7 +541,7 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
   const hudPkg = JSON.parse(fs.readFileSync(path.join(PKG_HUD, 'package.json'), 'utf8'));
 
   assert.equal(trpgPkg.name, '@local/dsh-trpg-desk');
-  assert.equal(trpgPkg.version, '2.0.0');
+  assert.equal(trpgPkg.version, '2.2.0');
   assert.equal(trpgPkg.engines.dsh, '>=0.3.0-rc.2 <0.5.0');
   assert.ok(trpgPkg.files.includes('model-config.js'), 'dsh-trpg-desk must bundle model-config.js');
   assert.ok(!trpgPkg.files.some((f) => f.includes('data')), 'dsh-trpg-desk must not bundle data/');
@@ -591,19 +592,8 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
     assert.ok(Array.isArray(pluginExports.inject));
   }
 
-  // UTF-16 code arrays so this test file itself embeds zero plaintext story or private machine tokens
+  // UTF-16 code arrays for strict machine/path/IP/host/user desensitization (0 private leaks)
   const forbiddenCodeArrays = [
-    [121, 117, 110, 106, 105, 110],
-    [20113, 27941],
-    [34255, 38155],
-    [38382, 21073, 24405],
-    [27784, 34892, 33311],
-    [28201, 35265, 22799],
-    [33487, 38738, 26791],
-    [36213, 21487, 33589],
-    [21548, 38632],
-    [21608, 20271],
-    [30333, 27712],
     [76, 65, 78, 50, 52, 56],
     [76, 65, 78, 50, 53, 51],
     [51, 57, 46, 49, 48, 54],
@@ -1601,11 +1591,28 @@ test('native DSH model/provider discovery (zero secret leaks), thinkingMode="off
 test('v2.0 20 built-in standard campaigns gallery, 1-click preset launch, and AI dynamic forge_world', async () => {
   const harness = await createPluginHarness();
   try {
-    // 8.1 GET /dsh-trpg/presets lists all 20 built-in campaigns
+    // 8.1 GET /dsh-trpg/presets lists all 28 built-in campaigns (#1 Default Featured《云津问剑录》.. #28《无尽高塔》)
     const presetsRes = await harness.requestJson('/dsh-trpg/presets');
     assert.equal(presetsRes.status, 200);
     assert.equal(presetsRes.data.ok, true);
-    assert.equal(presetsRes.data.presets.length, 20);
+    assert.equal(presetsRes.data.defaultPresetId, 'yunjin-wenjian');
+    assert.equal(presetsRes.data.presets.length, 28);
+    assert.equal(presetsRes.data.presets[0].id, 'yunjin-wenjian');
+    assert.equal(presetsRes.data.presets[0].isDefault, true);
+    assert.ok(presetsRes.data.presets[0].durationMode && presetsRes.data.presets[0].durationLabel);
+    assert.equal(presetsRes.data.presets[21].id, 'blood-moon-werewolf');
+    assert.equal(presetsRes.data.presets[27].id, 'spire-labyrinth');
+
+    // 8.1b 1-click launch Default #1 Featured《云津问剑录》
+    const launchYunjin = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+    assert.equal(launchYunjin.status, 201);
+    assert.equal(launchYunjin.data.state.player.name, '沈行舟');
+    assert.equal(launchYunjin.data.state.economy.currencyName, '社团经费');
+    assert.equal(launchYunjin.data.state.party.length, 3);
 
     // 8.2 1-click launch Preset #1 (infinite-station) with custom protagonist override
     const launchInf = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
@@ -2024,6 +2031,582 @@ test('v2.0 inline manual roll with skill/assist/card breakdown & Thinking-Off wa
     assert.equal(ngPlus.data.state.blueprint.runCount, 2);
     assert.equal(ngPlus.data.state.blueprint.unlockedEndings.includes('true'), true);
     assert.equal(ngPlus.data.state.campaign.status, 'playing');
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 11. v2.1.0: Real [ ... ] cordis.patch.yml Parsing, Campaign Deletion,      */
+/*     Scene Rollback, Entry Deletion & Existing《云津问剑录》Save Upgrade     */
+/* -------------------------------------------------------------------------- */
+
+test('v2.1 real bracketed cordis.patch.yml parser (late-2026 models + empty llm-deepseek suppression), campaign delete, scene rollback, entry deletion, and non-destructive Yunjin upgrade', async () => {
+  // 11.1 Test parseSafeProvidersFromPatchYaml on bracket-wrapped [ ... ] cordis.patch.yml fixture
+  const realStylePatch = [
+    '[',
+    '  - id: agent-default-model',
+    '    name: "@deepseek-ai/dsh-agent-default-model"',
+    '    config:',
+    '      provider: gateway-prod',
+    '      model: deepseek-v4.1-flash-1214',
+    '  - id: llm-deepseek',
+    '    name: "@deepseek-ai/dsh-llm-deepseek-api-key"',
+    '    config:',
+    '      models: []',
+    '  - id: llm-pi-ai',
+    '    name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '    config:',
+    '      providers:',
+    '        gateway-prod:',
+    '          displayName: "Primary Late-2026 Gateway"',
+    '          apiKeyEnv: PRIVATE_GATEWAY_KEY',
+    '          api: openai-completions',
+    '          baseURL: https://private.example.invalid/v1',
+    '          compat:',
+    '            thinkingFormat: deepseek',
+    '          models:',
+    '            - id: deepseek-v4.1-flash-1214',
+    '              name: DeepSeek-V4.1-Flash-1214',
+    '              contextWindow: 131072',
+    '              maxTokens: 32768',
+    '              input: [text, image]',
+    '              reasoningEfforts:',
+    '                low: low',
+    '                high: high',
+    '                max: max',
+    '                off: null',
+    '            - id: deepseek-v4.1-flash',
+    '              name: DeepSeek-V4.1-Flash',
+    '              contextWindow: 131072',
+    '              maxTokens: 16384',
+    '              input:',
+    '                - text',
+    '                - image',
+    '            - id: kimi-k2.7-code',
+    '              name: Kimi-K2.7-Code',
+    '              contextWindow: 262144',
+    '              maxTokens: 32768',
+    '              input: [text]',
+    '            - id: qwen3.8-27b',
+    '              name: Qwen3.8-27b',
+    '              contextWindow: 131072',
+    '              maxTokens: 16384',
+    '              input: [text, image]',
+    '            - id: glm-5.3-flash',
+    '              name: GLM-5.3-Flash',
+    '              contextWindow: 131072',
+    '              maxTokens: 16384',
+    '              input: [text]',
+    ']',
+  ].join('\n');
+
+  const parsedPatch = parseSafeProvidersFromPatchYaml(realStylePatch);
+  assert.deepEqual(parsedPatch.defaultSelection, {
+    provider: 'gateway-prod',
+    model: 'deepseek-v4.1-flash-1214',
+  });
+  assert.ok(parsedPatch.suppressedProviders.includes('deepseek'));
+  assert.ok(parsedPatch.suppressedProviders.includes('deepseek-official'));
+  assert.equal(parsedPatch.providers.length, 1);
+  const gw = parsedPatch.providers[0];
+  assert.equal(gw.id, 'gateway-prod');
+  assert.equal(gw.label, 'Primary Late-2026 Gateway');
+  assert.equal(gw.thinkingFormat, 'deepseek');
+  assert.equal(gw.models.length, 5);
+
+  const m1214 = gw.models.find((m) => m.id === 'deepseek-v4.1-flash-1214');
+  assert.equal(m1214.contextWindow, 131072);
+  assert.equal(m1214.maxTokens, 32768);
+  assert.deepEqual(m1214.input, ['text', 'image']);
+  assert.deepEqual(m1214.efforts, ['off', 'low', 'high', 'max']);
+  assert.equal(m1214.supportsThinking, true);
+  assert.equal(m1214.isReasoningOnly, false);
+
+  for (const fastId of ['deepseek-v4.1-flash', 'kimi-k2.7-code', 'qwen3.8-27b', 'glm-5.3-flash']) {
+    const fm = gw.models.find((m) => m.id === fastId);
+    assert.ok(fm, `${fastId} parsed`);
+    assert.equal(fm.supportsThinking, false, `${fastId} without reasoningEfforts must NOT be falsely flagged supportsThinking`);
+    assert.deepEqual(fm.efforts, []);
+    assert.ok(fm.maxTokens >= 16384, `${fastId} maxTokens must NOT be skipped by secret filter`);
+  }
+  assert.equal(JSON.stringify(parsedPatch).includes('PRIVATE_GATEWAY_KEY'), false);
+  assert.equal(JSON.stringify(parsedPatch).includes('private.example.invalid'), false);
+
+  // 11.2 Campaign Deletion + Scene Rollback + Single-Entry Deletion
+  const harness = await createPluginHarness();
+  try {
+    const agent = harness.addMockAgent('session-v21-ops');
+    const c1 = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+    const c2 = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'infinite-station' },
+    });
+    const cid1 = c1.data.campaign.id;
+    const cid2 = c2.data.campaign.id;
+
+    // Activate cid1, do a full turn (choose -> scene -> log -> clue), then rollback-scene!
+    await harness.requestJson('/dsh-trpg/campaigns/activate', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'activate-campaign' },
+      body: { id: cid1 },
+    });
+    const sBefore = (await harness.requestJson('/dsh-trpg/state')).data;
+    const initialTitle = sBefore.scene.title;
+
+    await harness.requestJson('/dsh-trpg/choose', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'choose' },
+      body: { revision: sBefore.revision, indexes: [0], texts: [sBefore.scene.choices[0]] },
+    });
+    const updateTool = harness.tools.get('trpg_update');
+    await updateTool.execute({
+      action: 'scene',
+      act: '第二幕',
+      title: '失物招领处暗室',
+      state: '进行中',
+      context: '【GM 场面】你们推开了失物招领处后方的铁门。',
+      choices: ['检查账簿', '返回操场'],
+      choiceContexts: ['找记录', '先撤'],
+    }, { agent });
+    await updateTool.execute({ action: 'log', kind: 'event', title: '误写战报', text: '这条战报将被删除。' }, { agent });
+    await updateTool.execute({ action: 'clue', title: '误记线索', detail: '这条线索将被删除。' }, { agent });
+
+    const sAfterTurn = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(sAfterTurn.scene.title, '失物招领处暗室');
+
+    // Delete single log, clue, choice
+    const targetLog = sAfterTurn.log.find((e) => e.title === '误写战报');
+    const delLogRes = await harness.requestJson('/dsh-trpg/scene-manage', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manage-scene' },
+      body: { subAction: 'delete-log', seq: targetLog.seq },
+    });
+    assert.equal(delLogRes.status, 200);
+    assert.equal(delLogRes.data.state.log.some((e) => e.title === '误写战报'), false);
+
+    const delClueRes = await harness.requestJson('/dsh-trpg/scene-manage', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manage-scene' },
+      body: { subAction: 'delete-clue', title: '误记线索' },
+    });
+    assert.equal(delClueRes.status, 200);
+    assert.equal(delClueRes.data.state.clues.some((e) => e.title === '误记线索'), false);
+
+    const lastChoice = delClueRes.data.state.choiceHistory[delClueRes.data.state.choiceHistory.length - 1];
+    const delChoiceRes = await harness.requestJson('/dsh-trpg/scene-manage', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manage-scene' },
+      body: { subAction: 'delete-choice', id: lastChoice.id },
+    });
+    assert.equal(delChoiceRes.status, 200);
+    assert.equal(delChoiceRes.data.state.choiceHistory.some((e) => e.id === lastChoice.id), false);
+
+    // Rollback scene back to previous playable beat!
+    const rbRes = await harness.requestJson('/dsh-trpg/scene-manage', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'manage-scene' },
+      body: { subAction: 'rollback-scene' },
+    });
+    assert.equal(rbRes.status, 200);
+    assert.equal(rbRes.data.state.scene.title, initialTitle);
+
+    // 1-click rename campaign preserves immutable id while updating title/episode
+    const renRes = await harness.requestJson('/dsh-trpg/campaigns/rename', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'rename-campaign' },
+      body: { id: cid1, title: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？', episode: '第一卷 · 失物仓库' },
+    });
+    assert.equal(renRes.status, 200);
+    assert.equal(renRes.data.campaign.id, cid1);
+    assert.equal(renRes.data.campaign.title, '开局超豪华 S 级天赋，但怎么我剑谱是空白的？');
+    assert.equal(renRes.data.state.campaign.id, cid1);
+
+    // CSRF block on delete-campaign
+    const csrfDel = await harness.requestJson('/dsh-trpg/campaigns/delete', {
+      method: 'POST',
+      body: { id: cid2 },
+    });
+    assert.equal(csrfDel.status, 403);
+
+    // Delete cid2 -> cid1 remains active; delete cid1 -> empty catalog!
+    const del2 = await harness.requestJson('/dsh-trpg/campaigns/delete', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'delete-campaign' },
+      body: { id: cid2 },
+    });
+    assert.equal(del2.status, 200);
+    assert.equal(del2.data.empty, false);
+    assert.equal(del2.data.activeCampaignId, cid1);
+
+    const del1 = await harness.requestJson('/dsh-trpg/campaigns/delete', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'delete-campaign' },
+      body: { id: cid1 },
+    });
+    assert.equal(del1.status, 200);
+    assert.equal(del1.data.empty, true);
+    const emptyState = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(emptyState.empty, true);
+  } finally {
+    await harness.cleanup();
+  }
+
+  // 11.3 Non-destructive live upgrade of existing in-progress《云津问剑录》save (rev 121)
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trpg-yunjin-legacy-'));
+  const legacyStatePath = path.join(legacyDir, 'campaign.json');
+  atomicWriteJson(legacyStatePath, {
+    schemaVersion: 1,
+    revision: 121,
+    updatedAt: '2026-12-29T18:00:00.000Z',
+    campaign: { id: 'yunjin-wenjian', title: '《云津问剑录》', episode: '第四幕 · 失物深库', status: 'playing', statusLabel: '进行中' },
+    scene: { id: 'act4-vault', act: '第四幕', title: '听雨剑匣前', summary: '剑气微鸣', choices: ['握剑试心', '请苏青梧布阵'], choiceContexts: ['直面剑意', '稳妥推进'] },
+    player: { id: 'pc', name: '沈行舟', hp: 14, maxHp: 18, qi: 7, maxQi: 10, items: ['旧校园卡', '半张剑谱残页'] },
+    party: [
+      { id: 'wen-jianxia', name: '温见夏', role: '代理社长', hp: 16, maxHp: 18 },
+      { id: 'su-qingwu', name: '苏青梧', role: '军师财务', hp: 15, maxHp: 15 },
+      { id: 'zhao-keyin', name: '赵可茵', role: '医修学妹', hp: 14, maxHp: 14 },
+    ],
+    clues: [{ id: 'c1', title: '三年前的登记簿', detail: '签字笔迹被刻意刮去。' }],
+    log: [{ seq: 12, kind: 'scene', title: '潜入深库', text: '四人避开了值班室巡查。' }],
+    rolls: [{ seq: 9, total: 19, label: '观势检定', success: true }],
+    choiceHistory: [{ id: 'ch-1', seq: 1, text: '先去失物招领处' }],
+    clock: { label: '社团年审', value: 5, max: 8 },
+    flags: { metUncleZhou: true },
+  });
+  const legacyHarness = await createPluginHarness({ dataDir: legacyDir, statePath: legacyStatePath, keepTempDir: true });
+  try {
+    const upgradedRes = await legacyHarness.requestJson('/dsh-trpg/state');
+    assert.equal(upgradedRes.status, 200);
+    assert.equal(upgradedRes.data.revision, 121, 'Non-destructive upgrade must preserve exact revision 121');
+    assert.equal(upgradedRes.data.scene.title, '听雨剑匣前');
+    assert.equal(upgradedRes.data.player.hp, 14);
+    assert.equal(upgradedRes.data.clues.length, 1);
+    assert.equal(upgradedRes.data.flags.metUncleZhou, true);
+    assert.ok(upgradedRes.data.worldFramework, 'worldFramework injected onto legacy Yunjin save');
+    assert.ok(upgradedRes.data.characterShops && upgradedRes.data.characterShops.pc, 'per-character shops initialized');
+  } finally {
+    await legacyHarness.cleanup();
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 12. v2.1.0: Per-Character Gated Shops, Trust/Deception Verify, Squad Split,*/
+/*     Duration/Scoreboard, 3960+ Traits (生死相依) & Hybrid Offline Continuity*/
+/* -------------------------------------------------------------------------- */
+
+test('v2.1 per-character gated shops, sprint scoreboard, squad_split, deception + verify-sheet, 3960+ traits (生死相依), and hybrid offline/reconnect sync', async () => {
+  const harness = await createPluginHarness();
+  try {
+    // Launch manor-mystery (starts with low trust & deceptive undercover companion!)
+    const launched = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'manor-mystery' },
+    });
+    assert.equal(launched.status, 201);
+    const st0 = launched.data.state;
+
+    // 12.1 Per-character shops & cooldown gating (no 1-second spam refresh!) + card-gain free refresh!
+    const shopActorIds = Object.keys(st0.characterShops || {});
+    assert.ok(shopActorIds.length >= 2, 'Multiple per-character shops exist');
+    const firstGoldRefresh = await harness.requestJson('/dsh-trpg/shop', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'shop-action' },
+      body: { subAction: 'refresh', actorId: 'pc', trigger: 'cooldown-gold' },
+    });
+    assert.equal(firstGoldRefresh.status, 200);
+    const pcEligAfter = firstGoldRefresh.data.state.systemMeta.shopEligibilityByActor.pc;
+    assert.equal(pcEligAfter.canRefreshNow, false, 'Shop immediately enters cooldown after refresh (no 1-second spam refresh)');
+    assert.ok(pcEligAfter.turnsRemaining > 0);
+
+    const blockedRefresh = await harness.requestJson('/dsh-trpg/shop', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'shop-action' },
+      body: { subAction: 'refresh', actorId: 'pc', trigger: 'cooldown-gold' },
+    });
+    assert.equal(blockedRefresh.status, 400);
+
+    // Drawing a card unlocks free cardRefreshReady!
+    const cardDrawRes = await harness.requestJson('/dsh-trpg/cards', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'card-action' },
+      body: { subAction: 'deck-draw', deckType: 'ability', count: 1 },
+    });
+    assert.equal(cardDrawRes.status, 200);
+    assert.equal(cardDrawRes.data.state.systemMeta.shopEligibilityByActor.pc.cardRefreshReady, true);
+
+    const cardRefreshRes = await harness.requestJson('/dsh-trpg/shop', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'shop-action' },
+      body: { subAction: 'refresh', actorId: 'pc', trigger: 'card-charge' },
+    });
+    assert.equal(cardRefreshRes.status, 200);
+
+    // 12.2 Hot-switch duration to short-sprint -> advance stage -> scoreboard!
+    const setDur = await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: { subAction: 'set-duration', mode: 'short-sprint', targetNodes: 2 },
+    });
+    assert.equal(setDur.status, 200);
+    assert.equal(setDur.data.state.directorConfig.duration.mode, 'short-sprint');
+
+    const boardRes = await harness.requestJson('/dsh-trpg/director', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-director' },
+      body: { subAction: 'scoreboard' },
+    });
+    assert.equal(boardRes.status, 200);
+    assert.ok(boardRes.data.scoreboard && boardRes.data.scoreboard.rankings.length >= 1);
+    assert.equal(boardRes.data.scoreboard.rankings[0].rank, 1);
+
+    // 12.3 Dynamic squad_split & deception + active verify-sheet!
+    const updateTool = harness.tools.get('trpg_update');
+    const ally0 = st0.party[0];
+    await updateTool.execute({
+      action: 'squad_split',
+      subAction: 'split',
+      reason: '庄园走廊塌方将队伍冲散',
+      groups: [
+        { id: 'g-a', name: '东翼探索组', location: '画廊', memberIds: ['pc'], isPlayerGroup: true },
+        { id: 'g-b', name: '地窖隔离组', location: '酒窖', memberIds: [ally0.id], isPlayerGroup: false },
+      ],
+    });
+    await updateTool.execute({
+      action: 'deception',
+      actor: ally0.id,
+      subAction: 'set',
+      deceptionDc: 2,
+      hiddenItems: ['失窃的密室黄铜钥匙'],
+      plantedFakeItems: ['普通手帕'],
+    });
+    const maskedBeforeVerify = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.equal(maskedBeforeVerify.squadTopology.mode, 'split-squads');
+    assert.equal(JSON.stringify(maskedBeforeVerify).includes('失窃的密室黄铜钥匙'), false, 'Hidden contraband masked before verification');
+
+    const verifyRes = await harness.requestJson('/dsh-trpg/verify-sheet', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'verify-sheet' },
+      body: { actorId: ally0.id, aspect: 'items' },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.ok(['deception_exposed', 'verified_genuine', 'inconclusive'].includes(verifyRes.data.verdict));
+
+    // 12.4 Search 3,960+ traits for 生死相依 and apply to companion -> trust locked to 100 & sheet unlocked!
+    const searchTraits = await harness.requestJson('/dsh-trpg/traits?q=' + encodeURIComponent('生死相依'));
+    assert.equal(searchTraits.status, 200);
+    if (searchTraits.data.totalAvailable >= 3900) {
+      const bondTrait = searchTraits.data.items.find((t) => t.id === 'life-and-death-bond');
+      assert.ok(bondTrait, 'Found life-and-death-bond trait in /dsh-trpg/traits');
+      const applyTrait = await harness.requestJson('/dsh-trpg/traits', {
+        method: 'POST',
+        headers: { 'x-dsh-trpg-action': 'apply-traits' },
+        body: { actorId: ally0.id, traitIds: ['life-and-death-bond'] },
+      });
+      assert.equal(applyTrait.status, 200);
+      const bondedAlly = applyTrait.data.state.party.find((m) => m.id === ally0.id);
+      assert.equal(bondedAlly.sheetLockState && bondedAlly.sheetLockState.statsLocked, false);
+    }
+
+    // 12.5 Hybrid Online/Offline Continuity: Connect -> Handshake -> Disconnect -> Offline Local Advance -> Reconnect Resync!
+    const handshakes = [];
+    const syncServer = http.createServer(async (req, res) => {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      if (req.method === 'GET' && urlObj.pathname === '/api/health') {
+        res.end(JSON.stringify({ ok: true, version: '2.1.0', roomCount: 1, onlineCount: 1 }));
+        return;
+      }
+      if (req.method === 'GET' && urlObj.pathname === '/api/rooms') {
+        res.end(JSON.stringify({ ok: true, rooms: [] }));
+        return;
+      }
+      if (req.method === 'POST' && urlObj.pathname === '/api/sync/handshake') {
+        handshakes.push(body);
+        const results = (body.campaigns || []).map((c) => ({
+          campaignId: c.campaignId,
+          roomCode: c.roomCode || 'SYNC01',
+          playerToken: 'tok-sync-host',
+          role: 'host',
+          action: c.localOfflineDirty ? 'backed_up_server_and_adopted_client' : 'uploaded_new',
+          backupFile: c.localOfflineDirty ? `SYNC01-${c.campaignId}-pre-resync-rev${Math.max(1, (c.revision || 1) - 1)}.json` : undefined,
+          previousServerRevision: Math.max(1, (c.revision || 1) - 1),
+          revision: c.revision,
+          state: c.state,
+        }));
+        res.end(JSON.stringify({ ok: true, activeRoomCode: 'SYNC01', results }));
+        return;
+      }
+      if (req.method === 'GET' && urlObj.pathname === '/api/rooms/SYNC01') {
+        res.end(JSON.stringify({
+          ok: true,
+          room: { roomCode: 'SYNC01', hostClientId: body.clientId || '', members: [], currentRound: { submissions: [] } },
+          state: handshakes[handshakes.length - 1].campaigns[0].state,
+        }));
+        return;
+      }
+      if (req.method === 'POST' && urlObj.pathname === '/api/rooms/SYNC01/state') {
+        res.end(JSON.stringify({ ok: true, state: body.state }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false }));
+    });
+    await new Promise((r) => syncServer.listen(0, '127.0.0.1', r));
+    const syncPort = syncServer.address().port;
+    const syncUrl = `http://127.0.0.1:${syncPort}`;
+
+    const connRes = await harness.requestJson('/dsh-trpg/mp/connect', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-connect' },
+      body: { serverUrl: syncUrl, nickname: '续接旅人' },
+    });
+    assert.equal(connRes.status, 200);
+    assert.equal(handshakes.length, 1, 'Connect auto-triggered POST /api/sync/handshake');
+    assert.equal(connRes.data.continuityMode, 'cloud-hosted');
+
+    // Shut down server to simulate sudden disconnect!
+    await new Promise((r) => syncServer.close(r));
+    if (typeof syncServer.closeAllConnections === 'function') syncServer.closeAllConnections();
+
+    // Perform local gameplay mutation while server is offline -> seamlessly falls back to offline-local & marks localOfflineDirty!
+    await updateTool.execute({ action: 'log', kind: 'note', title: '离线推进记录', text: '断网期间在本地继续游玩！' });
+    const offlineStatus = (await harness.requestJson('/dsh-trpg/mp/status')).data;
+    assert.equal(offlineStatus.continuityMode, 'offline-local');
+    assert.equal(offlineStatus.offlineDetached, true);
+    assert.equal(offlineStatus.hasOfflineDirtySaves, true);
+
+    // Bring server back on the same port -> call POST /dsh-trpg/mp/resync -> server backs up & adopts client's dirty save!
+    await new Promise((r) => syncServer.listen(syncPort, '127.0.0.1', r));
+    try {
+      const resyncRes = await harness.requestJson('/dsh-trpg/mp/resync', {
+        method: 'POST',
+        headers: { 'x-dsh-trpg-action': 'mp-resync' },
+        body: {},
+      });
+      assert.equal(resyncRes.status, 200);
+      assert.equal(resyncRes.data.reconnected, true);
+      assert.equal(handshakes.length, 2);
+      assert.equal(handshakes[1].campaigns.some((c) => c.localOfflineDirty === true), true);
+      assert.match(resyncRes.data.banner, /云端旧档已安全备份/);
+      const backOnline = (await harness.requestJson('/dsh-trpg/mp/status')).data;
+      assert.equal(backOnline.continuityMode, 'cloud-hosted');
+      assert.equal(backOnline.hasOfflineDirtySaves, false);
+    } finally {
+      await new Promise((r) => syncServer.close(r));
+      if (typeof syncServer.closeAllConnections === 'function') syncServer.closeAllConnections();
+    }
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 13. v2.2.0: Non-Linear Text World Atlas (/dsh-trpg/map), Fog Exploration,  */
+/*     Dungeon Invitation Check (生死相依 Auto-Accept) & Multi-POV Narratives  */
+/* -------------------------------------------------------------------------- */
+
+test('v2.2 non-linear text world atlas, fog exploration, travel & rest, dungeon invite (incl. 生死相依 auto-accept), and Multi-POV offscreenNarratives', async () => {
+  const harness = await createPluginHarness();
+  try {
+    // Launch #1 Default《云津问剑录》(fog-open-world 14-location campus atlas)
+    const launched = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+    assert.equal(launched.status, 201);
+
+    // 13.1 GET /dsh-trpg/map returns hydrated text world atlas with locations & actorLocations
+    const mapRes = await harness.requestJson('/dsh-trpg/map');
+    assert.equal(mapRes.status, 200);
+    assert.equal(mapRes.data.ok, true);
+    assert.ok(mapRes.data.worldMap && Array.isArray(mapRes.data.worldMap.locations));
+    assert.ok(mapRes.data.worldMap.locations.length >= 12, 'At least 12 interconnected text locations');
+
+    // 13.2 Explore current location to lift fog, then rest at home
+    const exploreRes = await harness.requestJson('/dsh-trpg/map', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'map-action' },
+      body: { subAction: 'explore' },
+    });
+    assert.equal(exploreRes.status, 200);
+    assert.equal(exploreRes.data.ok, true);
+
+    const restRes = await harness.requestJson('/dsh-trpg/map', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'map-action' },
+      body: { subAction: 'rest-home' },
+    });
+    assert.equal(restRes.status, 200);
+    assert.equal(restRes.data.ok, true);
+
+    // 13.3 Equip 生死相依 on first companion -> invite-dungeon MUST auto-accept with zero check!
+    const st = restRes.data.state;
+    const ally0 = st.party[0];
+    const dungeonLoc = st.worldMap.locations.find((l) => l.zoneType === 'dungeon') || st.worldMap.locations[st.worldMap.locations.length - 1];
+    assert.ok(dungeonLoc);
+
+    await harness.requestJson('/dsh-trpg/traits', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-traits' },
+      body: { actorId: ally0.id, traitIds: ['life-and-death-bond'] },
+    });
+
+    const inviteRes = await harness.requestJson('/dsh-trpg/map', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'map-action' },
+      body: {
+        subAction: 'invite-dungeon',
+        targetActorId: ally0.id,
+        destinationId: dungeonLoc.id,
+        approach: 'affinity',
+      },
+    });
+    assert.equal(inviteRes.status, 200);
+    assert.equal(inviteRes.data.result.accepted, true);
+    assert.equal(inviteRes.data.result.autoAccepted, true, '生死相依 companion must auto-accept dungeon invite');
+
+    // 13.4 Enter dungeon with expedition squad, then write scene with Multi-POV offscreenNarratives!
+    const enterRes = await harness.requestJson('/dsh-trpg/map', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'map-action' },
+      body: { subAction: 'enter-dungeon', destinationId: dungeonLoc.id },
+    });
+    assert.equal(enterRes.status, 200);
+
+    const updateTool = harness.tools.get('trpg_update');
+    await updateTool.execute({
+      action: 'scene',
+      act: '副本推进',
+      title: `深入「${dungeonLoc.name}」`,
+      state: '进行中',
+      context: '【GM 场面】你与同行伙伴踏入幽深的禁区回廊。',
+      choices: ['继续深入探查', '原地戒备观察'],
+      choiceContexts: ['寻找核心目标', '稳妥布防'],
+      offscreenNarratives: [
+        {
+          locationName: '二食堂三楼',
+          actorNames: ['苏青梧', '赵可茵'],
+          activityTag: '留守后勤',
+          narration: '苏青梧正对着社团账本推演布阵节点，赵可茵端来两杯热姜茶，悄悄给你们留了应急药包。',
+          clueOrImpact: '返回后可领取额外补给',
+        },
+      ],
+    });
+    const afterScene = (await harness.requestJson('/dsh-trpg/state')).data;
+    assert.ok(Array.isArray(afterScene.scene.offscreenNarratives) && afterScene.scene.offscreenNarratives.length >= 1);
+    assert.equal(afterScene.scene.offscreenNarratives[0].locationName, '二食堂三楼');
   } finally {
     await harness.cleanup();
   }

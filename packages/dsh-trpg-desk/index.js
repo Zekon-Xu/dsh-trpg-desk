@@ -18,13 +18,17 @@ import { fileURLToPath } from 'node:url';
 import {
   addRollSummary,
   advanceBossClock,
+  advanceCampaignStage,
   allocateSkillPoint,
+  applyDeceptionState,
   applyDirectorPreset,
+  applySquadSplitState,
   applyUpdate,
   atomicWriteJson,
   buildStatus,
   buyShopItem,
   compileDirectorSystemPrompt,
+  computeRunScoreboard,
   createPendingRoll,
   discardPoker,
   drawCard,
@@ -32,18 +36,27 @@ import {
   drawPoker,
   ensurePartyDossiers,
   ensureRichSystems,
+  ensureTraitsWerewolfLoaded,
+  ensureWorldMapLoaded,
+  executeWorldMapActionSync,
   flipCoin,
+  getTraitsWerewolfSync,
+  getWorldMapSync,
   grantProgression,
   hydrateCampaignState,
+  manageSceneState,
+  maybePersistYunjinUpgrade,
   normalizeDirectorConfig,
   playCard,
   projectPlayerState,
   readState,
   recordChoice,
   refreshShop,
+  registerCustomEventState,
   resetDeck,
   resetRunKeepEndings,
   resolveManualRoll,
+  resolvePokerDuelState,
   reviveOrRecallCharacter,
   rollAndRecord,
   rollRandomEventIfDue,
@@ -53,6 +66,7 @@ import {
   spinCrisisWheel,
   toggleEquipItem,
   useInventoryItem,
+  verifyCompanionSheetState,
   writeState,
 } from './engine.js';
 import {
@@ -61,12 +75,15 @@ import {
   createCustomForgedCampaign,
   createPresetCampaign,
   createWizardCampaign,
+  deleteCampaign,
   ensureCatalog,
   getActiveCampaign,
   getActiveCampaignId,
   getCampaignStatePath,
+  getDefaultWorldPresetId,
   listCampaigns,
   listWorldPresets,
+  renameCampaign,
   setActiveCampaignId,
 } from './campaigns.js';
 import { createMultiplayerHost } from './mp-host.js';
@@ -176,17 +193,25 @@ export const CAMPAIGN_CREATE_ENDPOINT = '/dsh-trpg/campaigns/create';
 export const CAMPAIGN_WIZARD_ENDPOINT = '/dsh-trpg/campaigns/wizard';
 export const CAMPAIGN_FROM_PRESET_ENDPOINT = '/dsh-trpg/campaigns/from-preset';
 export const CAMPAIGN_ACTIVATE_ENDPOINT = '/dsh-trpg/campaigns/activate';
+export const CAMPAIGN_RENAME_ENDPOINT = '/dsh-trpg/campaigns/rename';
+export const CAMPAIGN_DELETE_ENDPOINT = '/dsh-trpg/campaigns/delete';
+export const SCENE_MANAGE_ENDPOINT = '/dsh-trpg/scene-manage';
 export const PRESETS_ENDPOINT = '/dsh-trpg/presets';
 export const DIRECTOR_ENDPOINT = '/dsh-trpg/director';
 export const MANUAL_ROLL_ENDPOINT = '/dsh-trpg/roll-manual';
 export const SHOP_ENDPOINT = '/dsh-trpg/shop';
 export const CARDS_ENDPOINT = '/dsh-trpg/cards';
 export const SKILLS_ENDPOINT = '/dsh-trpg/skills';
+export const VERIFY_SHEET_ENDPOINT = '/dsh-trpg/verify-sheet';
+export const TRAITS_ENDPOINT = '/dsh-trpg/traits';
+export const SOCIAL_ENDPOINT = '/dsh-trpg/social';
+export const MAP_ENDPOINT = '/dsh-trpg/map';
 export const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
 export const FONT_ENDPOINT = '/dsh-trpg/font/maple';
 
 export const MP_STATUS_ENDPOINT = '/dsh-trpg/mp/status';
 export const MP_CONNECT_ENDPOINT = '/dsh-trpg/mp/connect';
+export const MP_RESYNC_ENDPOINT = '/dsh-trpg/mp/resync';
 export const MP_CREATE_ROOM_ENDPOINT = '/dsh-trpg/mp/create-room';
 export const MP_JOIN_ROOM_ENDPOINT = '/dsh-trpg/mp/join-room';
 export const MP_LEAVE_ROOM_ENDPOINT = '/dsh-trpg/mp/leave-room';
@@ -326,6 +351,11 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
             'blueprint',
             'economy',
             'forge_world',
+            'squad_split',
+            'deception',
+            'register_event',
+            'social_skill',
+            'map_action',
             'director',
             'ending',
           ],
@@ -372,6 +402,22 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
             },
           },
           description: 'action=scene：在场同伴本拍的自主微行动与台词反应列表。',
+        },
+        offscreenNarratives: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              locationId: { type: 'string' },
+              locationName: { type: 'string' },
+              actorIds: { type: 'array', items: { type: 'string' } },
+              actorNames: { type: 'array', items: { type: 'string' } },
+              activityTag: { type: 'string' },
+              narration: { type: 'string' },
+              clueOrImpact: { type: 'string' },
+            },
+          },
+          description: 'action=scene：多视角平行旁白（展示此时留守或位于地图其他地点的同伴自主动态）。',
         },
         actor: { type: 'string', description: 'action=character 或 reveal 的目标：pc（主角），或同队成员的名字 / id。' },
         name: { type: 'string', description: 'action=character：创建或更新角色姓名。' },
@@ -484,6 +530,9 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
   let episode = '';
   let direction = '';
   let directorPrompt = '';
+  let traitsPrompt = '';
+  let modulesPrompt = '';
+  let worldMapPrompt = '';
   try {
     const state = hydrateCampaignState(readState(active.statePath));
     const campaign = state.campaign || {};
@@ -491,6 +540,17 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
     episode = campaign.episode || '';
     direction = typeof campaign.storyDirection === 'string' ? campaign.storyDirection.trim() : '';
     directorPrompt = compileDirectorSystemPrompt(state);
+    const tw = getTraitsWerewolfSync();
+    if (tw && typeof tw.compileTraitsPrompt === 'function') {
+      traitsPrompt = tw.compileTraitsPrompt(state) || '';
+    }
+    if (tw && typeof tw.compileBoardGameModulesPrompt === 'function') {
+      modulesPrompt = tw.compileBoardGameModulesPrompt(state) || '';
+    }
+    const wm = getWorldMapSync();
+    if (wm && typeof wm.compileWorldMapPrompt === 'function') {
+      worldMapPrompt = wm.compileWorldMapPrompt(state) || '';
+    }
   } catch {
     // 忽略读取异常，交由 trpg_status 报错
   }
@@ -498,13 +558,16 @@ function stateSectionText(resolveActiveCampaign, mpHost) {
     ? `当前正作为联机房间 ${mpStatus.activeRoom.roomCode} 的房主主持：对话中可能出现以“【跑团台 · 联机小队行动】”开头的多人表态汇总消息，每次调用 trpg_update / trpg_roll 后插件会自动同步给所有队友。`
     : '';
   return [
-    '【跑团台 v2.0 · 持久存档与全景导演指令】',
+    '【跑团台 v2.2 · 持久存档、世界地图与全景导演指令】',
     `当前活跃跑团：《${title}》${episode ? `（${episode}）` : ''}｜存档路径：${active.statePath}。`,
     '用户说“继续跑团 / 开始跑团 / 读取存档 / 看看角色卡”时，先调用 trpg_status（需核对同伴未公开底牌与真实阵营时调用 trpg_status view="gm_secrets"）。',
-    '收到以“【跑团台 · 玩家点选】”“【玩家亲手掷骰结果】”“【跑团台 · AI 自适应创世与系统锻造指令】”“【跑团台 · 新团开场向导】”或“【跑团台 · 联机小队行动】”开头的消息时，请直接作为真实跑团推进指令执行：先用 trpg_update action=scene 写下一拍（有选项时必须提供正式跑团剧场分镜 context、partyBeats 同伴微行动与等长 choiceContexts），让面板立刻刷新；再补充战报、角色好感/记忆、线索、经济奖励或结局收敛度。一次回答只写一次 scene。',
+    '收到以“【跑团台 · 玩家点选】”“【玩家亲手掷骰结果】”“【跑团台 · AI 自适应创世与系统锻造指令】”“【跑团台 · 新团开场向导】”或“【跑团台 · 联机小队行动】”开头的消息时，请直接作为真实跑团推进指令执行：先用 trpg_update action=scene 写下一拍（有选项时必须提供正式跑团剧场分镜 context、partyBeats 同伴微行动、平行视角 offscreenNarratives 与等长 choiceContexts），让面板立刻刷新；再补充战报、角色好感/记忆、线索、经济奖励或结局收敛度。一次回答只写一次 scene。',
     mpNote,
     `叙事约定：${direction || '以玩家主角为中心；采用正式跑团剧场分镜；恋爱自由自然生长，不写露骨内容；登场角色均为成年人。'}`,
     directorPrompt,
+    traitsPrompt,
+    modulesPrompt,
+    worldMapPrompt,
   ].filter(Boolean).join('\n');
 }
 
@@ -659,11 +722,16 @@ export function apply(ctx, config = {}) {
     findCurrentAgent,
     beforeFollowup: (agent) => modelConfig.applyModelAndThinkingConfig(agent),
     autoReconnect: config.autoReconnect !== false,
+    ...(Number.isFinite(Number(config.reconnectHeartbeatMs)) ? { reconnectHeartbeatMs: Number(config.reconnectHeartbeatMs) } : {}),
   });
 
   ctx.effect(() => () => mpHost.dispose());
 
   async function onAfterMutation(campaignId, nextState, source) {
+    if (mpHost.isOfflineDetached()) {
+      mpHost.markCampaignOfflineDirty(campaignId);
+      return;
+    }
     await mpHost.notifyLocalStateUpdated(campaignId, nextState, source);
   }
 
@@ -700,8 +768,8 @@ export function apply(ctx, config = {}) {
         const url = new URL(request.url, 'http://localhost');
         const requestedId = url.searchParams.get('campaign');
 
-        // 非房主处于活跃联机房间时，默认返回同步缓存的远端房间状态（统一经战争迷雾脱敏投影）
-        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
+        // 非房主处于活跃联机房间且未断线时，返回同步缓存的远端房间状态（断线时自动回退到本地热备存档！）
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
           const mpCid = mpHost.getMpCampaignId();
           if (!requestedId || requestedId === mpCid) {
             const remoteState = mpHost.getRemoteState();
@@ -722,6 +790,7 @@ export function apply(ctx, config = {}) {
         if (!target) {
           return jsonResponse({ error: '找不到这个跑团。', code: 'CAMPAIGN_NOT_FOUND' }, 404);
         }
+        maybePersistYunjinUpgrade(target);
         return jsonResponse(projectPlayerState(readState(target)));
       } catch (error) {
         const code = error && error.code ? error.code : 'STATE_UNREADABLE';
@@ -762,9 +831,13 @@ export function apply(ctx, config = {}) {
     auth: 'anonymous',
     resource: async () => {
       try {
-        const presets = await listWorldPresets();
+        const [presets, defaultPresetId] = await Promise.all([
+          listWorldPresets(),
+          getDefaultWorldPresetId(),
+        ]);
         return jsonResponse({
           ok: true,
+          defaultPresetId,
           count: presets.length,
           presets,
         });
@@ -919,8 +992,8 @@ export function apply(ctx, config = {}) {
           ? body.texts
           : (typeof body.text === 'string' && resolvedIndexes.length === 1 ? [body.text] : []);
 
-        // 联机模式：非房主（或正在当前房间团上的房主）直接把点选提交到联机服房间，由房间统一汇总！
-        if (mpHost.hasActiveRoom()) {
+        // 联机模式：未断线时由服务端托管；若网络中断（MP_NETWORK_ERROR），自动无感降级到本地离线续玩！
+        if (mpHost.hasActiveRoom() && !mpHost.isOfflineDetached()) {
           const isNonHost = !mpHost.isHost();
           const hostRoomCid = mpHost.getHostCampaignId();
           const activeLocal = resolveActiveCampaign();
@@ -944,12 +1017,16 @@ export function apply(ctx, config = {}) {
               });
               return;
             } catch (mpErr) {
-              const status = mpErr && mpErr.status ? mpErr.status : (mpErr && mpErr.code === 'CHOICE_STALE' ? 409 : 400);
-              sendJson(res, status, {
-                code: (mpErr && mpErr.code) || 'MP_SUBMIT_FAILED',
-                message: mpErr && mpErr.message ? mpErr.message : '联机行动提交失败。',
-              });
-              return;
+              if (mpErr && mpErr.code === 'MP_NETWORK_ERROR') {
+                // 断网自动转入本地离线续玩流程，继续向下执行本地记录
+              } else {
+                const status = mpErr && mpErr.status ? mpErr.status : (mpErr && mpErr.code === 'CHOICE_STALE' ? 409 : 400);
+                sendJson(res, status, {
+                  code: (mpErr && mpErr.code) || 'MP_SUBMIT_FAILED',
+                  message: mpErr && mpErr.message ? mpErr.message : '联机行动提交失败。',
+                });
+                return;
+              }
             }
           }
         }
@@ -1000,6 +1077,10 @@ export function apply(ctx, config = {}) {
             return;
           }
           throw error;
+        }
+
+        if (mpHost.isOfflineDetached()) {
+          mpHost.markCampaignOfflineDirty(activeCampaign.id);
         }
 
         const choice = recorded.choice;
@@ -1313,6 +1394,157 @@ export function apply(ctx, config = {}) {
     },
   }));
 
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CAMPAIGN_RENAME_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'rename-campaign')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        try {
+          const renamed = renameCampaign(dataDir, body, statePath);
+          await onAfterMutation(renamed.campaign.id, renamed.state, 'rename-campaign');
+          sendJson(res, 200, {
+            ok: true,
+            campaign: renamed.campaign,
+            state: projectPlayerState(renamed.state),
+          });
+        } catch (error) {
+          const code = (error && error.code) || 'CAMPAIGN_RENAME_FAILED';
+          const status = code === 'CAMPAIGN_NOT_FOUND' ? 404 : 400;
+          sendJson(res, status, { code, message: error && error.message ? error.message : String(error) });
+        }
+      } catch (error) {
+        sendJson(res, 500, {
+          code: error && error.code ? error.code : 'CAMPAIGN_RENAME_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: CAMPAIGN_DELETE_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'delete-campaign')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const id = typeof body.id === 'string' ? body.id.trim() : '';
+        try {
+          const deleted = deleteCampaign(dataDir, id, statePath);
+          sendJson(res, 200, {
+            ok: true,
+            ...deleted,
+          });
+        } catch (error) {
+          if (error && error.code === 'CAMPAIGN_ID_REQUIRED') {
+            sendJson(res, 400, { code: error.code, message: error.message });
+            return;
+          }
+          if (error && error.code === 'CAMPAIGN_NOT_FOUND') {
+            sendJson(res, 404, { code: error.code, message: error.message });
+            return;
+          }
+          throw error;
+        }
+      } catch (error) {
+        sendJson(res, 500, {
+          code: error && error.code ? error.code : 'CAMPAIGN_DELETE_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: SCENE_MANAGE_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'manage-scene')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+          try {
+            const remoteRes = await mpHost.submitSceneManage(body);
+            sendJson(res, 200, {
+              ...remoteRes,
+              ok: true,
+              multiplayer: true,
+              state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+            });
+            return;
+          } catch (mpErr) {
+            if (!mpErr || mpErr.code !== 'MP_NETWORK_ERROR') throw mpErr;
+          }
+        }
+
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+
+        try {
+          const managed = manageSceneState(active.statePath, body);
+          await onAfterMutation(active.id, managed.state, 'scene-manage');
+          sendJson(res, 200, {
+            ok: true,
+            subAction: managed.subAction,
+            source: managed.source,
+            deletedCount: managed.deletedCount,
+            revision: managed.revision,
+            summary: managed.summary,
+            state: projectPlayerState(managed.state),
+          });
+        } catch (error) {
+          const code = (error && error.code) || 'SCENE_MANAGE_FAILED';
+          const status = code === 'ENTRY_NOT_FOUND' ? 404 : 400;
+          sendJson(res, status, {
+            code,
+            message: error && error.message ? error.message : String(error),
+          });
+        }
+      } catch (error) {
+        sendJson(res, 500, {
+          code: error && error.code ? error.code : 'SCENE_MANAGE_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
   /* ------------------------------------------------------------------------ */
   /* v2.0 全景导演配置与终局图鉴端点：GET / POST /dsh-trpg/director             */
   /* ------------------------------------------------------------------------ */
@@ -1388,6 +1620,77 @@ export function apply(ctx, config = {}) {
           const ngRes = resetRunKeepEndings(state, body);
           summary = `已开启第 ${ngRes.runCount} 周目！结局图鉴进度（已点亮 ${ngRes.unlockedEndings.length} 个）已完整保留，并获赠 +1 命运徽章！`;
           extra = { runCount: ngRes.runCount, unlockedEndings: ngRes.unlockedEndings };
+        } else if (subAction === 'set-duration') {
+          state.directorConfig = normalizeDirectorConfig({
+            ...state.directorConfig,
+            duration: {
+              ...(state.directorConfig.duration || {}),
+              ...(body.duration && typeof body.duration === 'object' ? body.duration : {}),
+              ...(body.mode ? { mode: String(body.mode).trim() } : {}),
+              ...(body.targetNodes !== undefined ? { targetNodes: Number(body.targetNodes) } : {}),
+            },
+          });
+          const curDur = state.directorConfig.duration || {};
+          summary = `已热切换游玩时长模式为「${curDur.mode || 'feature-4h'}」${curDur.mode === 'short-sprint' ? `（目标 ${curDur.targetNodes || 3} 个核心节点完赛结算）` : ''}`;
+          extra = { duration: curDur };
+        } else if (subAction === 'advance-stage') {
+          const stageRes = advanceCampaignStage(state, {
+            roomMembers: mpHost.getStatus().activeRoom && mpHost.getStatus().activeRoom.room
+              ? mpHost.getStatus().activeRoom.room.members
+              : null,
+          });
+          summary = stageRes.summary || '已推进关卡/章节进度！';
+          extra = { stageResult: stageRes, scoreboard: stageRes.scoreboard || null };
+        } else if (subAction === 'scoreboard') {
+          const roomObj = mpHost.getStatus().activeRoom && mpHost.getStatus().activeRoom.room;
+          const board = computeRunScoreboard(state, roomObj ? roomObj.members : null);
+          summary = `已生成战绩综合评分排行榜（共 ${board.rankings.length} 名参赛角色）！`;
+          extra = { scoreboard: board };
+        } else if (subAction === 'set-shop-rules') {
+          state.directorConfig = normalizeDirectorConfig({
+            ...state.directorConfig,
+            shopRules: {
+              ...(state.directorConfig.shopRules || {}),
+              ...(body.shopRules && typeof body.shopRules === 'object' ? body.shopRules : {}),
+            },
+          });
+          ensureRichSystems(state);
+          summary = '商店刷新与分角色货架规则已保存并即时生效！';
+          extra = { shopRules: state.directorConfig.shopRules };
+        } else if (subAction === 'squad-split') {
+          const splitRes = applySquadSplitState(state, body);
+          summary = splitRes.summary;
+          extra = { squadTopology: splitRes.squadTopology };
+        } else if (subAction === 'register-event') {
+          const evRes = registerCustomEventState(state, body);
+          summary = evRes.summary;
+          extra = { customEvent: evRes.event || evRes };
+        } else if (subAction === 'toggle-module' || subAction === 'module-action') {
+          const tw = await ensureTraitsWerewolfLoaded();
+          if (subAction === 'toggle-module') {
+            const moduleId = String(body.moduleId || '').trim();
+            const enabled = Boolean(body.enabled);
+            if (tw && typeof tw.toggleBoardGameModule === 'function') {
+              const resMod = tw.toggleBoardGameModule(state, moduleId, enabled, body.config || {});
+              summary = (resMod && resMod.summary) || `桌游模块「${moduleId}」已${enabled ? '开启' : '关闭'}！`;
+              extra = { module: resMod };
+            } else {
+              if (!state.directorConfig.boardGameModules || typeof state.directorConfig.boardGameModules !== 'object') {
+                state.directorConfig.boardGameModules = {};
+              }
+              state.directorConfig.boardGameModules[moduleId] = {
+                ...(state.directorConfig.boardGameModules[moduleId] || {}),
+                enabled,
+              };
+              summary = `桌游模块「${moduleId}」已${enabled ? '开启' : '关闭'}！`;
+            }
+          } else if (tw && typeof tw.executeBoardGameModuleAction === 'function') {
+            const resAct = tw.executeBoardGameModuleAction(state, body.moduleId, body.action || body.moduleAction, body.payload || body);
+            summary = (resAct && (resAct.summary || resAct.narrativePrompt)) || '桌游模块动作已结算！';
+            extra = { moduleResult: resAct };
+          } else {
+            throw new Error('桌游扩展模块引擎尚未就绪。');
+          }
         } else if (subAction === 'reforge-world') {
           const prompt = buildWorldReforgePrompt(state, body.customNote || '');
           let wokeGm = false;
@@ -1466,16 +1769,20 @@ export function apply(ctx, config = {}) {
           return;
         }
 
-        // 非房主联机成员委托房间服务端执行检定
-        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
-          const remoteRes = await mpHost.submitRoomRoll(body);
-          sendJson(res, 200, {
-            ok: true,
-            multiplayer: true,
-            roll: remoteRes.roll,
-            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
-          });
-          return;
+        // 非房主联机成员在在线时委托房间服务端执行检定；断网自动降级本地执行
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+          try {
+            const remoteRes = await mpHost.submitRoomRoll(body);
+            sendJson(res, 200, {
+              ok: true,
+              multiplayer: true,
+              roll: remoteRes.roll,
+              state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+            });
+            return;
+          } catch (mpErr) {
+            if (!mpErr || mpErr.code !== 'MP_NETWORK_ERROR') throw mpErr;
+          }
         }
 
         const active = resolveActiveCampaign();
@@ -1527,6 +1834,20 @@ export function apply(ctx, config = {}) {
             queued: wakeInfo.queued,
             followupPrompt,
             state: projectPlayerState(state),
+          });
+          return;
+        }
+
+        if (subAction === 'poker-duel' || body.checkMethod === 'poker_duel') {
+          const duelRoll = await resolvePokerDuelState(state, body);
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'poker-duel');
+          sendJson(res, 200, {
+            ok: true,
+            roll: duelRoll,
+            pokerDuel: duelRoll.pokerDuel,
+            summary: duelRoll.detail,
+            state: projectPlayerState(written),
           });
           return;
         }
@@ -1588,15 +1909,19 @@ export function apply(ctx, config = {}) {
           return;
         }
 
-        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
-          const remoteRes = await mpHost.submitPlayerAction({ domain: 'shop', ...body });
-          sendJson(res, 200, {
-            ...remoteRes,
-            ok: true,
-            multiplayer: true,
-            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
-          });
-          return;
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+          try {
+            const remoteRes = await mpHost.submitPlayerAction({ domain: 'shop', ...body });
+            sendJson(res, 200, {
+              ...remoteRes,
+              ok: true,
+              multiplayer: true,
+              state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+            });
+            return;
+          } catch (mpErr) {
+            if (!mpErr || mpErr.code !== 'MP_NETWORK_ERROR') throw mpErr;
+          }
         }
 
         const active = resolveActiveCampaign();
@@ -1607,10 +1932,12 @@ export function apply(ctx, config = {}) {
 
         const state = hydrateCampaignState(readState(active.statePath));
         const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'buy';
+        const actorId = typeof body.actorId === 'string' && body.actorId.trim() ? body.actorId.trim() : undefined;
         let actionResult = {};
 
         if (subAction === 'buy') {
           actionResult = buyShopItem(state, body.stockId || body.tplId, {
+            actorId,
             qty: body.qty,
             autoEquip: body.autoEquip === true,
             autoOpenPack: body.autoOpenPack !== false,
@@ -1622,8 +1949,15 @@ export function apply(ctx, config = {}) {
         } else if (subAction === 'use') {
           actionResult = useInventoryItem(state, body.itemId, { targetActor: body.targetActor });
         } else if (subAction === 'refresh') {
-          actionResult = refreshShop(state, { free: body.free === true, tier: body.tier });
-          actionResult.summary = `已刷新商城货架（当前品阶 T${actionResult.tier}，余额 ${actionResult.balance} ${state.economy.currencyName}）`;
+          actionResult = refreshShop(state, {
+            actorId: actorId || 'pc',
+            trigger: body.trigger,
+            free: body.free === true,
+            force: body.force === true,
+            tier: body.tier,
+          });
+          actionResult.summary = actionResult.summary
+            || `已刷新货架（触发方式：${actionResult.triggerUsed || '常规'}，当前品阶 T${actionResult.tier || 1}，余额 ${state.economy.balance} ${state.economy.currencyName}）`;
         } else if (subAction === 'currency') {
           const eco = setCurrencyPreset(state, body.preset || body);
           actionResult = { economy: eco, summary: `已切换货币设置为 ${eco.currencyName}（${eco.currencySymbol}）` };
@@ -1676,15 +2010,19 @@ export function apply(ctx, config = {}) {
           return;
         }
 
-        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
-          const remoteRes = await mpHost.submitPlayerAction({ domain: 'cards', ...body });
-          sendJson(res, 200, {
-            ...remoteRes,
-            ok: true,
-            multiplayer: true,
-            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
-          });
-          return;
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+          try {
+            const remoteRes = await mpHost.submitPlayerAction({ domain: 'cards', ...body });
+            sendJson(res, 200, {
+              ...remoteRes,
+              ok: true,
+              multiplayer: true,
+              state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+            });
+            return;
+          } catch (mpErr) {
+            if (!mpErr || mpErr.code !== 'MP_NETWORK_ERROR') throw mpErr;
+          }
         }
 
         const active = resolveActiveCampaign();
@@ -1769,15 +2107,19 @@ export function apply(ctx, config = {}) {
           return;
         }
 
-        if (mpHost.hasActiveRoom() && !mpHost.isHost()) {
-          const remoteRes = await mpHost.submitPlayerAction({ domain: 'skills', ...body });
-          sendJson(res, 200, {
-            ...remoteRes,
-            ok: true,
-            multiplayer: true,
-            state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
-          });
-          return;
+        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+          try {
+            const remoteRes = await mpHost.submitPlayerAction({ domain: 'skills', ...body });
+            sendJson(res, 200, {
+              ...remoteRes,
+              ok: true,
+              multiplayer: true,
+              state: remoteRes.state ? projectPlayerState(remoteRes.state) : null,
+            });
+            return;
+          } catch (mpErr) {
+            if (!mpErr || mpErr.code !== 'MP_NETWORK_ERROR') throw mpErr;
+          }
         }
 
         const active = resolveActiveCampaign();
@@ -1843,6 +2185,284 @@ export function apply(ctx, config = {}) {
   }));
 
   /* ------------------------------------------------------------------------ */
+  /* v2.1.0 技能验真 / 3960+ 词条检索应用 / 心理博弈狼人杀技能端点               */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VERIFY_SHEET_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'verify-sheet')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        const state = hydrateCampaignState(readState(active.statePath));
+        const verifyRes = verifyCompanionSheetState(state, body);
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'verify-sheet');
+        let wokeGm = false;
+        if (body.confrontInChat === true && verifyRes.promptForGm) {
+          const w = await wakeActiveAgentWithPrompt(verifyRes.promptForGm);
+          wokeGm = w.wokeGm;
+        }
+        sendJson(res, 200, {
+          ...verifyRes,
+          ok: true,
+          wokeGm,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'VERIFY_SHEET_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: TRAITS_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        const tw = await ensureTraitsWerewolfLoaded();
+        if (req.method === 'GET') {
+          const url = new URL(req.url || '/', 'http://localhost');
+          if (!tw) {
+            sendJson(res, 200, { ok: true, total: 0, totalAvailable: 0, items: [], categories: [], rarities: [] });
+            return;
+          }
+          const query = url.searchParams.get('q') || '';
+          const category = url.searchParams.get('category') || undefined;
+          const rarity = url.searchParams.get('rarity') || undefined;
+          const limit = Math.max(1, Math.min(80, Number(url.searchParams.get('limit')) || 24));
+          const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+          const randomCount = Number(url.searchParams.get('random')) || 0;
+          if (randomCount > 0 && typeof tw.rollRandomTraits === 'function') {
+            const rolled = tw.rollRandomTraits(Math.min(12, randomCount), { category });
+            sendJson(res, 200, {
+              ok: true,
+              totalAvailable: typeof tw.getTotalTraitCount === 'function' ? tw.getTotalTraitCount() : rolled.length,
+              items: rolled,
+              categories: tw.TRAIT_CATEGORIES || {},
+              rarities: tw.TRAIT_RARITIES || {},
+            });
+            return;
+          }
+          const found = typeof tw.searchTraits === 'function'
+            ? tw.searchTraits({ query, category, rarity, limit, offset })
+            : { total: 0, items: [] };
+          sendJson(res, 200, {
+            ok: true,
+            totalAvailable: typeof tw.getTotalTraitCount === 'function' ? tw.getTotalTraitCount() : found.total,
+            total: found.total,
+            items: found.items,
+            categories: tw.TRAIT_CATEGORIES || {},
+            rarities: tw.TRAIT_RARITIES || {},
+          });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'apply-traits')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        if (!tw || typeof tw.applyCharacterTraits !== 'function') {
+          sendJson(res, 503, { code: 'TRAITS_UNAVAILABLE', message: '词条引擎尚未就绪。' });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        const state = hydrateCampaignState(readState(active.statePath));
+        const applied = tw.applyCharacterTraits(
+          state,
+          body.actorId || body.actor || 'pc',
+          Array.isArray(body.traitIds) ? body.traitIds : [],
+          { replace: body.replace === true },
+        );
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'apply-traits');
+        sendJson(res, 200, {
+          ok: true,
+          applied,
+          summary: `已为角色「${(applied.actor && applied.actor.name) || body.actorId || 'pc'}」装备 ${applied.appliedTraits.length} 枚特殊初始词条！`,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'TRAITS_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: SOCIAL_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        const tw = await ensureTraitsWerewolfLoaded();
+        if (req.method === 'GET') {
+          sendJson(res, 200, {
+            ok: true,
+            roles: (tw && tw.WEREWOLF_ROLES) || {},
+          });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'social-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        if (!tw) {
+          sendJson(res, 503, { code: 'SOCIAL_ENGINE_UNAVAILABLE', message: '心理博弈与狼人杀技能引擎尚未就绪。' });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        const state = hydrateCampaignState(readState(active.statePath));
+        const sub = String(body.subAction || 'use_skill').trim();
+        let result;
+        let summary = '';
+        if (sub === 'assign_roles') {
+          result = tw.assignSocialRoles(state, body.roleMap || body.roles || 'auto');
+          summary = '🐺 已完成本局心理博弈/狼人杀身份牌暗中分配！';
+        } else if (sub === 'vote') {
+          result = tw.castSocialVote(state, body.votes || {});
+          summary = (result && result.summary) || '🗳️ 本轮放逐投票已结算！';
+        } else {
+          result = tw.useWerewolfSkill(state, {
+            actorId: body.actorId || 'pc',
+            skillId: body.skillId,
+            targetActorId: body.targetActorId,
+            secondaryTargetId: body.secondaryTargetId,
+            elixirMode: body.elixirMode,
+          });
+          summary = (result && (result.narrativePrompt || result.summary || result.verdict)) || '🐺 身份技能已发动！';
+        }
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'social-action');
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          summary,
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'SOCIAL_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.2.0 纯文字大世界地图、迷雾探索、副本邀约组队与多视角平行叙事端点         */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: MAP_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        const wm = await ensureWorldMapLoaded();
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        if (req.method === 'GET') {
+          const state = hydrateCampaignState(readState(active.statePath));
+          if (wm && typeof wm.ensureWorldMap === 'function') wm.ensureWorldMap(state);
+          const projected = projectPlayerState(state);
+          sendJson(res, 200, {
+            ok: true,
+            worldMap: projected.worldMap || null,
+            party: projected.party || [],
+            player: projected.player || null,
+          });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'map-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        if (!wm) {
+          sendJson(res, 503, { code: 'WORLD_MAP_UNAVAILABLE', message: '大世界地图引擎尚未就绪。' });
+          return;
+        }
+        const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'travel';
+        const result = executeWorldMapActionSync(wm, state, subAction, body);
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'map-action');
+        let wokeGm = false;
+        if (body.wakeGm === true && result && result.followupPrompt) {
+          const w = await wakeActiveAgentWithPrompt(result.followupPrompt);
+          wokeGm = w.wokeGm;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          subAction,
+          result,
+          wokeGm,
+          summary: (result && (result.summary || result.responseLine || result.message)) || '地图操作已完成。',
+          state: projectPlayerState(written),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: error && error.code ? error.code : 'MAP_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
   /* 原生模型与深度思考配置端点：GET / POST /dsh-trpg/model-config             */
   /* ------------------------------------------------------------------------ */
 
@@ -1880,6 +2500,7 @@ export function apply(ctx, config = {}) {
             providerId: body.providerId,
             modelId: body.modelId,
             thinkingMode: body.thinkingMode,
+            ...(body.reasoningEffort !== undefined ? { reasoningEffort: body.reasoningEffort } : {}),
           });
         } catch (error) {
           if (error && error.code === 'INVALID_THINKING_MODE') {
@@ -1970,6 +2591,7 @@ export function apply(ctx, config = {}) {
   }
 
   registerMpPost(MP_CONNECT_ENDPOINT, 'mp-connect', async (body) => mpHost.connectServer(body));
+  registerMpPost(MP_RESYNC_ENDPOINT, 'mp-resync', async () => mpHost.reconnectAndSync());
 
   registerMpPost(MP_CREATE_ROOM_ENDPOINT, 'mp-create-room', async (body) => {
     const requestedCid = typeof body.campaignId === 'string' && body.campaignId.trim()

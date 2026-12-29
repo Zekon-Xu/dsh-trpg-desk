@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import {
   atomicWriteJson,
   ensureWorldPresetsLoaded,
+  getSceneSnapshotsPath,
   hydrateCampaignState,
   normalizeDirectorConfig,
   readState,
@@ -260,6 +261,8 @@ export function listCampaigns(dataDir, fallbackStatePath) {
         rulesTemplate: state.flags && state.flags.rulesTemplate ? state.flags.rulesTemplate : '',
         genreTag: wf.genreTag || (state.flags && state.flags.genreLabel) || '',
         presetId: campaign.presetId || (state.flags && state.flags.presetId) || '',
+        durationMode: (state.directorConfig && state.directorConfig.duration && state.directorConfig.duration.mode) || '',
+        syncMeta: state.syncMeta || null,
         runCount: Number(bp.runCount) || 1,
         unlockedEndingsCount: Array.isArray(bp.unlockedEndings) ? bp.unlockedEndings.length : 0,
       };
@@ -329,6 +332,49 @@ export function setActiveCampaignId(dataDir, id, fallbackStatePath) {
   return wanted;
 }
 
+export function renameCampaign(dataDir, input = {}, fallbackStatePath) {
+  const catalog = ensureCatalog(dataDir, fallbackStatePath);
+  const targetId = safeId(input.id || getActiveCampaignId(dataDir, fallbackStatePath));
+  if (!targetId) {
+    const error = new Error('需要指定要重命名的跑团 id。');
+    error.code = 'CAMPAIGN_ID_REQUIRED';
+    throw error;
+  }
+  const entry = catalog.campaigns.find((item) => item.id === targetId);
+  if (!entry) {
+    const error = new Error('找不到要重命名的跑团。');
+    error.code = 'CAMPAIGN_NOT_FOUND';
+    throw error;
+  }
+  const targetPath = resolveInDataDir(dataDir, entry.file);
+  const state = readState(targetPath);
+  state.campaign = state.campaign && typeof state.campaign === 'object' ? { ...state.campaign } : { id: targetId };
+  state.campaign.id = targetId; // 严格保留不可变 campaign.id
+  if (typeof input.title === 'string') {
+    const nextTitle = cleanText(input.title, 80);
+    if (!nextTitle) {
+      const err = new Error('跑团名称不能为空。');
+      err.code = 'CAMPAIGN_TITLE_REQUIRED';
+      throw err;
+    }
+    state.campaign.title = nextTitle;
+  }
+  if (typeof input.episode === 'string') state.campaign.episode = cleanText(input.episode, 80);
+  if (typeof input.edition === 'string') state.campaign.edition = cleanText(input.edition, 80);
+  if (typeof input.tagline === 'string') state.campaign.tagline = cleanText(input.tagline, 400);
+  const written = writeState(targetPath, state);
+  return {
+    campaign: {
+      id: targetId,
+      title: written.campaign.title,
+      episode: written.campaign.episode || '',
+      edition: written.campaign.edition || '',
+      tagline: written.campaign.tagline || '',
+    },
+    state: written,
+  };
+}
+
 export function adoptCampaignFile(dataDir, id, relativeFile, fallbackStatePath) {
   const catalog = ensureCatalog(dataDir, fallbackStatePath);
   const cleanId = safeId(id);
@@ -342,6 +388,69 @@ export function adoptCampaignFile(dataDir, id, relativeFile, fallbackStatePath) 
   }
   writeActiveId(dataDir, cleanId);
   return cleanId;
+}
+
+export function deleteCampaign(dataDir, id, fallbackStatePath) {
+  const wanted = safeId(id);
+  if (!wanted) {
+    const err = new Error('需要指定要删除的跑团 ID。');
+    err.code = 'CAMPAIGN_ID_REQUIRED';
+    throw err;
+  }
+  const catalog = ensureCatalog(dataDir, fallbackStatePath);
+  const idx = catalog.campaigns.findIndex((item) => item.id === wanted);
+  if (idx === -1) {
+    const err = new Error('找不到要删除的跑团。');
+    err.code = 'CAMPAIGN_NOT_FOUND';
+    throw err;
+  }
+
+  const [removed] = catalog.campaigns.splice(idx, 1);
+  let targetPath = null;
+  try {
+    targetPath = resolveInDataDir(dataDir, removed.file);
+  } catch {
+    targetPath = null;
+  }
+
+  if (targetPath) {
+    for (const fileToDelete of [targetPath, `${targetPath}.bak`, getSceneSnapshotsPath(targetPath)]) {
+      try {
+        if (fs.existsSync(fileToDelete)) fs.unlinkSync(fileToDelete);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+
+  if (catalog.campaigns.length === 0) {
+    catalog.defaultCampaignId = '';
+    writeCatalog(dataDir, catalog);
+    writeActiveId(dataDir, '');
+    return {
+      deletedId: wanted,
+      activeCampaignId: '',
+      campaigns: [],
+      empty: true,
+    };
+  }
+
+  if (!catalog.campaigns.some((item) => item.id === catalog.defaultCampaignId)) {
+    catalog.defaultCampaignId = catalog.campaigns[0].id;
+  }
+  writeCatalog(dataDir, catalog);
+
+  const currentActive = readActiveId(dataDir);
+  if (!catalog.campaigns.some((item) => item.id === currentActive)) {
+    writeActiveId(dataDir, catalog.defaultCampaignId || catalog.campaigns[0].id);
+  }
+
+  return {
+    deletedId: wanted,
+    activeCampaignId: getActiveCampaignId(dataDir, fallbackStatePath),
+    campaigns: listCampaigns(dataDir, fallbackStatePath),
+    empty: false,
+  };
 }
 
 function allocateCampaignId(catalog, prefix = 'run') {
@@ -359,15 +468,28 @@ function allocateCampaignId(catalog, prefix = 'run') {
 /* 20 套内置标准剧本库与 `+` AI 自适应创世                                      */
 /* -------------------------------------------------------------------------- */
 
+export async function getDefaultWorldPresetId() {
+  const mod = await ensureWorldPresetsLoaded();
+  if (mod && typeof mod.DEFAULT_PRESET_ID === 'string' && mod.DEFAULT_PRESET_ID.trim()) {
+    return mod.DEFAULT_PRESET_ID.trim();
+  }
+  return 'yunjin-wenjian';
+}
+
 export async function listWorldPresets() {
   const mod = await ensureWorldPresetsLoaded();
+  const defId = (mod && typeof mod.DEFAULT_PRESET_ID === 'string' && mod.DEFAULT_PRESET_ID.trim()) || 'yunjin-wenjian';
   if (mod && typeof mod.listPresetSummaries === 'function') {
-    return mod.listPresetSummaries();
+    return mod.listPresetSummaries().map((p) => ({
+      ...p,
+      isDefault: Boolean(p.isDefault || p.id === defId),
+    }));
   }
   if (mod && Array.isArray(mod.BUILT_IN_CAMPAIGNS)) {
     return mod.BUILT_IN_CAMPAIGNS.map((p) => ({
       id: p.id,
       index: p.index,
+      isDefault: Boolean(p.isDefault || p.id === defId),
       genreTag: p.genreTag,
       icon: p.icon,
       badge: p.badge,
@@ -419,6 +541,17 @@ export async function createPresetCampaign(dataDir, input = {}, fallbackStatePat
     presetId,
     ...(cleanText(input.title, 80) ? { title: cleanText(input.title, 80) } : {}),
   };
+
+  if (typeof input.durationMode === 'string' && input.durationMode.trim()) {
+    state.directorConfig = normalizeDirectorConfig({
+      ...(state.directorConfig || {}),
+      duration: {
+        ...((state.directorConfig && state.directorConfig.duration) || {}),
+        mode: input.durationMode.trim(),
+        ...(Number.isFinite(Number(input.targetNodes)) ? { targetNodes: Math.max(1, Math.min(20, Math.trunc(Number(input.targetNodes)))) } : {}),
+      },
+    });
+  }
 
   hydrateCampaignState(state);
 
@@ -520,6 +653,12 @@ export async function createCustomForgedCampaign(dataDir, input = {}, fallbackSt
   const directorCfg = normalizeDirectorConfig({
     ...(input.partyEcology ? { partyEcology: input.partyEcology } : {}),
     ...(input.resurrectionLaw ? { resurrectionLaw: input.resurrectionLaw } : {}),
+    ...(input.durationMode ? {
+      duration: {
+        mode: String(input.durationMode).trim(),
+        ...(Number.isFinite(Number(input.targetNodes)) ? { targetNodes: Math.max(1, Math.min(20, Math.trunc(Number(input.targetNodes)))) } : {}),
+      },
+    } : {}),
     worldAndPacing: {
       ...(input.revealStyle ? { revealStyle: input.revealStyle } : {}),
       worldLore: {
@@ -911,6 +1050,12 @@ export function createWizardCampaign(dataDir, input = {}, fallbackStatePath) {
   const directorCfg = normalizeDirectorConfig({
     resurrectionLaw: input.resurrectionLaw || genrePreset.resurrectionLaw || 'mystic-revival',
     partyEcology: input.partyEcology || 'pure-coop',
+    ...(input.durationMode ? {
+      duration: {
+        mode: String(input.durationMode).trim(),
+        ...(Number.isFinite(Number(input.targetNodes)) ? { targetNodes: Math.max(1, Math.min(20, Math.trunc(Number(input.targetNodes)))) } : {}),
+      },
+    } : {}),
     worldAndPacing: {
       revealStyle: input.revealStyle || genrePreset.revealStyle || 'gradual-iceberg',
       pacingSpeed: pacingSpeedNum,
