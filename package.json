@@ -1,6 +1,6 @@
 {
   "name": "dsh-trpg-desk",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": false,
   "description": "Software-Grade AI TRPG Mega-Engine: DSH Mega Plugin, Standalone Desktop App, Standalone Android APK, and Autonomous Server Hub & Web Console",
   "license": "MIT",
@@ -27,7 +27,7 @@
     "starfield-hud"
   ],
   "scripts": {
-    "test": "node tests/systems.test.mjs && node tests/presets.test.mjs && node tests/plugin.test.mjs && node tests/server.test.mjs && node tests/android-app.test.mjs && node tests/desktop-app.test.mjs",
+    "test": "node tests/systems.test.mjs && node tests/presets.test.mjs && node tests/traits-werewolf.test.mjs && node tests/world-map.test.mjs && node tests/plugin.test.mjs && node tests/server.test.mjs && node tests/android-app.test.mjs && node tests/desktop-app.test.mjs",
     "pack:bundles": "node scripts/pack.mjs",
     "build:desktop": "node apps/desktop/scripts/build-desktop.mjs",
     "build:apk": "node apps/android/scripts/build-apk.mjs",

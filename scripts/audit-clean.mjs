@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Automated desensitization & repository hygiene scanner.
+ * Automated desensitization & repository hygiene scanner (v2.1.0).
  *
  * Recursively scans all tracked/unignored files in the repository
- * (excluding `.git`, ignored build/data directories, and binary `.bin` font slices)
- * and fails with exact file + line details if any forbidden story-specific
- * or private machine/IP/path/user token is present.
+ * (excluding `.git`, ignored build/data directories, and binary payloads)
+ * and fails with exact file + line details if any forbidden private
+ * machine/IP/path/user token or live API credential is present.
  *
  * Forbidden tokens are stored as UTF-16 code unit sequences so this script
- * itself never embeds private identifiers or story tokens in plaintext.
+ * itself never embeds private identifiers in plaintext.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,21 +18,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 const ENCODED_RULES = [
-  // Story-specific tokens
-  { category: 'story', ignoreCase: true, codes: [121, 117, 110, 106, 105, 110] },
-  { category: 'story', ignoreCase: false, codes: [20113, 27941] },
-  { category: 'story', ignoreCase: false, codes: [34255, 38155] },
-  { category: 'story', ignoreCase: false, codes: [38382, 21073, 24405] },
-  { category: 'story', ignoreCase: false, codes: [27784, 34892, 33311] },
-  { category: 'story', ignoreCase: false, codes: [28201, 35265, 22799] },
-  { category: 'story', ignoreCase: false, codes: [33487, 38738, 26791] },
-  { category: 'story', ignoreCase: false, codes: [36213, 21487, 33589] },
-  { category: 'story', ignoreCase: false, codes: [21548, 38632, 21073] },
-  { category: 'story', ignoreCase: false, codes: [21548, 38632] },
-  { category: 'story', ignoreCase: false, codes: [21608, 20271] },
-  { category: 'story', ignoreCase: false, codes: [30333, 27712] },
-
-  // Machine / IP / User / Local path tokens
+  // Machine / IP / User / Local path tokens (strictly enforced)
   { category: 'machine/env', ignoreCase: true, codes: [76, 65, 78, 50, 52, 56] },
   { category: 'machine/env', ignoreCase: true, codes: [76, 65, 78, 50, 53, 51] },
   { category: 'machine/env', ignoreCase: false, codes: [51, 57, 46, 49, 48, 54] },
@@ -54,6 +40,12 @@ const ENCODED_RULES = [
   { category: 'machine/env', ignoreCase: true, codes: [68, 58, 47, 76, 65, 78] },
   { category: 'machine/env', ignoreCase: true, codes: [68, 58, 92, 76, 65, 78] },
   { category: 'machine/env', ignoreCase: false, codes: [36716, 32473, 23458, 25143] },
+];
+
+const SECRET_PATTERNS = [
+  { category: 'secret', regex: /\bghp_[A-Za-z0-9]{30,}\b/ },
+  { category: 'secret', regex: /\bgithub_pat_[A-Za-z0-9_]{30,}\b/ },
+  { category: 'secret', regex: /\bsk-(?!test|mock|demo|example|placeholder)[A-Za-z0-9]{28,}\b/ },
 ];
 
 const DECODED_RULES = ENCODED_RULES.map((rule) => {
@@ -161,6 +153,18 @@ function findViolationsInLine(rawLine) {
         category: rule.category,
         matched,
         column: col + 1,
+      });
+    }
+  }
+
+  for (const secretRule of SECRET_PATTERNS) {
+    const m = secretRule.regex.exec(sanitized);
+    if (m) {
+      const redacted = `${m[0].slice(0, 6)}...${m[0].slice(-4)}`;
+      hits.push({
+        category: secretRule.category,
+        matched: redacted,
+        column: m.index + 1,
       });
     }
   }

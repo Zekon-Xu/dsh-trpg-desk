@@ -1,7 +1,7 @@
-# INSTALL_FOR_AI.md — AI 智能体全自动安装与分流手册 (`v2.0.0`)
+# INSTALL_FOR_AI.md — AI 智能体全自动安装与分流手册 (`v2.2.0`)
 
 > **本文档专为 DeepSeek（及各类具备终端执行能力的 AI Agent）编写。**
-> 当用户在任何一台新设备上要求你安装或配置 **`dsh-trpg-desk`（v2.0.0）** 时，请先按下方 **「第 0 步 · 终端形态分流」** 选对载体，再从头到尾按步骤执行，不要跳步，也不要凭猜测写错 Profile。
+> 当用户在任何一台新设备上要求你安装或配置 **`dsh-trpg-desk`（v2.2.0）** 时，请先按下方 **「第 0 步 · 终端形态分流」** 选对载体，再从头到尾按步骤执行，不要跳步，也不要凭猜测写错 Profile。
 
 ---
 
@@ -10,7 +10,7 @@
 用户在新电脑的 DeepSeek Harness 中只需直接发送下面这句话：
 
 ```text
-请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.0.0）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
+请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.2.0）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
 ```
 
 *(若用户已在本地下载或解压本仓库文件夹，可直接对 AI 说：`请阅读当前目录下的 INSTALL_FOR_AI.md，严格按步骤帮我把两个插件安装到本机的 DeepSeek Harness 并完成自检。`)*
@@ -19,15 +19,15 @@
 
 ## Step 0 — 终端形态分流准则（AI 先读这一条！）
 
-`dsh-trpg-desk v2.0.0` 采用 **三端四形态架构**，请根据用户当前设备形态选择正确方案：
+`dsh-trpg-desk v2.2.0` 采用 **三端四形态架构**，请根据用户当前设备形态选择正确方案：
 
 1. **电脑端已安装 DeepSeek Harness（Windows / macOS / Linux 桌面客户端或 CLI 端）**：
-   - 继续执行下文的 **Step 1 ~ Step 5**，自动打包并安装 `@local/dsh-trpg-desk@2.0.0` 与 `@local/starfield-hud@1.1.1` 双插件。
+   - 继续执行下文的 **Step 1 ~ Step 5**，自动打包并安装 `@local/dsh-trpg-desk@2.2.0` 与 `@local/starfield-hud@1.1.1` 双插件。
 2. **手机端（Android 手机 / 平板）**：
    - **不要在第三方手机移植版 DSH 中折腾插件！** 手机移植版 DSH 处于封闭沙盒内，内核与插件兼容性受限。
-   - 手机端统一直接安装本项目的 **独立正式签名 Android 应用 `dsh-trpg-desk-v2.0.0.apk`**（包名 `io.github.zekonxu.trpgdesk`）：从 `https://github.com/Zekon-Xu/dsh-trpg-desk/releases` 下载 `.apk` 安装即可（支持直连家里/公网跳板巨型服务端引擎，或手机本机直连 DeepSeek 官方 API 离线畅玩 20 套内置剧本）。
+   - 手机端统一直接安装本项目的 **独立正式签名 Android 应用 `dsh-trpg-desk-v2.2.0.apk`**（包名 `io.github.zekonxu.trpgdesk`）：从 `https://github.com/Zekon-Xu/dsh-trpg-desk/releases` 下载 `.apk` 安装即可（支持直连家里/公网跳板巨型服务端引擎，或手机本机直连 DeepSeek 官方 API 离线畅玩《云津问剑录》等 28 套内置剧本与纯文字世界大地图）。
 3. **未安装 DeepSeek Harness 的电脑**：
-   - 直接从 GitHub Releases 下载独立桌面版 **`dsh-trpg-desk-desktop-win-x64-v2.0.0.zip`** 解压运行 **`TRPGDesk.exe`**（或在仓库内执行 `node apps/desktop/scripts/build-desktop.mjs` / `node apps/desktop/local-host.mjs`），100% 免 DSH 即开即玩。
+   - 直接从 GitHub Releases 下载独立桌面版 **`dsh-trpg-desk-desktop-win-x64-v2.2.0.zip`** 解压运行 **`TRPGDesk.exe`**（或在仓库内执行 `node apps/desktop/scripts/build-desktop.mjs` / `node apps/desktop/local-host.mjs`），100% 免 DSH 即开即玩。
 
 ---
 
@@ -98,13 +98,13 @@ ls -la "$HOME/.dsh/profiles"
    - 两个插件均声明 `"engines": { "dsh": ">=0.3.0-rc.2 <0.5.0" }`，原生兼容 DSH `0.3.0-rc.2+` 与 `0.4.0-rc.1+`。
    - 升级时请先 `plugin remove` 移除旧包再用 `plugin add` 安装新 `.tgz`，切勿只手拷单个 `.js` 文件。
 4. **红线 4：严禁触碰玩家已有存档目录 `~/.dsh/trpg-data/`！**
-   - 跑团存档与偏好配置独立存放在 `~/.dsh/trpg-data/`（不在 `profiles/<profile>/node_modules` 内）。`v2.0.0` 引擎支持对旧版单团/多团存档无损自动兼容升级，安装或重装插件时**严禁删除或覆盖 `~/.dsh/trpg-data/`**。
+   - 跑团存档与偏好配置独立存放在 `~/.dsh/trpg-data/`（不在 `profiles/<profile>/node_modules` 内）。`v2.2.0` 引擎支持对旧版存档（包括进行中的《云津问剑录》存档）无损自动热升级（自动补充 14 节点世界大地图、6 大结局骨架与角色专属商店），安装或重装插件时**严禁删除或覆盖 `~/.dsh/trpg-data/`**。
 5. **红线 5：Windows PowerShell 5.1 语法注意！**
    - CLI 路径含空格（`DeepSeek Harness`），必须用调用运算符 `& $cli ...` 执行；且不要使用 `&&`。
 
 ---
 
-## Step 3 — 克隆、打包并安装 `v2.0.0` 双插件
+## Step 3 — 克隆、打包并安装 `v2.2.0` 双插件
 
 通过 `node scripts/pack.mjs` 生成标准 `.tgz` 归档后再用**绝对路径**传给 `dsh plugin add`（若机器未装全局 `npm`，也可直接把 `packages/dsh-trpg-desk` 与 `packages/starfield-hud` 的绝对目录路径传给 `dsh plugin add`）。
 
@@ -133,7 +133,7 @@ git clone https://github.com/Zekon-Xu/dsh-trpg-desk.git $workDir
 Push-Location $workDir
 node scripts/pack.mjs
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "pack.mjs failed" }
-$trpgTgz = (Resolve-Path ".\dist\local-dsh-trpg-desk-2.0.0.tgz").Path
+$trpgTgz = (Resolve-Path ".\dist\local-dsh-trpg-desk-2.2.0.tgz").Path
 $hudTgz  = (Resolve-Path ".\dist\local-starfield-hud-1.1.1.tgz").Path
 Pop-Location
 
@@ -146,9 +146,9 @@ if ($existingContent -match "@local/starfield-hud") {
   & $cli plugin --profile $profileName remove "@local/starfield-hud"
 }
 
-# 6. 使用绝对路径安装 v2.0.0 跑团台与星空 HUD
+# 6. 使用绝对路径安装 v2.2.0 跑团台与星空 HUD
 & $cli plugin --profile $profileName add $trpgTgz
-if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/dsh-trpg-desk@2.0.0" }
+if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/dsh-trpg-desk@2.2.0" }
 
 & $cli plugin --profile $profileName add $hudTgz
 if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/starfield-hud@1.1.1" }
@@ -173,13 +173,13 @@ if [ -f "$PROFILE_PKG" ]; then
   echo "Backed up profile package.json to $BAK_DIR"
 fi
 
-# 3. 克隆并构建 v2.0.0 .tgz 包
+# 3. 克隆并构建 v2.2.0 .tgz 包
 WORK_DIR="/tmp/dsh-trpg-desk-install"
 rm -rf "$WORK_DIR"
 git clone https://github.com/Zekon-Xu/dsh-trpg-desk.git "$WORK_DIR"
 (cd "$WORK_DIR" && node scripts/pack.mjs)
 
-TRPG_TGZ="$WORK_DIR/dist/local-dsh-trpg-desk-2.0.0.tgz"
+TRPG_TGZ="$WORK_DIR/dist/local-dsh-trpg-desk-2.2.0.tgz"
 HUD_TGZ="$WORK_DIR/dist/local-starfield-hud-1.1.1.tgz"
 
 # 4. 如已存在旧版同名插件则先移除
@@ -203,15 +203,17 @@ fi
 
 ### 核验 1：检查 `profiles/<profile>/package.json` 注册表
 读取 `~/.dsh/profiles/<profile>/package.json`，确认：
-- `dependencies` 中包含 `"@local/dsh-trpg-desk"`（`2.0.0`）与 `"@local/starfield-hud"`（`1.1.1`）；
+- `dependencies` 中包含 `"@local/dsh-trpg-desk"`（`2.2.0`）与 `"@local/starfield-hud"`（`1.1.1`）；
 - `dsh.profile.bundles` 数组中同时包含 `"@local/dsh-trpg-desk"` 与 `"@local/starfield-hud"`。
 
-### 核验 2：检查 `node_modules` v2.0.0 巨型引擎模块与 ~11 MB 字体分片完整性
+### 核验 2：检查 `node_modules` v2.2.0 巨型引擎 5 大模块与 ~11 MB 字体分片完整性
 确认 `~/.dsh/profiles/<profile>/node_modules/` 下以下文件全部存在且非空：
 - `@local/dsh-trpg-desk/index.js`、`client.js`、`model-config.js`、`cordis.patch.yml`
 - `@local/dsh-trpg-desk/systems/director-config.js`
 - `@local/dsh-trpg-desk/systems/items-economy-skills.js`
-- `@local/dsh-trpg-desk/systems/world-presets.js`（20 套内置标准剧本库）
+- `@local/dsh-trpg-desk/systems/world-presets.js`（28 套内置标准剧本库，含 #1 默认主推《云津问剑录》与 #22–#28 七大豪华桌游专场）
+- `@local/dsh-trpg-desk/systems/traits-werewolf.js`（4,010 个初始词条与 12 大热插拔桌游/狼人杀模块引擎）
+- `@local/dsh-trpg-desk/systems/world-map.js`（纯文字世界大地图、副本邀约判定与多视角平行旁白引擎）
 - `@local/dsh-trpg-desk/fonts/maple-mono-cn-semi.bin`（**约 11 MB**，字节数 `> 10000000`）与 `maple-mono-cn-semi.meta.json`
 - `@local/starfield-hud/index.js`、`client.js`、`cordis.patch.yml`
 
@@ -225,6 +227,8 @@ $required = @(
   "$nm\@local\dsh-trpg-desk\systems\director-config.js",
   "$nm\@local\dsh-trpg-desk\systems\items-economy-skills.js",
   "$nm\@local\dsh-trpg-desk\systems\world-presets.js",
+  "$nm\@local\dsh-trpg-desk\systems\traits-werewolf.js",
+  "$nm\@local\dsh-trpg-desk\systems\world-map.js",
   "$nm\@local\dsh-trpg-desk\cordis.patch.yml",
   "$nm\@local\dsh-trpg-desk\fonts\maple-mono-cn-semi.bin",
   "$nm\@local\starfield-hud\index.js",
@@ -234,7 +238,7 @@ foreach ($f in $required) {
   if (-not (Test-Path $f)) { throw "MISSING FILE: $f" }
 }
 $fontSize = (Get-Item "$nm\@local\dsh-trpg-desk\fonts\maple-mono-cn-semi.bin").Length
-Write-Host "All v2.0.0 plugin files verified! Font slice binary size: $fontSize bytes"
+Write-Host "All v2.2.0 plugin files verified! Font slice binary size: $fontSize bytes"
 ```
 
 ### 核验 3：运行中宿主的本地 HTTP 路由探活（可选）
@@ -250,11 +254,14 @@ Write-Host "All v2.0.0 plugin files verified! Font slice binary size: $fontSize 
 
 ---
 
-## Step 5 — 重启后的 v2.0.0 快速上手指引（附带告诉用户）
+## Step 5 — 重启后的 v2.2.0 快速上手指引（附带告诉用户）
 
-1. **顶栏极速跑团模型配置（紧挨「回到对话」左侧）**：
-   - 打开左侧边栏剑形图标 **「跑团台」**，顶栏「回到对话」按钮正左侧即为 **`⚙ 模型配置`**（默认已开启 **`⚡ 关闭深度思考`**，点选行动秒出下一拍剧情；也可随时在弹窗中勾选切换 DSH 已配置的任意供应商与模型）。
-2. **20 套内置剧本一键开玩 & `＋` AI 自适应创造新剧本**：
-   - 在 **「剧本库」** 中可直接从无限流、诡异复苏、末世生存、修仙种田、田园养老、都市恋爱等 **20 套完整剧本** 一键开跑（每套均带专属属性、专属商城、专属技能树与 6 大结局蓝图）；或点击 **`「＋ 自定义新剧本（AI 自适应创造）」`** 让 AI 按你的脑洞现场锻造专属世界观系统！
-3. **现场手动可视化掷骰、商城扑克、导演台与多端联机**：
-   - 在 **「总览」** 体验现场翻滚骰子动画、同伴援护与能力卡助推；在 **「商城/卡牌」** 逛四大货架与 54 张扑克/三大卡组；在 **「导演配置」** 自由调节突发事件权重、无限流/慢炖节奏、战争迷雾与生死复活法则；在 **「联机」** 页填入服务端地址（如 `203.0.113.10:19680` 或 `http://203.0.113.10/trpg-hub`）即可与电脑独立版、手机 APK 版或网页端好友跨端同桌跑团！
+1. **顶栏极速跑团模型配置（紧挨「回到对话」左侧，自动同步 `cordis.patch.yml`）**：
+   - 打开左侧边栏剑形图标 **「跑团台」**，顶栏「回到对话」按钮正左侧即为 **`⚙ 模型配置`**——它会自动读取本机 DSH `cordis.patch.yml`（`llm-pi-ai` / `agent-default-model`，如 `DeepSeek-V4.1-Flash-1214`、`DeepSeek-V4.1-Flash`、`Kimi-K2.7-Code`、`Qwen3.8-27b`、`GLM-5.3-Flash` 等）并默认设为 **`⚡ 关闭深度思考（off）`**，点选行动秒出下一拍剧情；独立桌面端 `TRPGDesk.exe` 也会开箱自动复用本机 `.dsh` 模型配置，Web 与手机 APK 还支持一键粘贴导入 `cordis.patch.yml` 或实时拉取 `/v1/models`。
+2. **28 套带时长标签的内置剧本（#1 默认旗舰《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》+ #22–#28 七大豪华桌游专场）& 🗺 非线性双模文字大地图**：
+   - 在 **「剧本库」** 中默认置顶推荐超豪华轻小说旗舰 **《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》**（原《云津问剑录》六卷完整版，保留 `yunjin-wenjian` 存档兼容），全部 **28 套剧本** 均自带 **非线性双模纯文字世界大地图** 与 **`⏱ 游玩时长标签`**（支持 **⚡ 2～3h 速通竞技短局 + `🏆` 完赛第 1/2/3 名综合评分排行榜**、**🎬 3～5h 黄金单话剧场**、**🏛 多日长线战役** 与 **♾ 无限章节爽玩模式**）；并可随时热插拔开关 **12 大经典桌游规则模块**（狼人杀/血染钟楼/阿瓦隆/剧本杀/三国杀/CoC/D&D/构筑肉鸽/大富翁/德州梭哈/UNO/卡坦岛）与抽取 **4,010 个初始特殊词条**。
+   - 打开 **「🗺 世界地图」** 已解锁地图看板可自由驱散迷雾、前往居住地休整、穿梭日常场所互动或向同伴发起 **「🤝 副本邀约组队判定（好感/信赖/霸气/分红）」**；进入副本后，「总览」在聚焦主视角之余还会同步呈现 **「📡 平行视角旁白 · 此时另一边……」** 展现留守队友的自主行动！随时支持一键 **`✏️ 重命名跑团`**、**`🗑 删除跑团`** 与 **`⏪ 撤回本幕场景`**。
+   - 点击 **`「＋ 自定义新剧本（AI 自适应创造）」`** 可通过**点选推荐灵感词条 + 随机换一批 + 可选自由输入**零打字捏出专属世界观系统；并随时支持**一键删除跑团存档**、在「总览」**撤回本幕场景回退上一拍**及删除单条记录。
+3. **13px 星空毛玻璃 `🎨 外观` 定制、角色专属受控商城、现场掷骰与多端联机**：
+   - 面板默认采用契合 DSH 原生界面的 **`13px` 高密度无衬线排版 + 透出星空极光的毛玻璃背景**，点击顶栏 **`🎨 外观`** 可随时调节 `11px ~ 20px` 字号、4 套字体（含内置 Maple Mono CN / 宋刻衬线）与卡片通透度；
+   - 在 **「总览」** 体验现场翻滚骰子动画、同伴援护与能力卡助推；在 **「商城/卡牌」** 切换**每位角色专属独立货架**（受回合冷却、游戏天数、得卡共鸣刷新与行商刷新令控制，拒绝无脑秒刷）及 54 张扑克/三大卡组；在 **「导演配置」** 自由调节突发事件权重、无限流/慢炖节奏、商店刷新规则、战争迷雾与生死复活法则；在 **「联机」** 页填入服务端地址（如 `203.0.113.10:19680` 或 `http://203.0.113.10/trpg-hub`）即可与电脑独立版、手机 APK 版或网页端好友跨端同桌跑团！
