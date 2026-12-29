@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
     const SCENE_MANAGE_ENDPOINT = '/dsh-trpg/scene-manage';
     const PRESETS_ENDPOINT = '/dsh-trpg/presets';
     const DIRECTOR_ENDPOINT = '/dsh-trpg/director';
+    const DIRECTOR_AUTH_ENDPOINT = '/dsh-trpg/director-auth';
     const MANUAL_ROLL_ENDPOINT = '/dsh-trpg/roll-manual';
     const SHOP_ENDPOINT = '/dsh-trpg/shop';
     const CARDS_ENDPOINT = '/dsh-trpg/cards';
@@ -25,7 +26,15 @@ window.__ModuleLoader__.load({
     const TRAITS_ENDPOINT = '/dsh-trpg/traits';
     const SOCIAL_ENDPOINT = '/dsh-trpg/social';
     const MAP_ENDPOINT = '/dsh-trpg/map';
+    const NPCS_ENDPOINT = '/dsh-trpg/npcs';
+    const PERCEIVED_ENDPOINT = '/dsh-trpg/perceived';
     const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
+    const UPDATE_CHECK_ENDPOINT = '/dsh-trpg/update/check';
+    const UPDATE_APPLY_ENDPOINT = '/dsh-trpg/update/apply';
+    const VAULT_ENDPOINT = '/dsh-trpg/vault';
+    const VAULT_UPLOAD_ENDPOINT = '/dsh-trpg/vault/upload';
+    const VAULT_DOWNLOAD_ENDPOINT = '/dsh-trpg/vault/download';
+    const VAULT_DELETE_ENDPOINT = '/dsh-trpg/vault/delete';
     const FONT_ENDPOINT = '/dsh-trpg/font/maple';
 
     const MP_STATUS_ENDPOINT = '/dsh-trpg/mp/status';
@@ -38,6 +47,8 @@ window.__ModuleLoader__.load({
     const MP_SETTLE_ENDPOINT = '/dsh-trpg/mp/settle';
     const MP_MODE_ENDPOINT = '/dsh-trpg/mp/mode';
     const MP_TRANSFER_HOST_ENDPOINT = '/dsh-trpg/mp/transfer-host';
+    const MP_AUTOPILOT_ENDPOINT = '/dsh-trpg/mp/autopilot';
+    const MP_AWAY_DIGEST_ENDPOINT = '/dsh-trpg/mp/away-digest';
 
     const RESUME_TEXT = '继续跑团，读取存档。';
 
@@ -75,7 +86,7 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         'nav.label': '跑团台',
-        'page.eyebrow': '跑团台 v2.2 · 全景导演 · 大世界地图与多视角平行叙事',
+        'page.eyebrow': '跑团台 v2.3 · 深度扮演视角隔离 · 活态世界 NPC 与全景导演',
         'page.loading': '正在翻存档……',
         'page.errorTitle': '存档没翻出来',
         'page.badResponse': '存档返回的内容不是有效的 JSON。',
@@ -94,6 +105,7 @@ window.__ModuleLoader__.load({
         'page.fontcredit': '字体：Maple Mono CN SemiBold（SIL OFL 1.1）',
         'tab.overview': '总览',
         'tab.map': '🗺 世界地图',
+        'tab.npcs': '🧑‍🤝‍🧑 NPC 看板',
         'tab.player': '主角卡',
         'tab.party': '同队',
         'tab.shop': '商店与卡牌',
@@ -179,7 +191,7 @@ window.__ModuleLoader__.load({
         'rolls.fumble': '大失败',
         'rolls.adv': '优势',
         'rolls.dis': '劣势',
-        'party.title': '同队档案与迷雾底牌',
+        'party.title': '同队档案与底牌档案',
         'party.empty': '还没有队友登场。',
         'character.title': '主角卡',
         'character.missing': '这个团还没有主角卡。',
@@ -187,7 +199,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         'nav.label': 'TRPG Desk',
-        'page.eyebrow': 'TRPG Desk v2.2 · World Atlas, Multi-POV & Cloud Continuity',
+        'page.eyebrow': 'TRPG Desk v2.3 · Deep Roleplay, NPC Board & Perspective Isolation',
         'page.loading': 'Loading save…',
         'page.errorTitle': 'Could not load save',
         'page.badResponse': 'The endpoint did not return valid JSON.',
@@ -206,6 +218,7 @@ window.__ModuleLoader__.load({
         'page.fontcredit': 'Typeface: Maple Mono CN SemiBold (SIL OFL 1.1)',
         'tab.overview': 'Overview',
         'tab.map': '🗺 World Map',
+        'tab.npcs': '🧑‍🤝‍🧑 NPCs',
         'tab.player': 'Hero',
         'tab.party': 'Party',
         'tab.shop': 'Shop & Cards',
@@ -927,6 +940,10 @@ window.__ModuleLoader__.load({
       const a = props.actor || {};
       const wf = props.worldFramework || null;
       const isCompanion = Boolean(props.isCompanion);
+      const viewMode = props.viewMode || 'player';
+      const directorToken = props.directorToken || '';
+      const partyList = Array.isArray(props.party) ? props.party : [];
+      const traitDraft = props.traitDraft || null;
       const onStateUpdate = props.onStateUpdate;
       const onShowToast = props.onShowToast;
       const attributes = resolveAttributeEntries(a, wf);
@@ -942,31 +959,45 @@ window.__ModuleLoader__.load({
       const hasPathInfo = Boolean(a.path || a.realm);
       const rel = a.relationship || null;
       const secrets = Array.isArray(a.hiddenSecrets) ? a.hiddenSecrets : [];
-      const initialTraits = Array.isArray(a.initialTraits) ? a.initialTraits : [];
+      const initialTraits = (Array.isArray(a.traits) && a.traits.length > 0)
+        ? a.traits
+        : (Array.isArray(a.initialTraits) ? a.initialTraits : []);
       const hasLifeDeathBond = initialTraits.some((t) => t && (t.id === 'life-and-death-bond' || t.name === '生死相依'));
       const lockState = a.sheetLockState || null;
+      const canManageTraits = !isCompanion || viewMode === 'director';
+      const verifiableTargets = partyList.filter((m) => m && m.id && m.id !== (a.id || 'pc'));
 
       const [verifyOpen, setVerifyOpen] = useState(false);
+      const [verifyTargetId, setVerifyTargetId] = useState((verifiableTargets[0] && verifiableTargets[0].id) || '');
       const [verifyAspect, setVerifyAspect] = useState('items');
       const [verifyBusy, setVerifyBusy] = useState(false);
       const [verifyResult, setVerifyResult] = useState(null);
 
       const [traitOpen, setTraitOpen] = useState(false);
+      const [traitScope, setTraitScope] = useState('opening');
       const [traitQuery, setTraitQuery] = useState('');
       const [traitList, setTraitList] = useState([]);
       const [traitTotal, setTraitTotal] = useState(0);
       const [traitBusy, setTraitBusy] = useState(false);
 
+      const effectiveVerifyTargetId = verifiableTargets.some((m) => m.id === verifyTargetId)
+        ? verifyTargetId
+        : ((verifiableTargets[0] && verifiableTargets[0].id) || '');
+
       async function runVerify(confrontInChat) {
-        if (!a.id || verifyBusy) return;
+        if (!effectiveVerifyTargetId || verifyBusy) return;
         setVerifyBusy(true);
         try {
           const res = await fetch(VERIFY_SHEET_ENDPOINT, {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'verify-sheet' },
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'verify-sheet',
+              ...(directorToken ? { 'x-dsh-trpg-director-token': directorToken } : {}),
+            },
             body: JSON.stringify({
-              actorId: a.id,
+              actorId: effectiveVerifyTargetId,
               aspect: verifyAspect,
               confrontInChat: Boolean(confrontInChat),
             }),
@@ -987,9 +1018,12 @@ window.__ModuleLoader__.load({
       async function fetchTraits(opts) {
         setTraitBusy(true);
         try {
-          const qs = opts && opts.random
-            ? `?random=${opts.random}`
-            : `?q=${encodeURIComponent(traitQuery.trim())}&limit=16`;
+          const scope = (opts && opts.scope) || traitScope;
+          const qs = scope === 'opening'
+            ? (opts && opts.random ? `?opening=1&random=${opts.random}` : '?opening=1&limit=24')
+            : (opts && opts.random
+              ? `?random=${opts.random}`
+              : `?q=${encodeURIComponent(traitQuery.trim())}&limit=16`);
           const res = await fetch(`${TRAITS_ENDPOINT}${qs}`, { cache: 'no-store', credentials: 'same-origin' });
           let data = null;
           try { data = await res.json(); } catch (_e) { data = null; }
@@ -1002,15 +1036,19 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function equipTrait(traitId) {
-        if (!traitId || traitBusy) return;
+      async function callTraitPost(payload, fallbackMsg) {
+        if (traitBusy) return;
         setTraitBusy(true);
         try {
           const res = await fetch(TRAITS_ENDPOINT, {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'content-type': 'application/json', 'x-dsh-trpg-action': 'apply-traits' },
-            body: JSON.stringify({ actorId: a.id || 'pc', traitIds: [traitId], replace: false }),
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'apply-traits',
+              ...(directorToken ? { 'x-dsh-trpg-director-token': directorToken } : {}),
+            },
+            body: JSON.stringify({ actorId: a.id || 'pc', ...payload }),
           });
           let data = null;
           try { data = await res.json(); } catch (_e) { data = null; }
@@ -1018,10 +1056,15 @@ window.__ModuleLoader__.load({
           if (data && data.state && typeof onStateUpdate === 'function') onStateUpdate(data.state);
           if (data && data.summary && typeof onShowToast === 'function') onShowToast(data.summary);
         } catch (err) {
-          if (typeof onShowToast === 'function') onShowToast(err && err.message ? err.message : '装备词条失败');
+          if (typeof onShowToast === 'function') onShowToast(err && err.message ? err.message : fallbackMsg);
         } finally {
           setTraitBusy(false);
         }
+      }
+
+      async function equipTrait(traitId) {
+        if (!traitId) return;
+        await callTraitPost({ subAction: 'apply', traitIds: [traitId], replace: false }, '装备词条失败');
       }
 
       return h('article', { className: 'dt-card' },
@@ -1031,6 +1074,7 @@ window.__ModuleLoader__.load({
             hasLifeDeathBond ? h(Badge, { tone: 'mythic' }, '💞 生死相依 · 免验真无保留') : null,
             a.lifeStatusLabel ? h(Badge, { tone: lifeTone(a.lifeStatus) }, a.lifeStatusLabel) : null,
             a.factionLabel ? h(Badge, { tone: a.faction === 'unknown' ? 'warn' : (a.faction === 'hostile' ? 'bad' : 'accent') }, a.factionLabel) : null,
+            isCompanion && viewMode === 'player' ? h(Badge, null, '🎭 感知视角') : null,
             activeConditions.length ? h(Badge, { tone: 'warn' }, activeConditions.join('、')) : h(Badge, { tone: 'good' }, tr('label.normal')),
           ),
         ),
@@ -1040,16 +1084,22 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dt-label' }, [a.school, a.age ? `${a.age} ${tr('actor.ageUnit')}` : ''].filter(Boolean).join(' · ')),
           ),
           h('div', { className: 'dt-toptools', style: { width: 'auto' } },
-            h('button', {
+            canManageTraits ? h('button', {
               type: 'button',
               className: 'dt-btn dt-btn-xs',
               onClick: () => {
                 const nextOpen = !traitOpen;
                 setTraitOpen(nextOpen);
-                if (nextOpen && traitList.length === 0) fetchTraits({ random: 6 });
+                if (nextOpen && traitList.length === 0) fetchTraits({ scope: 'opening', random: 6 });
               },
-            }, '✨ 3960+ 初始词条'),
-            isCompanion && !hasLifeDeathBond ? h('button', {
+            }, '✨ 开局核心词条 / 词条库') : null,
+            canManageTraits ? h('button', {
+              type: 'button',
+              className: 'dt-btn dt-btn-xs dt-primary',
+              disabled: traitBusy,
+              onClick: () => callTraitPost({ subAction: 'draw-midgame', triggerReason: '局中三选一词条觉醒' }, '触发觉醒抽卡失败'),
+            }, '🌟 局中三选一觉醒抽卡') : null,
+            !isCompanion && verifiableTargets.length > 0 ? h('button', {
               type: 'button',
               className: `dt-btn dt-btn-xs${verifyOpen ? ' dt-primary' : ''}`,
               onClick: () => setVerifyOpen((v) => !v),
@@ -1062,29 +1112,77 @@ window.__ModuleLoader__.load({
             key: (t && t.id) || `tr-${i}`,
             tone: (t && (t.id === 'life-and-death-bond' || t.rarity === 'mythic' || t.rarity === 'legendary')) ? 'mythic' : 'accent',
           }, `✦ ${(t && t.name) || String(t)}`)),
-        ) : null,
+        ) : (isCompanion && viewMode === 'player' ? h('div', { className: 'dt-label', style: { marginTop: '4px' } }, '🔒 他人隐藏词条在游玩模式下不可直接窥探（高信赖或生死相依后可见）') : null),
         tags.length ? h('div', { className: 'dt-tags' }, ...tags.map((tag, i) => h(Badge, { key: `tag-${i}`, tone: i === 0 ? 'accent' : undefined }, tag))) : null,
         hasPathInfo ? h('div', { className: 'dt-label', style: { marginTop: '5px' } }, `${tr('label.path')}　${a.path || '—'}　·　${tr('label.realm')}　${a.realm || '—'}`) : null,
 
-        /* 信赖度分层解锁进度条提示 */
-        lockState && (lockState.statsLocked || lockState.itemsLocked || lockState.abilitiesLocked) ? h('div', { className: 'dt-banner', style: { marginTop: '7px', marginBottom: 0 } },
-          h('span', null,
-            `🔒 信赖度分层保密（当前 Trust ${rel && rel.trust !== undefined ? rel.trust : '?'} · 解锁阈值：属性≥${(lockState.requiredTrust && lockState.requiredTrust.stats) || 25} / 道具≥${(lockState.requiredTrust && lockState.requiredTrust.items) || 45} / 绝技≥${(lockState.requiredTrust && lockState.requiredTrust.abilities) || 65}）`),
-          h('span', { className: 'dt-label' }, '提升羁绊或使用「🔍 技能验真」可提前破雾'),
+        /* 局中三选一词条觉醒抽卡弹窗区（仅对自己或导演模式可见） */
+        canManageTraits && traitDraft && Array.isArray(traitDraft.choices) && traitDraft.choices.length > 0 ? h('div', {
+          className: 'dt-stat-editor',
+          style: { marginTop: '10px', borderColor: 'var(--dsw-alias-brand-primary)' },
+        },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, `✨ 局中三选一词条觉醒抽卡 · ${traitDraft.reason || '里程碑觉醒'}`),
+              h('div', { className: 'dt-label' }, '从以下 3 枚觉醒词条中挑选 1 枚永久装备（他人游玩视角不可见）：'),
+            ),
+            traitDraft.rerollsLeft > 0 ? h('button', {
+              type: 'button',
+              className: 'dt-btn dt-btn-xs',
+              disabled: traitBusy,
+              onClick: () => callTraitPost({ subAction: 'reroll-draft' }, '重抽失败'),
+            }, `🎲 重抽卡池（剩 ${traitDraft.rerollsLeft} 次）`) : null,
+          ),
+          h('div', { className: 'dt-cols', style: { marginTop: '8px' } },
+            ...traitDraft.choices.map((ch) => h('div', { key: ch.id, className: 'dt-preset' },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' } },
+                h('strong', null, `✦ ${ch.name}`),
+                ch.rarity ? h(Badge, { tone: rarityTone(ch.rarity) }, ch.rarity) : null,
+              ),
+              h('div', { className: 'dt-label', style: { marginTop: '4px', lineHeight: 1.55 } }, ch.description || ch.summary || '特殊觉醒效果'),
+              h('div', { style: { marginTop: '8px' } },
+                h('button', {
+                  type: 'button',
+                  className: 'dt-btn dt-btn-xs dt-primary',
+                  disabled: traitBusy,
+                  onClick: () => callTraitPost({ subAction: 'claim-draft', traitId: ch.id }, '领取觉醒词条失败'),
+                }, '✨ 选择此觉醒词条'),
+              ),
+            )),
+          ),
         ) : null,
 
-        /* 内嵌 3,960+ 初始特殊词条抽取/搜索面板 */
-        traitOpen ? h('div', { className: 'dt-stat-editor', style: { marginTop: '8px' } },
+        /* 感知层与信赖度分层提示 */
+        lockState && (lockState.statsLocked || lockState.itemsLocked || lockState.abilitiesLocked) ? h('div', { className: 'dt-banner', style: { marginTop: '7px', marginBottom: 0 } },
+          h('span', null,
+            `🔒 游玩模式视角隔离：对方真实底细未完全敞开，当前仅展示你在对话中打听到的感知情报（?? 表示尚未打听）。`),
+          h('span', { className: 'dt-label' }, '可在「主角卡 → 🔍 技能验真」验证真伪，或在对话中直接询问对方'),
+        ) : null,
+
+        /* 内嵌开局核心词条 (56) / 全库词条 (4010+) 抽取搜索面板 */
+        canManageTraits && traitOpen ? h('div', { className: 'dt-stat-editor', style: { marginTop: '8px' } },
+          h('div', { className: 'dt-chip-row', style: { margin: '0 0 6px' } },
+            h('button', {
+              type: 'button',
+              className: `dt-chip${traitScope === 'opening' ? ' dt-on' : ''}`,
+              onClick: () => { setTraitScope('opening'); fetchTraits({ scope: 'opening', random: 6 }); },
+            }, '🌟 开局核心词条池 (56 精选)'),
+            h('button', {
+              type: 'button',
+              className: `dt-chip${traitScope === 'all' ? ' dt-on' : ''}`,
+              onClick: () => { setTraitScope('all'); fetchTraits({ scope: 'all', random: 6 }); },
+            }, '📚 全部词条库 (4010+)'),
+          ),
           h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
-            h('input', {
+            traitScope === 'all' ? h('input', {
               type: 'text',
               className: 'dt-input',
               value: traitQuery,
-              placeholder: `检索 ${traitTotal || '3960+'} 枚特殊初始词条（例如：生死相依 / 神探 / 赌徒）`,
+              placeholder: `检索 ${traitTotal || '4010+'} 枚特殊词条（例如：生死相依 / 神探 / 赌徒）`,
               onChange: (e) => setTraitQuery(e.target.value),
-            }),
-            h('button', { type: 'button', className: 'dt-btn dt-btn-xs dt-primary', disabled: traitBusy, onClick: () => fetchTraits({}) }, '搜索'),
-            h('button', { type: 'button', className: 'dt-btn dt-btn-xs', disabled: traitBusy, onClick: () => fetchTraits({ random: 6 }) }, '🎲 随机抽 6 枚'),
+            }) : null,
+            traitScope === 'all' ? h('button', { type: 'button', className: 'dt-btn dt-btn-xs dt-primary', disabled: traitBusy, onClick: () => fetchTraits({ scope: 'all' }) }, '搜索') : null,
+            h('button', { type: 'button', className: 'dt-btn dt-btn-xs', disabled: traitBusy, onClick: () => fetchTraits({ scope: traitScope, random: 6 }) }, '🎲 随机抽 6 枚'),
           ),
           traitList.length > 0 ? h('div', { className: 'dt-chip-row', style: { margin: '4px 0 0' } },
             ...traitList.map((t) => h('button', {
@@ -1095,16 +1193,29 @@ window.__ModuleLoader__.load({
               title: t.description || t.summary || '',
               onClick: () => equipTrait(t.id),
             }, `+ ${t.name}${t.rarity ? ` [${t.rarity}]` : ''}`)),
-          ) : h('div', { className: 'dt-label' }, traitBusy ? '正在检索词条库……' : '输入关键词搜索或点击「随机抽 6 枚」。'),
+          ) : h('div', { className: 'dt-label' }, traitBusy ? '正在检索词条库……' : '点击「随机抽 6 枚」抽取词条。'),
         ) : null,
 
-        /* 主动技能验真 / 测谎查物交互框 */
-        isCompanion && verifyOpen ? h('div', { className: 'dt-stat-editor', style: { marginTop: '8px', borderColor: 'var(--dsw-alias-border-selected)' } },
-          h('div', { className: 'dt-kicker2' }, `🔍 对「${a.name}」发起技能验真 / 读心测谎（查验是否藏私、伪造战力或潜伏卧底）`),
-          h('div', { className: 'dt-chip-row', style: { margin: '4px 0' } },
+        /* 主角卡内置：主动技能验真 / 测谎查物交互框（使用我的技能查验任意队友！） */
+        !isCompanion && verifiableTargets.length > 0 && verifyOpen ? h('div', { className: 'dt-stat-editor', style: { marginTop: '8px', borderColor: 'var(--dsw-alias-border-selected)' } },
+          h('div', { className: 'dt-kicker2' }, '🔍 我的技能验真 / 测谎查物（动用主角的洞察与技能核验任意队友的感知属性、随身物品或真实立场）'),
+          h('div', { className: 'dt-field-row', style: { marginTop: '6px' } },
+            h('label', { className: 'dt-field', style: { marginTop: 0 } },
+              h('span', { className: 'dt-label' }, '选择要查验的目标队友'),
+              h('select', {
+                className: 'dt-select',
+                value: effectiveVerifyTargetId,
+                disabled: verifyBusy,
+                onChange: (e) => { setVerifyTargetId(e.target.value); setVerifyResult(null); },
+              },
+                ...verifiableTargets.map((m) => h('option', { key: m.id, value: m.id }, `${m.name || m.id}（${m.publicRole || m.role || '同行者'}）`)),
+              ),
+            ),
+          ),
+          h('div', { className: 'dt-chip-row', style: { margin: '6px 0' } },
             ...[
-              ['items', '🎒 查验随身道具（看有没藏私/假道具）'],
-              ['stats', '📊 查验真实属性与战力'],
+              ['items', '🎒 查验随身道具（核对有没藏私/假道具）'],
+              ['stats', '📊 查验感知属性与真实战力'],
               ['allegiance', '🎭 读心查验真实立场与阵营'],
             ].map(([ak, al]) => h('button', {
               key: ak,
@@ -1118,9 +1229,9 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dt-btn dt-primary',
-              disabled: verifyBusy,
+              disabled: verifyBusy || !effectiveVerifyTargetId,
               onClick: () => runVerify(false),
-            }, verifyBusy ? '正在检定验真……' : '🎲 立即发动技能验真'),
+            }, verifyBusy ? '正在检定验真……' : '🎲 动用我的技能立即验真'),
             verifyResult && verifyResult.verdict === 'deception_exposed' ? h('button', {
               type: 'button',
               className: 'dt-btn dt-danger',
@@ -1184,9 +1295,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dt-tags' }, ...pages.map((page, i) => h(Badge, { key: `page-${i}`, tone: page === '空白' ? undefined : 'accent' }, `${i + 1}. ${page}`))),
         ) : null,
 
-        /* 战争迷雾底牌档案 */
+        /* 底牌档案 */
         secrets.length > 0 ? h('div', { style: { marginTop: '14px' } },
-          h('div', { className: 'dt-kicker2' }, '🔒 战争迷雾底牌档案（试探/调查解锁真相）'),
+          h('div', { className: 'dt-kicker2' }, '🔒 底牌档案（试探/调查解锁真相）'),
           ...secrets.map((sec, idx) => h('div', {
             key: sec.id || `sec-${idx}`,
             className: `dt-secret-card${sec.revealed ? ' dt-revealed' : ''}`,
@@ -3455,7 +3566,7 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        /* 区块 3 & 4：世界观铺开/无限流跳关 + 群像感情线/阵营生态/生死复活法则/战争迷雾 */
+        /* 区块 3 & 4：世界观铺开/无限流跳关 + 群像感情线/阵营生态/生死复活法则/底牌档案 */
         h('div', { className: 'dt-cols' },
           h('section', { className: 'dt-card' },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
@@ -3506,7 +3617,7 @@ window.__ModuleLoader__.load({
           ),
 
           h('section', { className: 'dt-card' },
-            h('h3', { className: 'dt-h3' }, '4 · 💕 感情线 · 阵营生态 · 生死法则 · 战争迷雾'),
+            h('h3', { className: 'dt-h3' }, '4 · 💕 感情线 · 阵营生态 · 生死法则 · 底牌档案'),
             h('label', { className: 'dt-field', style: { marginTop: 0 } },
               h('span', { className: 'dt-label' }, '世界观生死与复活法则'),
               h('select', {
@@ -3558,7 +3669,7 @@ window.__ModuleLoader__.load({
                 checked: fog.maskHiddenSecrets !== false,
                 onChange: (e) => patchSection('fogOfWar', 'maskHiddenSecrets', e.target.checked),
               }),
-              h('span', null, '🔒 开启战争迷雾底牌保密（揭晓前隐藏同伴真实底牌与隐藏阵营）'),
+              h('span', null, '🔒 开启底牌档案保密（揭晓前隐藏同伴真实底牌与隐藏阵营）'),
             ),
             h('label', { className: 'dt-check-row' },
               h('input', {
@@ -3798,6 +3909,111 @@ window.__ModuleLoader__.load({
       const [mpErr, setMpErr] = useState('');
       const [showCreateChar, setShowCreateChar] = useState(false);
       const [charDraft, setCharDraft] = useState({ name: '', role: '', path: '', school: '', quote: '', note: '' });
+      const [vaultSlots, setVaultSlots] = useState([]);
+      const [vaultBusy, setVaultBusy] = useState(false);
+      const [vaultLabel, setVaultLabel] = useState('');
+      const [vaultBranchName, setVaultBranchName] = useState('');
+
+      async function loadVaultSlots() {
+        setVaultBusy(true);
+        try {
+          const res = await fetch(VAULT_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (res.ok && data && Array.isArray(data.slots)) setVaultSlots(data.slots);
+        } catch (_e) { /* ignore */ } finally {
+          setVaultBusy(false);
+        }
+      }
+
+      async function uploadToVault(mode) {
+        setVaultBusy(true);
+        setMpErr('');
+        try {
+          const res = await fetch(VAULT_UPLOAD_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'vault-upload',
+            },
+            body: JSON.stringify({
+              mode,
+              label: vaultLabel.trim() || undefined,
+              branchName: mode === 'branch' ? (vaultBranchName.trim() || vaultLabel.trim() || '新平行时空分支') : undefined,
+              parentSlotId: state && state.syncMeta && state.syncMeta.branchedFromSlotId ? state.syncMeta.branchedFromSlotId : undefined,
+            }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          setVaultLabel('');
+          setVaultBranchName('');
+          onShowToast((data && data.summary) || '已上传至云端存档库！');
+          await loadVaultSlots();
+        } catch (err) {
+          setMpErr(err && err.message ? err.message : '上传云端存档库失败');
+        } finally {
+          setVaultBusy(false);
+        }
+      }
+
+      async function downloadFromVault(slotId) {
+        if (!slotId) return;
+        setVaultBusy(true);
+        setMpErr('');
+        try {
+          const res = await fetch(VAULT_DOWNLOAD_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'vault-download',
+            },
+            body: JSON.stringify({ slotId, activate: true }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          onShowToast((data && data.summary) || '⬇️ 已下载该云端槽位至本机开玩！');
+          onRefreshAll(false);
+        } catch (err) {
+          setMpErr(err && err.message ? err.message : '下载云端槽位失败');
+        } finally {
+          setVaultBusy(false);
+        }
+      }
+
+      async function deleteFromVault(slotId) {
+        if (!slotId) return;
+        setVaultBusy(true);
+        try {
+          const res = await fetch(VAULT_DELETE_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'vault-delete',
+            },
+            body: JSON.stringify({ slotId }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          onShowToast('🗑 已删除该云端存档槽位。');
+          await loadVaultSlots();
+        } catch (err) {
+          setMpErr(err && err.message ? err.message : '删除槽位失败');
+        } finally {
+          setVaultBusy(false);
+        }
+      }
+
+      useEffect(() => {
+        if (mpStatus && mpStatus.connected && mpStatus.serverUrl) {
+          loadVaultSlots();
+        }
+      }, [Boolean(mpStatus && mpStatus.connected), mpStatus && mpStatus.serverUrl]);
 
       useEffect(() => {
         if (mpStatus && mpStatus.serverUrl && !serverInput) setServerInput(mpStatus.serverUrl);
@@ -3956,6 +4172,98 @@ window.__ModuleLoader__.load({
             }),
           ) : null,
         ),
+
+        /* v2.3.0 单人模式 · 游戏级云端多槽位存档库与平行时空分支 */
+        connected ? h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '单人 SOLO 云端存档库 · 多槽位与平行时空（绝不覆盖主线）'),
+              h('h3', { className: 'dt-h3', style: { margin: '2px 0 0' } }, `💾 云端存档库与平行时空分支（${vaultSlots.length} 个槽位）`),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-btn-xs',
+              disabled: vaultBusy,
+              onClick: loadVaultSlots,
+            }, vaultBusy ? '刷新中……' : '🔄 刷新云端槽位'),
+          ),
+          state && state.syncMeta && state.syncMeta.branchedFromSlotId ? h('div', { className: 'dt-banner dt-banner-accent', style: { margin: '8px 0 0' } },
+            h('span', null, `🌿 当前本地进度衍生自云端槽位：${state.syncMeta.branchedFromSlotId}（点击「上传为新平行时空分支」可保留原主线并开辟独立分支！）`),
+          ) : null,
+          h('div', { className: 'dt-field-row', style: { marginTop: '8px' } },
+            h('label', { className: 'dt-field', style: { marginTop: 0 } },
+              h('span', { className: 'dt-label' }, '槽位备注名（可选）'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: vaultLabel,
+                placeholder: '例如：失物仓库分支前',
+                disabled: vaultBusy,
+                onChange: (e) => setVaultLabel(e.target.value),
+              }),
+            ),
+            h('label', { className: 'dt-field', style: { marginTop: 0 } },
+              h('span', { className: 'dt-label' }, '平行时空分支名（上传分支时可选）'),
+              h('input', {
+                type: 'text',
+                className: 'dt-input',
+                value: vaultBranchName,
+                placeholder: '例如：暗线独行线 / 支线探索线',
+                disabled: vaultBusy,
+                onChange: (e) => setVaultBranchName(e.target.value),
+              }),
+            ),
+          ),
+          h('div', { className: 'dt-toptools', style: { marginTop: '8px' } },
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: vaultBusy || !state || state.empty,
+              onClick: () => uploadToVault('snapshot'),
+            }, '📸 备份当前进度到云端槽位'),
+            h('button', {
+              type: 'button',
+              className: 'dt-btn',
+              disabled: vaultBusy || !state || state.empty,
+              onClick: () => uploadToVault('branch'),
+            }, '🌿 上传当前进度为新平行时空分支'),
+          ),
+          vaultSlots.length > 0 ? h('div', { className: 'dt-stack', style: { marginTop: '10px' } },
+            ...vaultSlots.map((slot) => {
+              const kindBadge = slot.slotKind === 'parallel-branch'
+                ? '🌿 平行时空'
+                : (slot.slotKind === 'auto-sync'
+                  ? '☁ 自动同步'
+                  : (slot.slotKind === 'pre-overwrite-backup' ? '🛡 覆盖前备份' : '💾 手动存档'));
+              return h('div', { key: slot.slotId, className: 'dt-mp-roomrow' },
+                h('div', null,
+                  h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                    h('strong', null, slot.label || slot.title || slot.campaignId || slot.slotId),
+                    h(Badge, { tone: slot.slotKind === 'parallel-branch' ? 'accent' : 'good' }, kindBadge),
+                    slot.branchName ? h(Badge, null, `分支：${slot.branchName}`) : null,
+                    h(Badge, null, `rev ${slot.revision ?? 0}`),
+                  ),
+                  h('div', { className: 'dt-label', style: { marginTop: '3px' } },
+                    `${slot.title || slot.campaignId || '跑团'} · 场景：${slot.sceneTitle || '—'} · 设备：${slot.sourceDevice || '—'} · ${fmtTime(slot.savedAt)}${slot.parentSlotId ? ` · 父槽位 ${slot.parentSlotId}` : ''}`),
+                ),
+                h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs dt-primary',
+                    disabled: vaultBusy,
+                    onClick: () => downloadFromVault(slot.slotId),
+                  }, '⬇️ 下载到本地覆盖开玩'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs dt-danger',
+                    disabled: vaultBusy,
+                    onClick: () => deleteFromVault(slot.slotId),
+                  }, '🗑 删除槽位'),
+                ),
+              );
+            }),
+          ) : h('p', { className: 'dt-empty', style: { marginTop: '8px' } }, '云端存档库暂无槽位，点击「📸 备份当前进度到云端槽位」立即创建首份云端备份！'),
+        ) : null,
 
         connected && !activeRoom ? h('div', { className: 'dt-cols' },
           h('section', { className: 'dt-card' },
@@ -4182,38 +4490,74 @@ window.__ModuleLoader__.load({
             }),
           ),
 
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', marginTop: '18px', marginBottom: '8px', gap: '8px' } },
-            h('div', { className: 'dt-kicker2' }, '角色认领与新建我的角色卡'),
-            h('button', {
-              type: 'button',
-              className: 'dt-btn',
-              disabled: mpBusy,
-              onClick: () => setShowCreateChar((v) => !v),
-            }, showCreateChar ? '收起自建角色卡' : '+ 新建我的角色卡并认领'),
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', marginTop: '14px', marginBottom: '8px', gap: '8px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '我的房间身份（我是 GM / 接管 AI 同伴 / 新建角色卡）'),
+              h('div', { className: 'dt-label' }, '离开房间后角色将自动开启「保守型 AI 托管」（防送头、保血保钱），重连时自动弹出离线摘要；联机房间使用独立会话缓存，绝不覆盖单人云存档。'),
+            ),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              h('button', {
+                type: 'button',
+                className: `dt-btn dt-btn-xs${activeRoom.identityMode === 'gm' ? ' dt-primary' : ''}`,
+                disabled: mpBusy,
+                onClick: async () => {
+                  await callMpPost(MP_CLAIM_ENDPOINT, 'mp-claim', { actorId: null, identityMode: 'gm' });
+                  onShowToast('已切换房间身份为：我是 GM（主持视角）');
+                },
+              }, '🎛 我是 GM'),
+              h('button', {
+                type: 'button',
+                className: 'dt-btn dt-btn-xs',
+                disabled: mpBusy,
+                onClick: () => setShowCreateChar((v) => !v),
+              }, showCreateChar ? '收起自建角色卡' : '+ 新建我的角色卡并认领'),
+            ),
           ),
           allActors.length ? h('div', { className: 'dt-cols' },
             ...allActors.map((actor) => {
               const holder = members.find((m) => m.claimedActorId === actor.id) || null;
               const heldByMe = holder && holder.clientId === mpStatus.clientId;
               const heldByOther = holder && !heldByMe;
+              const apMap = (state && state.autopilot) || {};
+              const apEntry = apMap[actor.id];
+              const isAutopilot = Boolean(apEntry && apEntry.enabled);
               return h('div', { key: actor.id, className: 'dt-mp-roomrow' },
                 h('div', null,
-                  h('strong', null, actor.name),
-                  h('div', { className: 'dt-label' }, `${actor.role}${holder ? ` · 操控者：${holder.nickname}` : ' · 空闲可认领'}`),
+                  h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                    h('strong', null, actor.name),
+                    isAutopilot ? h(Badge, { tone: 'warn' }, '🛡 保守 AI 托管中') : null,
+                  ),
+                  h('div', { className: 'dt-label' }, `${actor.role}${holder ? ` · 操控者：${holder.nickname}` : ' · 当前为 AI 同伴，可直接接管'}`),
                 ),
-                heldByMe
-                  ? h('button', {
-                    type: 'button',
-                    className: 'dt-btn',
-                    disabled: mpBusy,
-                    onClick: () => callMpPost(MP_CLAIM_ENDPOINT, 'mp-claim', { actorId: null }),
-                  }, '取消认领')
-                  : h('button', {
-                    type: 'button',
-                    className: 'dt-btn dt-primary',
-                    disabled: mpBusy || Boolean(heldByOther),
-                    onClick: () => callMpPost(MP_CLAIM_ENDPOINT, 'mp-claim', { actorId: actor.id }),
-                  }, heldByOther ? '已被认领' : '认领角色'),
+                h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+                  heldByMe
+                    ? h('button', {
+                      type: 'button',
+                      className: 'dt-btn dt-btn-xs',
+                      disabled: mpBusy,
+                      onClick: async () => {
+                        await callMpPost(MP_AUTOPILOT_ENDPOINT, 'mp-autopilot', { actorId: actor.id, enabled: !isAutopilot, style: 'conservative' });
+                        onShowToast(isAutopilot ? `已关闭「${actor.name}」的保守 AI 托管。` : `已开启「${actor.name}」保守 AI 托管。`);
+                      },
+                    }, isAutopilot ? '关闭托管' : '🛡 保守托管')
+                    : null,
+                  heldByMe
+                    ? h('button', {
+                      type: 'button',
+                      className: 'dt-btn dt-btn-xs',
+                      disabled: mpBusy,
+                      onClick: () => callMpPost(MP_CLAIM_ENDPOINT, 'mp-claim', { actorId: null, identityMode: 'observer' }),
+                    }, '交回 AI')
+                    : h('button', {
+                      type: 'button',
+                      className: 'dt-btn dt-btn-xs dt-primary',
+                      disabled: mpBusy || Boolean(heldByOther),
+                      onClick: async () => {
+                        await callMpPost(MP_CLAIM_ENDPOINT, 'mp-claim', { actorId: actor.id, identityMode: 'player', takeoverAi: true });
+                        onShowToast(`🤝 已接管「${actor.name}」进入联机扮演！`);
+                      },
+                    }, heldByOther ? '已被认领' : '🤝 接管此角色'),
+                ),
               );
             }),
           ) : h('p', { className: 'dt-empty' }, '存档中暂未建卡，点击右上「+ 新建我的角色卡并认领」可直接创建你的角色！'),
@@ -5297,6 +5641,332 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------------------------------------------------------------- */
+    /* v2.3.0 活态世界 NPC 支线与易物看板 (NpcBoardPanel)                        */
+    /* ---------------------------------------------------------------------- */
+
+    function NpcBoardPanel(props) {
+      const { state, viewMode, directorToken, onStateUpdate, onShowToast } = props;
+      const npcs = state && Array.isArray(state.npcs) ? state.npcs : [];
+      const wm = (state && state.worldMap) || null;
+      const currentLocId = wm && wm.currentLocationId ? wm.currentLocationId : '';
+      const locations = (wm && Array.isArray(wm.locations)) ? wm.locations : [];
+      const locNameById = {};
+      for (const l of locations) {
+        if (l && l.id) locNameById[l.id] = l.name || l.id;
+      }
+
+      const [onlyHere, setOnlyHere] = useState(false);
+      const [busyNpcId, setBusyNpcId] = useState('');
+      const [lastReply, setLastReply] = useState(null);
+
+      const visibleNpcs = onlyHere && currentLocId
+        ? npcs.filter((n) => n && n.locationId === currentLocId)
+        : npcs;
+
+      async function interactNpc(npcId, payload) {
+        if (!npcId || busyNpcId) return;
+        setBusyNpcId(npcId);
+        try {
+          const res = await fetch(NPCS_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'npc-action',
+              ...(directorToken ? { 'x-dsh-trpg-director-token': directorToken } : {}),
+            },
+            body: JSON.stringify({ subAction: 'interact', npcId, ...payload }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          if (data && data.state && typeof onStateUpdate === 'function') onStateUpdate(data.state);
+          if (data && data.summary) {
+            setLastReply({ npcId, summary: data.summary, followupPrompt: data.result && data.result.followupPrompt });
+            if (typeof onShowToast === 'function') onShowToast(data.summary);
+          }
+        } catch (err) {
+          if (typeof onShowToast === 'function') onShowToast(err && err.message ? err.message : 'NPC 互动失败');
+        } finally {
+          setBusyNpcId('');
+        }
+      }
+
+      return h('div', { className: 'dt-stack' },
+        h('section', { className: 'dt-card' },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '活态世界 NPC 档案 · 自由支线与易物（绝不强推主线）'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, `🧑‍🤝‍🧑 世界 NPC 看板（共 ${npcs.length} 位）`),
+            ),
+            h('div', { className: 'dt-toptools', style: { width: 'auto' } },
+              currentLocId ? h('button', {
+                type: 'button',
+                className: `dt-btn dt-btn-xs${onlyHere ? ' dt-primary' : ''}`,
+                onClick: () => setOnlyHere((v) => !v),
+              }, onlyHere ? `📍 仅看当前地点：${locNameById[currentLocId] || currentLocId}` : '🌍 显示全图 NPC') : null,
+            ),
+          ),
+          lastReply ? h('div', { className: 'dt-banner dt-banner-good', style: { marginTop: '8px', marginBottom: 0 } },
+            h('span', null, lastReply.summary),
+          ) : null,
+        ),
+        visibleNpcs.length === 0
+          ? h('p', { className: 'dt-empty' }, onlyHere ? '当前地点暂时没有常驻 NPC，可切回「显示全图 NPC」查看其他地点。' : '当前跑团尚未登记活态世界 NPC。')
+          : h('div', { className: 'dt-cols' },
+            ...visibleNpcs.map((npc) => {
+              const funcs = Array.isArray(npc.functions) ? npc.functions : ['chat'];
+              const barters = Array.isArray(npc.barterOffers) ? npc.barterOffers : [];
+              const quests = Array.isArray(npc.sideQuests) ? npc.sideQuests : [];
+              const knownInfo = Array.isArray(npc.knownInfo) ? npc.knownInfo : [];
+              const isBusy = busyNpcId === npc.id;
+              const locLabel = (npc.locationId && locNameById[npc.locationId]) || npc.locationName || npc.locationId || '游走各处';
+              const percAttrs = npc.perceivedAttributes || (viewMode === 'director' ? npc.trueAttributes : null);
+              const percAbils = npc.perceivedAbilities || (viewMode === 'director' ? npc.trueAbilities : null);
+              return h('article', { key: npc.id || npc.name, className: 'dt-card' },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' } },
+                  h('div', { style: { display: 'flex', gap: '6px', alignItems: 'baseline', flexWrap: 'wrap' } },
+                    h('h3', { className: 'dt-h3', style: { margin: 0 } }, npc.name || npc.id),
+                    npc.title ? h('span', { className: 'dt-label' }, npc.title) : null,
+                  ),
+                  h('div', { className: 'dt-tags', style: { margin: 0 } },
+                    h(Badge, { tone: 'accent' }, `📍 ${locLabel}`),
+                    npc.relationship && npc.relationship.impressionTag
+                      ? h(Badge, null, npc.relationship.impressionTag)
+                      : null,
+                  ),
+                ),
+                npc.bio ? h('p', { className: 'dt-p', style: { marginTop: '6px', marginBottom: '6px' } }, npc.bio) : null,
+                knownInfo.length > 0 ? h('div', { style: { marginTop: '6px' } },
+                  h('div', { className: 'dt-kicker2' }, '📋 已知情报'),
+                  ...knownInfo.map((info, i) => h('div', { key: `ki-${i}`, className: 'dt-label', style: { lineHeight: 1.55 } }, `· ${info}`)),
+                ) : null,
+                (percAttrs && Object.keys(percAttrs).length > 0) || (Array.isArray(percAbils) && percAbils.length > 0) ? h('div', { style: { marginTop: '6px' } },
+                  h('div', { className: 'dt-kicker2' }, viewMode === 'director' ? '🔓 真实属性与能力（导演视角）' : '🎭 感知到的实力与能力'),
+                  percAttrs && Object.keys(percAttrs).length > 0
+                    ? h('div', { className: 'dt-label' }, Object.entries(percAttrs).map(([k, v]) => `${k} ${v}`).join(' · '))
+                    : null,
+                  Array.isArray(percAbils) && percAbils.length > 0
+                    ? h('div', { className: 'dt-tags', style: { marginTop: '4px' } },
+                      ...percAbils.map((ab, i) => h(Badge, { key: `ab-${i}` }, typeof ab === 'string' ? ab : (ab.name || ''))))
+                    : null,
+                ) : h('div', { className: 'dt-label', style: { marginTop: '4px' } }, '🎭 实力与底细：未知（?? · 可通过闲聊/切磋或打听了解）'),
+
+                /* 一键非主线互动栏 */
+                h('div', { className: 'dt-toptools', style: { marginTop: '10px' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs dt-primary',
+                    disabled: isBusy,
+                    onClick: () => interactNpc(npc.id, { actionType: 'chat' }),
+                  }, '💬 闲聊（不推主线）'),
+                  funcs.includes('intel') ? h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs',
+                    disabled: isBusy,
+                    onClick: () => interactNpc(npc.id, { actionType: 'intel' }),
+                  }, '🔍 打听情报') : null,
+                  funcs.includes('spar') ? h('button', {
+                    type: 'button',
+                    className: 'dt-btn dt-btn-xs',
+                    disabled: isBusy,
+                    onClick: () => interactNpc(npc.id, { actionType: 'spar' }),
+                  }, '⚔️ 点到为止切磋') : null,
+                ),
+
+                /* 易物 / 交换物品 */
+                barters.length > 0 ? h('div', { style: { marginTop: '10px' } },
+                  h('div', { className: 'dt-kicker2', style: { marginBottom: '4px' } }, '🛒 交换物品 / 易物交易'),
+                  h('div', { className: 'dt-stack', style: { gap: '5px' } },
+                    ...barters.map((offer) => h('div', { key: offer.id || offer.label, className: 'dt-mp-roomrow', style: { padding: '6px 8px' } },
+                      h('div', null,
+                        h('strong', null, offer.label || '特色交换'),
+                        h('div', { className: 'dt-label' },
+                          [offer.costGold ? `需 ${offer.costGold} 货币` : '', offer.needItem ? `需物品：${offer.needItem}` : '', offer.rewardText ? `→ ${offer.rewardText}` : ''].filter(Boolean).join(' · ')),
+                      ),
+                      h('button', {
+                        type: 'button',
+                        className: 'dt-btn dt-btn-xs',
+                        disabled: isBusy,
+                        onClick: () => interactNpc(npc.id, { actionType: 'barter', offerId: offer.id }),
+                      }, '🛒 交换'),
+                    )),
+                  ),
+                ) : null,
+
+                /* 独立支线委托 */
+                quests.length > 0 ? h('div', { style: { marginTop: '10px' } },
+                  h('div', { className: 'dt-kicker2', style: { marginBottom: '4px' } }, '📜 非主线支线委托'),
+                  h('div', { className: 'dt-stack', style: { gap: '5px' } },
+                    ...quests.map((q) => h('div', { key: q.id || q.title, className: 'dt-mp-roomrow', style: { padding: '6px 8px' } },
+                      h('div', null,
+                        h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
+                          h('strong', null, q.title),
+                          h(Badge, { tone: q.status === 'done' ? 'good' : (q.status === 'active' ? 'accent' : 'warn') },
+                            q.status === 'done' ? '已完成' : (q.status === 'active' ? '进行中' : '可接取')),
+                        ),
+                        q.desc ? h('div', { className: 'dt-label', style: { marginTop: '2px' } }, q.desc) : null,
+                        q.reward ? h('div', { className: 'dt-label' }, `报酬：${q.reward}`) : null,
+                      ),
+                      q.status !== 'done' ? h('button', {
+                        type: 'button',
+                        className: 'dt-btn dt-btn-xs dt-primary',
+                        disabled: isBusy,
+                        onClick: () => interactNpc(npc.id, { actionType: 'side_quest', questId: q.id, complete: q.status === 'active' }),
+                      }, q.status === 'active' ? '✅ 交付支线' : '📜 接取支线') : null,
+                    )),
+                  ),
+                ) : null,
+              );
+            }),
+          ),
+      );
+    }
+
+    function DirectorPinModal(props) {
+      const { open, defaultPinHint, busy, error, onSubmit, onClose } = props;
+      const [pinInput, setPinInput] = useState('');
+      if (!open) return null;
+      return h('div', {
+        className: 'dt-modal-backdrop',
+        role: 'presentation',
+        onClick: (ev) => { if (ev.target === ev.currentTarget) onClose(); },
+      },
+        h('div', { className: 'dt-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '解锁导演模式' },
+          h('div', { className: 'dt-modal-head' },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '全知视角权限验证（默认严格游玩模式防止剧透）'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '🔒 解锁导演模式'),
+            ),
+            h('button', { type: 'button', className: 'dt-btn', onClick: onClose }, '关闭'),
+          ),
+          h('div', { className: 'dt-modal-body' },
+            h('p', { className: 'dt-label', style: { lineHeight: 1.6 } },
+              '进入导演模式后，可查看所有角色的真实属性、全员个人商店、隐藏词条与底牌档案真相，并修改导演模式密码。'),
+            h('label', { className: 'dt-field' },
+              h('span', { className: 'dt-label' }, defaultPinHint || '默认密码 trpg2026（可在导演模式修改）'),
+              h('input', {
+                type: 'password',
+                className: 'dt-input',
+                value: pinInput,
+                placeholder: '请输入导演模式 PIN 密码（默认 trpg2026）',
+                disabled: busy,
+                onChange: (e) => setPinInput(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter' && pinInput.trim()) onSubmit(pinInput.trim());
+                },
+              }),
+            ),
+            error ? h('div', { className: 'dt-banner', role: 'alert' }, error) : null,
+          ),
+          h('div', { className: 'dt-modal-foot' },
+            h('button', { type: 'button', className: 'dt-btn', onClick: onClose }, '保持游玩模式'),
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: busy || !pinInput.trim(),
+              onClick: () => onSubmit(pinInput.trim()),
+            }, busy ? '校验中……' : '🔓 验证并进入导演模式'),
+          ),
+        ),
+      );
+    }
+
+    function UpdateModal(props) {
+      const { open, updateInfo, checking, applying, result, error, onCheck, onApply, onClose } = props;
+      if (!open) return null;
+      return h('div', {
+        className: 'dt-modal-backdrop',
+        role: 'presentation',
+        onClick: (ev) => { if (ev.target === ev.currentTarget) onClose(); },
+      },
+        h('div', { className: 'dt-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'GitHub 一键在线更新' },
+          h('div', { className: 'dt-modal-head' },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, 'GitHub Releases 官方发布源 · SHA-256 校验 · DSH 原生 CLI 覆盖升级'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '🔄 跑团台插件一键在线更新'),
+            ),
+            h('button', { type: 'button', className: 'dt-btn', onClick: onClose }, '关闭'),
+          ),
+          h('div', { className: 'dt-modal-body' },
+            updateInfo ? h('div', { className: 'dt-stack' },
+              h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+                h(Badge, null, `当前版本 v${updateInfo.currentVersion}`),
+                h(Badge, { tone: updateInfo.hasUpdate ? 'good' : 'accent' },
+                  updateInfo.hasUpdate ? `🎉 发现新版 v${updateInfo.latestVersion}` : `✅ 已是最新 v${updateInfo.latestVersion}`),
+                updateInfo.assets && updateInfo.assets.checksums ? h(Badge, { tone: 'good' }, '🛡 SHA256SUMS 校验就绪') : null,
+              ),
+              updateInfo.releaseUrl ? h('div', { className: 'dt-label' }, `发布页：${updateInfo.releaseUrl}`) : null,
+              updateInfo.releaseNotes ? h('pre', {
+                style: {
+                  whiteSpace: 'pre-wrap',
+                  maxHeight: '220px',
+                  overflow: 'auto',
+                  padding: '10px',
+                  borderRadius: '8px',
+                  background: 'var(--dsw-alias-bg-base)',
+                  border: '1px solid var(--dsw-alias-border-l1)',
+                  fontSize: '0.92em',
+                },
+              }, updateInfo.releaseNotes) : null,
+            ) : h('p', { className: 'dt-label' }, checking ? '正在查询 GitHub Releases 最新版本……' : '点击下方按钮检查最新版本。'),
+            error ? h('div', { className: 'dt-banner', role: 'alert' }, error) : null,
+            result ? h('div', { className: 'dt-banner dt-banner-good' },
+              h('span', null, result.message || `已升级至 v${result.upgradedTo}，请完全退出 DSH（含系统托盘）后重开！`),
+            ) : null,
+          ),
+          h('div', { className: 'dt-modal-foot' },
+            h('button', { type: 'button', className: 'dt-btn', disabled: checking || applying, onClick: onCheck }, checking ? '检查中……' : '重新检查'),
+            updateInfo && updateInfo.assets && updateInfo.assets.plugin ? h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: checking || applying,
+              onClick: onApply,
+            }, applying ? '正在下载校验并执行 DSH 升级……' : (updateInfo.hasUpdate ? `⚡ 一键升级至 v${updateInfo.latestVersion}` : `覆盖重装 v${updateInfo.latestVersion}`)) : null,
+          ),
+        ),
+      );
+    }
+
+    function AwayDigestModal(props) {
+      const { digest, busy, onConfirm } = props;
+      if (!digest) return null;
+      const entries = Array.isArray(digest.entries) ? digest.entries : (Array.isArray(digest) ? digest : []);
+      if (entries.length === 0 && !digest.summary) return null;
+      return h('div', { className: 'dt-modal-backdrop', role: 'presentation' },
+        h('div', { className: 'dt-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '离房期间保守 AI 托管摘要' },
+          h('div', { className: 'dt-modal-head' },
+            h('div', null,
+              h('div', { className: 'dt-kicker2' }, '欢迎重返联机跑团房间！'),
+              h('h2', { className: 'dt-h2', style: { margin: '2px 0 0' } }, '📋 你离开期间的剧情推进与保守 AI 托管报告'),
+            ),
+          ),
+          h('div', { className: 'dt-modal-body' },
+            digest.summary ? h('p', { className: 'dt-p' }, digest.summary) : null,
+            entries.length > 0 ? h('div', { className: 'dt-stack' },
+              ...entries.map((item, idx) => h('div', { key: `ad-${idx}`, className: 'dt-mp-roomrow' },
+                h('div', null,
+                  h('strong', null, item.sceneTitle || `推进节点 #${idx + 1}`),
+                  item.summary ? h('div', { className: 'dt-label', style: { marginTop: '3px' } }, `队伍动向：${item.summary}`) : null,
+                  item.actorAction ? h('div', { className: 'dt-label' }, `🛡 保守托管行动：${item.actorAction}`) : null,
+                  item.stateDelta ? h('div', { className: 'dt-label' }, `状态变化：${item.stateDelta}`) : null,
+                ),
+              )),
+            ) : null,
+          ),
+          h('div', { className: 'dt-modal-foot' },
+            h('button', {
+              type: 'button',
+              className: 'dt-btn dt-primary',
+              disabled: busy,
+              onClick: onConfirm,
+            }, busy ? '接管中……' : '🤝 确认摘要并重新接管角色'),
+          ),
+        ),
+      );
+    }
+
+    /* ---------------------------------------------------------------------- */
     /* 主页面 (Page)                                                            */
     /* ---------------------------------------------------------------------- */
 
@@ -5320,6 +5990,18 @@ window.__ModuleLoader__.load({
       });
       const [modelModalOpen, setModelModalOpen] = useState(false);
       const [modelBusy, setModelBusy] = useState(false);
+      const [viewMode, setViewMode] = useState('player');
+      const [directorToken, setDirectorToken] = useState('');
+      const [directorModalOpen, setDirectorModalOpen] = useState(false);
+      const [directorAuthBusy, setDirectorAuthBusy] = useState(false);
+      const [directorAuthErr, setDirectorAuthErr] = useState('');
+      const [updateModalOpen, setUpdateModalOpen] = useState(false);
+      const [updateInfo, setUpdateInfo] = useState(null);
+      const [updateChecking, setUpdateChecking] = useState(false);
+      const [updateApplying, setUpdateApplying] = useState(false);
+      const [updateResult, setUpdateResult] = useState(null);
+      const [updateErr, setUpdateErr] = useState('');
+      const [awayDigestBusy, setAwayDigestBusy] = useState(false);
       const [error, setError] = useState('');
       const [loading, setLoading] = useState(true);
       const [tab, setTab] = useState('overview');
@@ -5356,7 +6038,134 @@ window.__ModuleLoader__.load({
             if (d && Array.isArray(d.presets)) setPresets(d.presets);
           })
           .catch(() => {});
+        fetch(UPDATE_CHECK_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && d.ok) setUpdateInfo(d);
+          })
+          .catch(() => {});
       }, []);
+
+      async function checkForPluginUpdate() {
+        setUpdateChecking(true);
+        setUpdateErr('');
+        try {
+          const res = await fetch(UPDATE_CHECK_ENDPOINT, { cache: 'no-store', credentials: 'same-origin' });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          setUpdateInfo(data);
+          if (data && data.hasUpdate) showToast(`🎉 发现新版跑团台 v${data.latestVersion}！`);
+          else showToast(`✅ 当前已是最新版本 v${(data && data.currentVersion) || ''}`);
+        } catch (err) {
+          setUpdateErr(err && err.message ? err.message : '检查更新失败');
+        } finally {
+          setUpdateChecking(false);
+        }
+      }
+
+      async function runPluginUpdate() {
+        if (updateApplying) return;
+        setUpdateApplying(true);
+        setUpdateErr('');
+        setUpdateResult(null);
+        try {
+          const res = await fetch(UPDATE_APPLY_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'apply-update',
+            },
+            body: JSON.stringify({}),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || `HTTP ${res.status}`);
+          setUpdateResult(data);
+          showToast((data && data.message) || '✅ 插件升级完成，请退出并重开 DSH！');
+        } catch (err) {
+          setUpdateErr(err && err.message ? err.message : '在线更新失败');
+        } finally {
+          setUpdateApplying(false);
+        }
+      }
+
+      async function unlockDirectorMode(pin) {
+        if (directorAuthBusy) return;
+        setDirectorAuthBusy(true);
+        setDirectorAuthErr('');
+        try {
+          const res = await fetch(DIRECTOR_AUTH_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'director-auth',
+            },
+            body: JSON.stringify({ subAction: 'unlock', pin }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (!res.ok) throw new Error((data && (data.message || data.error)) || '密码验证失败');
+          setDirectorToken(data.directorToken || '');
+          setViewMode('director');
+          setDirectorModalOpen(false);
+          if (data && data.state) setState(data.state);
+          showToast((data && data.message) || '🔓 已切换至导演模式（全知视角）');
+          triggerRefresh(false);
+        } catch (err) {
+          setDirectorAuthErr(err && err.message ? err.message : '密码错误');
+        } finally {
+          setDirectorAuthBusy(false);
+        }
+      }
+
+      async function lockToPlayerMode() {
+        try {
+          const res = await fetch(DIRECTOR_AUTH_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'director-auth',
+              ...(directorToken ? { 'x-dsh-trpg-director-token': directorToken } : {}),
+            },
+            body: JSON.stringify({ subAction: 'lock' }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (data && data.state) setState(data.state);
+        } catch (_e) { /* ignore */ }
+        setDirectorToken('');
+        setViewMode('player');
+        showToast('🎭 已切回严格游玩模式（视角隔离已开启）');
+        triggerRefresh(false);
+      }
+
+      async function confirmAwayDigest() {
+        if (awayDigestBusy) return;
+        setAwayDigestBusy(true);
+        try {
+          const claimedId = mpStatus && mpStatus.activeRoom && mpStatus.activeRoom.claimedActorId;
+          const res = await fetch(MP_AWAY_DIGEST_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              'x-dsh-trpg-action': 'mp-away-digest',
+            },
+            body: JSON.stringify({ actorId: claimedId || 'pc', disableAutopilot: true }),
+          });
+          let data = null;
+          try { data = await res.json(); } catch (_e) { data = null; }
+          if (data && data.state) setState(data.state);
+          showToast('🤝 已确认离线摘要并重新接管角色！');
+          triggerRefresh(true);
+        } catch (_e) { /* ignore */ } finally {
+          setAwayDigestBusy(false);
+        }
+      }
 
       useEffect(() => {
         let cancelled = false;
@@ -5403,11 +6212,18 @@ window.__ModuleLoader__.load({
             }
 
             const isNonHostRoom = Boolean(mpData && mpData.activeRoom && !mpData.activeRoom.isHost);
-            const stateUrl = (!isNonHostRoom && listData.activeCampaignId)
-              ? `${ENDPOINT}?campaign=${encodeURIComponent(listData.activeCampaignId)}`
-              : ENDPOINT;
+            const stateQuery = new URLSearchParams();
+            if (!isNonHostRoom && listData.activeCampaignId) stateQuery.set('campaign', listData.activeCampaignId);
+            if (viewMode === 'director' && directorToken) stateQuery.set('viewMode', 'director');
+            const stateQs = stateQuery.toString();
+            const stateUrl = stateQs ? `${ENDPOINT}?${stateQs}` : ENDPOINT;
 
-            const response = await fetch(stateUrl, { cache: 'no-store', credentials: 'same-origin', signal: sig });
+            const response = await fetch(stateUrl, {
+              cache: 'no-store',
+              credentials: 'same-origin',
+              headers: directorToken ? { 'x-dsh-trpg-director-token': directorToken } : undefined,
+              signal: sig,
+            });
             let data = null;
             try { data = await response.json(); } catch (_e) { data = null; }
 
@@ -5453,7 +6269,7 @@ window.__ModuleLoader__.load({
           clearInterval(timer);
           if (controller) controller.abort();
         };
-      }, [nonce, Boolean(state && state.pendingChoice), Boolean(mpStatus && mpStatus.activeRoom)]);
+      }, [nonce, viewMode, directorToken, Boolean(state && state.pendingChoice), Boolean(mpStatus && mpStatus.activeRoom)]);
 
       useEffect(() => {
         if (!copyMsg) return undefined;
@@ -6039,6 +6855,7 @@ window.__ModuleLoader__.load({
       const tabs = [
         ['overview', `${tr('tab.overview')}${state.pendingRoll ? ' 🎲' : ''}`],
         ['map', tr('tab.map')],
+        ['npcs', `${tr('tab.npcs')}${Array.isArray(state.npcs) && state.npcs.length ? ` ${state.npcs.length}` : ''}`],
         ['player', tr('tab.player')],
         ['party', `${tr('tab.party')}${party.length ? ` ${party.length}` : ''}`],
         ['shop', `🏪 ${tr('tab.shop')}`],
@@ -6051,6 +6868,9 @@ window.__ModuleLoader__.load({
         ['mp', activeMpRoom ? `${tr('tab.mp')} · ${activeMpRoom.roomCode}` : tr('tab.mp')],
       ];
 
+      const traitDraftsMap = (state && state.traitDrafts && typeof state.traitDrafts === 'object') ? state.traitDrafts : {};
+      const activeAwayDigest = (mpStatus && mpStatus.pendingAwayDigest) || null;
+
       let body = null;
       if (tab === 'map') {
         body = h(WorldMapPanel, {
@@ -6058,10 +6878,22 @@ window.__ModuleLoader__.load({
           onStateUpdate: setState,
           onShowToast: showToast,
         });
+      } else if (tab === 'npcs') {
+        body = h(NpcBoardPanel, {
+          state,
+          viewMode,
+          directorToken,
+          onStateUpdate: setState,
+          onShowToast: showToast,
+        });
       } else if (tab === 'player') {
         body = player
           ? h(ActorSheet, {
             actor: player,
+            party,
+            viewMode,
+            directorToken,
+            traitDraft: traitDraftsMap[player.id || 'pc'] || null,
             worldFramework: state.worldFramework,
             kicker: tr('character.title'),
             onStateUpdate: setState,
@@ -6073,7 +6905,11 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dt-stack' }, ...party.map((member) => h(ActorSheet, {
             key: member.id || member.name,
             actor: member,
+            party,
             isCompanion: true,
+            viewMode,
+            directorToken,
+            traitDraft: viewMode === 'director' ? (traitDraftsMap[member.id] || null) : null,
             worldFramework: state.worldFramework,
             kicker: tr('party.title'),
             onStateUpdate: setState,
@@ -6161,6 +6997,22 @@ window.__ModuleLoader__.load({
               ),
             ),
             h('div', { className: 'dt-toptools' },
+              h('button', {
+                type: 'button',
+                className: `dt-btn${viewMode === 'director' ? ' dt-primary' : ''}`,
+                onClick: () => {
+                  if (viewMode === 'director') lockToPlayerMode();
+                  else { setDirectorAuthErr(''); setDirectorModalOpen(true); }
+                },
+              }, viewMode === 'director' ? '🎭 切回游玩模式' : '🔒 导演模式'),
+              h('button', {
+                type: 'button',
+                className: `dt-btn${updateInfo && updateInfo.hasUpdate ? ' dt-primary' : ''}`,
+                onClick: () => {
+                  setUpdateModalOpen(true);
+                  if (!updateInfo) checkForPluginUpdate();
+                },
+              }, updateInfo && updateInfo.hasUpdate ? `🔄 更新 v${updateInfo.latestVersion}` : '🔄 更新'),
               h('button', { type: 'button', className: 'dt-btn', onClick: () => setAppearanceOpen(true) }, '🎨 外观'),
               h(ModelConfigButton, { modelCfg, onClick: () => setModelModalOpen(true) }),
               h('button', { type: 'button', className: 'dt-btn', onClick: goBack }, tr('page.back')),
@@ -6292,6 +7144,30 @@ window.__ModuleLoader__.load({
           body,
           h(AppearanceModal, { open: appearanceOpen, appearance, onChange: setAppearance, onToast: showToast, onClose: () => setAppearanceOpen(false) }),
           h(ScoreboardModal, { open: scoreboardOpen, scoreboard: scoreboardData, onClose: () => setScoreboardOpen(false) }),
+          h(DirectorPinModal, {
+            open: directorModalOpen,
+            defaultPinHint: state && state.systemMeta && state.systemMeta.defaultPinHint,
+            busy: directorAuthBusy,
+            error: directorAuthErr,
+            onSubmit: unlockDirectorMode,
+            onClose: () => setDirectorModalOpen(false),
+          }),
+          h(UpdateModal, {
+            open: updateModalOpen,
+            updateInfo,
+            checking: updateChecking,
+            applying: updateApplying,
+            result: updateResult,
+            error: updateErr,
+            onCheck: checkForPluginUpdate,
+            onApply: runPluginUpdate,
+            onClose: () => setUpdateModalOpen(false),
+          }),
+          h(AwayDigestModal, {
+            digest: activeAwayDigest,
+            busy: awayDigestBusy,
+            onConfirm: confirmAwayDigest,
+          }),
           h(ModelConfigModal, {
             open: modelModalOpen,
             modelCfg,

@@ -84,6 +84,7 @@ async function createPluginHarness(options = {}) {
   applyTrpgDesk(ctx, {
     statePath,
     dshHomeDir: options.dshHomeDir,
+    updaterOptions: options.updaterOptions,
     autoReconnect: options.autoReconnect ?? false,
   });
 
@@ -541,11 +542,18 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
   const hudPkg = JSON.parse(fs.readFileSync(path.join(PKG_HUD, 'package.json'), 'utf8'));
 
   assert.equal(trpgPkg.name, '@local/dsh-trpg-desk');
-  assert.equal(trpgPkg.version, '2.2.0');
+  assert.equal(trpgPkg.version, '2.3.0');
   assert.equal(trpgPkg.engines.dsh, '>=0.3.0-rc.2 <0.5.0');
   assert.ok(trpgPkg.files.includes('model-config.js'), 'dsh-trpg-desk must bundle model-config.js');
+  assert.ok(trpgPkg.files.includes('updater.js'), 'dsh-trpg-desk must bundle updater.js');
   assert.ok(!trpgPkg.files.some((f) => f.includes('data')), 'dsh-trpg-desk must not bundle data/');
   assert.equal(fs.existsSync(path.join(PKG_TRPG, 'data')), false);
+
+  // Verify zero leftover "战争迷雾" wording across plugin files (replaced with "底牌档案")
+  for (const fname of ['index.js', 'engine.js', 'campaigns.js', 'client.js', 'updater.js', 'README.md']) {
+    const txt = fs.readFileSync(path.join(PKG_TRPG, fname), 'utf8');
+    assert.equal(txt.includes('战争迷雾'), false, `${fname} must not contain old 战争迷雾 label`);
+  }
 
   assert.equal(hudPkg.name, '@local/starfield-hud');
   assert.equal(hudPkg.version, '1.1.1');
@@ -2316,9 +2324,21 @@ test('v2.1 per-character gated shops, sprint scoreboard, squad_split, deception 
     assert.equal(launched.status, 201);
     const st0 = launched.data.state;
 
-    // 12.1 Per-character shops & cooldown gating (no 1-second spam refresh!) + card-gain free refresh!
-    const shopActorIds = Object.keys(st0.characterShops || {});
-    assert.ok(shopActorIds.length >= 2, 'Multiple per-character shops exist');
+    // 12.1 v2.3.0 Play Mode isolates personal shop to viewerId ('pc') ONLY; Director Mode exposes all per-character shops!
+    const playShopActorIds = Object.keys(st0.characterShops || {});
+    assert.deepEqual(playShopActorIds, ['pc'], 'Play Mode must strictly isolate characterShops to viewerId only');
+    const dirUnlock = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'director-auth' },
+      body: { subAction: 'unlock', pin: 'trpg2026' },
+    });
+    assert.equal(dirUnlock.status, 200);
+    assert.ok(Object.keys(dirUnlock.data.state.characterShops || {}).length >= 2, 'Director Mode exposes multiple per-character shops');
+    await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'director-auth', 'x-dsh-trpg-director-token': dirUnlock.data.directorToken },
+      body: { subAction: 'lock' },
+    });
     const firstGoldRefresh = await harness.requestJson('/dsh-trpg/shop', {
       method: 'POST',
       headers: { 'x-dsh-trpg-action': 'shop-action' },
@@ -2612,6 +2632,558 @@ test('v2.2 non-linear text world atlas, fog exploration, travel & rest, dungeon 
     assert.equal(afterScene.scene.offscreenNarratives[0].locationName, '二食堂三楼');
   } finally {
     await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 14. v2.3.0 Director Mode PIN Auth & Strict Play Mode Perspective Isolation */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.0 Director Mode PIN auth (trpg2026), strict Play Mode perspective isolation, and dual-layer perceivedBy ledger', async () => {
+  const harness = await createPluginHarness();
+  try {
+    const launched = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'manor-mystery' },
+    });
+    assert.equal(launched.status, 201);
+
+    // Equip hidden trait on companion so we can verify Play Mode strips it while Director Mode shows it
+    const ally0Id = launched.data.state.party[0].id;
+    const eqRes = await harness.requestJson('/dsh-trpg/traits', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-traits' },
+      body: { actorId: ally0Id, traitIds: ['smiling-backstabber'] },
+    });
+    assert.equal(eqRes.status, 200);
+
+    // 14.1 Unauthenticated GET /state?viewMode=director MUST be ignored and stay in Play Mode!
+    const spoofedDir = (await harness.requestJson('/dsh-trpg/state?viewMode=director')).data;
+    assert.equal(spoofedDir.systemMeta.viewMode, 'player');
+    assert.deepEqual(Object.keys(spoofedDir.characterShops || {}), ['pc']);
+    const playAlly0 = spoofedDir.party.find((m) => m.id === ally0Id);
+    assert.ok(playAlly0);
+    assert.equal((playAlly0.initialTraits || []).length, 0, 'Play Mode must hide other actors traits');
+    assert.equal((playAlly0.traits || []).length, 0, 'Play Mode must hide other actors traits array');
+    assert.notEqual(playAlly0.factionLabel, '可靠队友');
+
+    // 14.2 Wrong PIN rejected with 403
+    const badPin = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'director-auth' },
+      body: { subAction: 'unlock', pin: 'wrong-pin' },
+    });
+    assert.equal(badPin.status, 403);
+    assert.equal(badPin.data.code, 'DIRECTOR_PIN_INVALID');
+
+    // 14.3 Correct default PIN 'trpg2026' unlocks Director Mode & returns directorToken
+    const okPin = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'director-auth' },
+      body: { subAction: 'unlock', pin: 'trpg2026' },
+    });
+    assert.equal(okPin.status, 200);
+    assert.equal(okPin.data.viewMode, 'director');
+    assert.ok(okPin.data.directorToken);
+
+    // Authenticated GET /state returns full Director view (all shops + companion traits!)
+    const dirState = (await harness.requestJson('/dsh-trpg/state?viewMode=director', {
+      headers: { 'x-dsh-trpg-director-token': okPin.data.directorToken },
+    })).data;
+    assert.equal(dirState.systemMeta.viewMode, 'director');
+    assert.ok(Object.keys(dirState.characterShops || {}).length >= 2);
+
+    // 14.4 Change PIN while authenticated, then lock back to Play Mode & verify new PIN works
+    const chPin = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: {
+        'x-dsh-trpg-action': 'director-auth',
+        'x-dsh-trpg-director-token': okPin.data.directorToken,
+      },
+      body: { subAction: 'change-pin', newPin: 'secret99' },
+    });
+    assert.equal(chPin.status, 200);
+
+    const locked = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: {
+        'x-dsh-trpg-action': 'director-auth',
+        'x-dsh-trpg-director-token': okPin.data.directorToken,
+      },
+      body: { subAction: 'lock' },
+    });
+    assert.equal(locked.status, 200);
+    assert.equal(locked.data.viewMode, 'player');
+
+    const newPinRes = await harness.requestJson('/dsh-trpg/director-auth', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'director-auth' },
+      body: { subAction: 'unlock', pin: 'secret99' },
+    });
+    assert.equal(newPinRes.status, 200);
+
+    // 14.5 Dual-layer perceivedBy ledger: record claimed stats via /dsh-trpg/perceived
+    const percRes = await harness.requestJson('/dsh-trpg/perceived', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'update-perceived' },
+      body: {
+        targetActorId: ally0Id,
+        knownRole: '自称落魄管家',
+        attributes: { 体质: 8 },
+        items: ['黄铜怀表'],
+        note: '对方口头宣称自己体弱多病',
+        source: 'dialogue',
+      },
+    });
+    assert.equal(percRes.status, 200);
+    assert.equal(percRes.data.ok, true);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 15. v2.3.0 Living World NPC Side-Quest & Barter Board (/dsh-trpg/npcs)     */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.0 Living World NPC board: 6 Yunjin NPCs with chat/barter/side_quest without advancing main plot', async () => {
+  const harness = await createPluginHarness();
+  try {
+    const launched = await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+    assert.equal(launched.status, 201);
+    const initialSceneTitle = launched.data.state.scene.title;
+
+    const npcListRes = await harness.requestJson('/dsh-trpg/npcs');
+    assert.equal(npcListRes.status, 200);
+    assert.ok(Array.isArray(npcListRes.data.npcs) && npcListRes.data.npcs.length >= 6, 'Yunjin preset seeds 6 showcase NPCs');
+    const zhouBo = npcListRes.data.npcs.find((n) => n && n.name && n.name.includes('周伯'));
+    assert.ok(zhouBo, '周伯 must be present in Yunjin NPC board');
+    // Play Mode must strip trueAttributes on NPCs
+    assert.equal(zhouBo.trueAttributes, undefined);
+
+    // Chat with 周伯 -> must not advance main plot
+    const chatRes = await harness.requestJson('/dsh-trpg/npcs', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'npc-action' },
+      body: { subAction: 'interact', npcId: zhouBo.id, actionType: 'chat' },
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.advancesMainPlot, false);
+    assert.equal(chatRes.data.state.scene.title, initialSceneTitle, 'NPC chat must NOT railroad main plot scene');
+
+    // Accept side quest from 周伯
+    const quest = (zhouBo.sideQuests || [])[0];
+    assert.ok(quest, '周伯 has a side quest');
+    const qRes = await harness.requestJson('/dsh-trpg/npcs', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'npc-action' },
+      body: { subAction: 'interact', npcId: zhouBo.id, actionType: 'side_quest', questId: quest.id },
+    });
+    assert.equal(qRes.status, 200);
+    assert.equal(qRes.data.advancesMainPlot, false);
+    const updatedZhou = qRes.data.state.npcs.find((n) => n.id === zhouBo.id);
+    assert.equal(updatedZhou.sideQuests.find((q) => q.id === quest.id).status, 'active');
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 16. v2.3.0 Opening Core Traits (56) + Mid-Game 3-Choice Awakening Draft    */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.0 Opening core traits pool (56) and mid-game 3-choice trait awakening draft (draw -> reroll -> claim)', async () => {
+  const harness = await createPluginHarness();
+  try {
+    await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+
+    const openingRes = await harness.requestJson('/dsh-trpg/traits?opening=1&random=3');
+    assert.equal(openingRes.status, 200);
+    assert.equal(openingRes.data.openingCore, true);
+    assert.ok(openingRes.data.totalAvailable >= 50, 'Opening core traits pool has 56 curated traits');
+    assert.equal(openingRes.data.items.length, 3);
+
+    // Trigger mid-game 3-choice trait awakening draft
+    const drawRes = await harness.requestJson('/dsh-trpg/traits', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-traits' },
+      body: { subAction: 'draw-midgame', actorId: 'pc', triggerReason: '通过首场剑试' },
+    });
+    assert.equal(drawRes.status, 200);
+    assert.equal(drawRes.data.draft.choices.length, 3);
+    assert.equal(drawRes.data.draft.rerollsLeft, 1);
+
+    // Reroll once
+    const rerollRes = await harness.requestJson('/dsh-trpg/traits', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-traits' },
+      body: { subAction: 'reroll-draft', actorId: 'pc' },
+    });
+    assert.equal(rerollRes.status, 200);
+    assert.equal(rerollRes.data.draft.rerollsLeft, 0);
+    assert.equal(rerollRes.data.draft.choices.length, 3);
+
+    // Claim choice 0
+    const pickedTrait = rerollRes.data.draft.choices[0];
+    const claimRes = await harness.requestJson('/dsh-trpg/traits', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-traits' },
+      body: { subAction: 'claim-draft', actorId: 'pc', traitId: pickedTrait.id },
+    });
+    assert.equal(claimRes.status, 200);
+    assert.ok((claimRes.data.state.player.traits || []).some((t) => t.id === pickedTrait.id));
+    assert.equal(claimRes.data.state.traitDrafts && claimRes.data.state.traitDrafts.pc, undefined);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 17. v2.3.0 SOLO-Only Handshake Isolation, Autopilot/AwayDigest & Save Vault*/
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.0 SOLO-only cloud sync isolation, multiplayer leave autopilot + away digest, and Cloud Save Vault branching', async () => {
+  const vaultStore = new Map();
+  let handshakeCalls = 0;
+  let leaveBody = null;
+
+  const mockVaultHub = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    if (req.method === 'GET' && urlObj.pathname === '/api/health') {
+      res.end(JSON.stringify({ ok: true, version: '2.3.0', roomCount: 1, onlineCount: 2 }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/api/rooms') {
+      res.end(JSON.stringify({ ok: true, rooms: [] }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/api/sync/handshake') {
+      handshakeCalls += 1;
+      res.end(JSON.stringify({ ok: true, results: [] }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/api/rooms/MP9999/join') {
+      res.end(JSON.stringify({
+        ok: true,
+        roomCode: 'MP9999',
+        playerToken: 'tok-mp9999',
+        role: 'player',
+        member: { clientId: body.clientId, nickname: body.nickname, claimedActorId: 'ally-1', online: true },
+        awayDigest: {
+          actorId: 'ally-1',
+          summary: '你离开期间队伍探索了钟楼，保守 AI 替你稳住了血线。',
+          entries: [{ sceneTitle: '钟楼一层', summary: '发现旧钥匙', actorAction: '保守警戒掩护队友' }],
+        },
+        room: {
+          roomCode: 'MP9999',
+          hostClientId: 'host-other',
+          turnMode: 'all-ready',
+          members: [
+            { clientId: 'host-other', nickname: '房主', online: true },
+            { clientId: body.clientId, nickname: body.nickname, claimedActorId: 'ally-1', online: true },
+          ],
+          currentRound: { submissions: [] },
+        },
+        state: {
+          campaign: { id: 'mp-MP9999', title: '联机钟楼团', status: 'playing' },
+          revision: 9,
+          scene: { title: '钟楼一层', choices: ['检查钟摆'] },
+          player: { id: 'pc', name: '主角' },
+          party: [{ id: 'ally-1', name: '林汐' }],
+        },
+      }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/api/rooms/MP9999') {
+      res.end(JSON.stringify({
+        ok: true,
+        room: {
+          roomCode: 'MP9999',
+          hostClientId: 'host-other',
+          turnMode: 'all-ready',
+          members: [{ clientId: 'host-other', nickname: '房主', online: true }],
+          currentRound: { submissions: [] },
+        },
+        state: {
+          campaign: { id: 'mp-MP9999', title: '联机钟楼团', status: 'playing' },
+          revision: 9,
+          scene: { title: '钟楼一层', choices: ['检查钟摆'] },
+          player: { id: 'pc', name: '主角' },
+          party: [{ id: 'ally-1', name: '林汐' }],
+        },
+      }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/api/rooms/MP9999/away-digest') {
+      res.end(JSON.stringify({ ok: true, digest: { summary: '已确认' } }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/api/rooms/MP9999/leave') {
+      leaveBody = body;
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/api/vault') {
+      res.end(JSON.stringify({ ok: true, slots: Array.from(vaultStore.values()).map((v) => v.slot) }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/api/vault/save') {
+      const slotId = `slot-${vaultStore.size + 1}`;
+      const slot = {
+        slotId,
+        campaignId: body.campaignId || 'yunjin-wenjian',
+        label: body.label || '快照',
+        branchName: body.branchName || '',
+        parentSlotId: body.parentSlotId || null,
+        slotKind: body.slotKind || 'manual-save',
+        revision: (body.state && body.state.revision) || 0,
+        sceneTitle: (body.state && body.state.scene && body.state.scene.title) || '',
+        sourceDevice: body.sourceDevice || 'dsh-plugin',
+        savedAt: new Date().toISOString(),
+      };
+      vaultStore.set(slotId, { slot, state: body.state });
+      res.end(JSON.stringify({ ok: true, slot }));
+      return;
+    }
+    const slotMatch = urlObj.pathname.match(/^\/api\/vault\/([^/]+)$/);
+    if (slotMatch && req.method === 'GET') {
+      const hit = vaultStore.get(slotMatch[1]);
+      if (!hit) { res.statusCode = 404; res.end(JSON.stringify({ ok: false })); return; }
+      res.end(JSON.stringify({ ok: true, slot: hit.slot, state: hit.state }));
+      return;
+    }
+    if (slotMatch && req.method === 'DELETE') {
+      vaultStore.delete(slotMatch[1]);
+      res.end(JSON.stringify({ ok: true, deleted: true }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ ok: false }));
+  });
+
+  await new Promise((r) => mockVaultHub.listen(0, '127.0.0.1', r));
+  const hubUrl = `http://127.0.0.1:${mockVaultHub.address().port}`;
+
+  const harness = await createPluginHarness();
+  try {
+    await harness.requestJson('/dsh-trpg/campaigns/from-preset', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'launch-preset' },
+      body: { presetId: 'yunjin-wenjian' },
+    });
+
+    // Connect -> Solo handshake executes once
+    const conn = await harness.requestJson('/dsh-trpg/mp/connect', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-connect' },
+      body: { serverUrl: hubUrl, nickname: '小徐' },
+    });
+    assert.equal(conn.status, 200);
+    assert.equal(handshakeCalls, 1, 'Solo mode runs sync handshake once on connect');
+
+    // 17.1 Cloud Save Vault: upload snapshot -> download -> upload parallel branch with parentSlotId!
+    const upSnap = await harness.requestJson('/dsh-trpg/vault/upload', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'vault-upload' },
+      body: { mode: 'snapshot', label: '失物仓库分支前' },
+    });
+    assert.equal(upSnap.status, 200);
+    const slot1Id = upSnap.data.slot.slotId;
+    assert.equal(upSnap.data.slot.label, '失物仓库分支前');
+
+    const dlRes = await harness.requestJson('/dsh-trpg/vault/download', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'vault-download' },
+      body: { slotId: slot1Id },
+    });
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.data.state.syncMeta.branchedFromSlotId, slot1Id);
+
+    const upBranch = await harness.requestJson('/dsh-trpg/vault/upload', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'vault-upload' },
+      body: { mode: 'branch', branchName: '独行支线时空' },
+    });
+    assert.equal(upBranch.status, 200);
+    assert.equal(upBranch.data.slot.slotKind, 'parallel-branch');
+    assert.equal(upBranch.data.slot.parentSlotId, slot1Id, 'Parallel branch must link parentSlotId');
+
+    const listVault = await harness.requestJson('/dsh-trpg/vault');
+    assert.equal(listVault.status, 200);
+    assert.equal(listVault.data.slots.length, 2, 'Main snapshot and parallel branch coexist in Vault');
+
+    // 17.2 Join multiplayer room -> captures Away Digest popup & isolates from SOLO handshake!
+    const joined = await harness.requestJson('/dsh-trpg/mp/join-room', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-join-room' },
+      body: { roomCode: 'MP9999', nickname: '小徐' },
+    });
+    assert.equal(joined.status, 200);
+    assert.ok(joined.data.awayDigest && joined.data.awayDigest.entries.length === 1);
+
+    const mpSt = (await harness.requestJson('/dsh-trpg/mp/status')).data;
+    assert.equal(mpSt.isMultiplayerSession, true);
+    assert.equal(mpSt.soloSyncEnabled, false);
+    assert.ok(mpSt.pendingAwayDigest);
+
+    // Re-sync while in multiplayer room MUST NOT call SOLO /api/sync/handshake
+    const resyncMp = await harness.requestJson('/dsh-trpg/mp/resync', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-resync' },
+      body: {},
+    });
+    assert.equal(resyncMp.status, 200);
+    assert.equal(handshakeCalls, 1, 'Multiplayer session must NOT trigger SOLO /api/sync/handshake');
+
+    // Confirm Away Digest clears pendingAwayDigest
+    const ackDigest = await harness.requestJson('/dsh-trpg/mp/away-digest', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-away-digest' },
+      body: { actorId: 'ally-1' },
+    });
+    assert.equal(ackDigest.status, 200);
+    assert.equal((await harness.requestJson('/dsh-trpg/mp/status')).data.pendingAwayDigest, null);
+
+    // Leave multiplayer room passes enableConservativeAutopilot: true
+    await harness.requestJson('/dsh-trpg/mp/leave-room', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-leave-room' },
+      body: {},
+    });
+    assert.equal(leaveBody && leaveBody.enableConservativeAutopilot, true);
+  } finally {
+    await harness.cleanup();
+    await new Promise((r) => mockVaultHub.close(r));
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 18. v2.3.0 One-Click GitHub Online Self-Updater (/dsh-trpg/update/*)       */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.0 One-click GitHub online self-updater: check, SHA-256 verify, mismatch block, profile backup & mocked DSH CLI upgrade', async () => {
+  const fakeTgzContent = Buffer.from('FAKE_TGZ_PLUGIN_PAYLOAD_V2.4.0');
+  const validSha256 = createHash('sha256').update(fakeTgzContent).digest('hex');
+  let serveBadChecksum = false;
+
+  const mockReleaseServer = http.createServer((req, res) => {
+    const base = `http://127.0.0.1:${mockReleaseServer.address().port}`;
+    if (req.url === '/releases/latest') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        tag_name: 'v2.4.0',
+        name: 'v2.4.0 Release',
+        html_url: 'https://github.com/Zekon-Xu/dsh-trpg-desk/releases/tag/v2.4.0',
+        body: '## v2.4.0\n- New features & fixes',
+        assets: [
+          { name: 'local-dsh-trpg-desk-2.4.0.tgz', browser_download_url: `${base}/download/local-dsh-trpg-desk-2.4.0.tgz`, size: fakeTgzContent.length },
+          { name: 'SHA256SUMS.txt', browser_download_url: `${base}/download/SHA256SUMS.txt`, size: 120 },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/download/local-dsh-trpg-desk-2.4.0.tgz') {
+      res.setHeader('content-type', 'application/gzip');
+      res.end(fakeTgzContent);
+      return;
+    }
+    if (req.url === '/download/SHA256SUMS.txt') {
+      res.setHeader('content-type', 'text/plain');
+      const hashToServe = serveBadChecksum ? '0'.repeat(64) : validSha256;
+      res.end(`${hashToServe}  local-dsh-trpg-desk-2.4.0.tgz\n`);
+      return;
+    }
+    res.statusCode = 404;
+    res.end('not found');
+  });
+
+  await new Promise((r) => mockReleaseServer.listen(0, '127.0.0.1', r));
+  const relApiUrl = `http://127.0.0.1:${mockReleaseServer.address().port}/releases/latest`;
+
+  const mockDshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-upd-home-'));
+  const desktopProfileDir = path.join(mockDshHome, 'profiles', 'desktop');
+  fs.mkdirSync(desktopProfileDir, { recursive: true });
+  fs.writeFileSync(path.join(desktopProfileDir, 'package.json'), JSON.stringify({
+    dependencies: { '@local/dsh-trpg-desk': '^2.3.0' },
+    dsh: { profile: { bundles: ['@local/dsh-trpg-desk'] } },
+  }, null, 2));
+  const userSaveDir = path.join(mockDshHome, 'trpg-data');
+  fs.mkdirSync(userSaveDir, { recursive: true });
+  const sentinelSave = path.join(userSaveDir, 'campaign.json');
+  fs.writeFileSync(sentinelSave, JSON.stringify({ revision: 134, sentinel: true }));
+
+  const cliCalls = [];
+  const harness = await createPluginHarness({
+    dshHomeDir: mockDshHome,
+    updaterOptions: {
+      releaseApiUrl: relApiUrl,
+      dshHomeDir: mockDshHome,
+      dshProfile: 'desktop',
+      dshCliPath: path.join(mockDshHome, 'fake-dsh.cmd'),
+      runCliCommand: async (cliPath, args) => {
+        cliCalls.push({ cliPath, args });
+        return { stdout: 'OK', stderr: '' };
+      },
+    },
+  });
+
+  try {
+    // 18.1 Check update
+    const chk = await harness.requestJson('/dsh-trpg/update/check');
+    assert.equal(chk.status, 200);
+    assert.equal(chk.data.hasUpdate, true);
+    assert.equal(chk.data.currentVersion, '2.3.0');
+    assert.equal(chk.data.latestVersion, '2.4.0');
+
+    // 18.2 Bad SHA-256 MUST abort upgrade with 422 before calling CLI!
+    serveBadChecksum = true;
+    const badApply = await harness.requestJson('/dsh-trpg/update/apply', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-update' },
+      body: {},
+    });
+    assert.equal(badApply.status, 422);
+    assert.equal(badApply.data.code, 'UPDATE_CHECKSUM_MISMATCH');
+    assert.equal(cliCalls.length, 0, 'CLI must NOT execute when SHA-256 fails');
+
+    // 18.3 Valid SHA-256 -> backs up package.json, executes native DSH CLI remove + add, never touches trpg-data!
+    serveBadChecksum = false;
+    const okApply = await harness.requestJson('/dsh-trpg/update/apply', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'apply-update' },
+      body: {},
+    });
+    assert.equal(okApply.status, 200);
+    assert.equal(okApply.data.ok, true);
+    assert.equal(okApply.data.upgradedTo, '2.4.0');
+    assert.equal(okApply.data.sha256Verified, true);
+    assert.equal(okApply.data.restartRequired, true);
+    assert.ok(okApply.data.backupPath && fs.existsSync(okApply.data.backupPath), 'profiles/desktop/package.json must be backed up');
+    assert.equal(cliCalls.length, 2);
+    assert.deepEqual(cliCalls[0].args, ['plugin', '--profile', 'desktop', 'remove', '@local/dsh-trpg-desk']);
+    assert.equal(cliCalls[1].args[0], 'plugin');
+    assert.equal(cliCalls[1].args[3], 'add');
+    assert.ok(cliCalls[1].args[4].endsWith('local-dsh-trpg-desk-2.4.0.tgz'));
+    // User save untouched!
+    assert.deepEqual(JSON.parse(fs.readFileSync(sentinelSave, 'utf8')), { revision: 134, sentinel: true });
+  } finally {
+    await harness.cleanup();
+    fs.rmSync(mockDshHome, { recursive: true, force: true });
+    await new Promise((r) => mockReleaseServer.close(r));
   }
 });
 

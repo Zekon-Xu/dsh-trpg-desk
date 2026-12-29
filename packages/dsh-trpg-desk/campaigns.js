@@ -622,7 +622,7 @@ export function buildFallbackWorldForgePrompt(input = {}) {
     '   - `skillTreePreset`：4 大贴合世界观的技能分支类别与 12 项具体技能（`[{ id, label, skills: [{ id, name, description }] }]`）',
     '   - `blueprint`：`corePremise`、`centralConflict`、4 条 `routeBranches` 以及 6 大多结局骨架 `endings`（`true`/`heroic`/`bittersweet`/`twist`/`bond`/`doom`）',
     '   - `directorOverrides`：贴合世界法则的 `revealStyle`、`resurrectionLaw`（如写实无复活 `realistic-no-resurrection`、超凡复苏 `mystic-revival`、主神兑换 `hub-exchange-revive` 或日常免死 `story-armor`）、`partyEcology` 与终局 `boss`！',
-    '2. 调用 `trpg_update action="character" create=true` 创建主角卡（`actor="pc"`）以及 2~3 位性格鲜明、带有 `publicRole` 与未揭晓战争迷雾底牌 `hiddenSecrets: [{ category, hint, truth, revealed: false }]` 的同行伙伴！',
+    '2. 调用 `trpg_update action="character" create=true` 创建主角卡（`actor="pc"`）以及 2~3 位性格鲜明、带有 `publicRole` 与未揭晓底牌档案 `hiddenSecrets: [{ category, hint, truth, revealed: false }]` 的同行伙伴！',
     '3. 调用 `trpg_update action="scene"` 写入第一幕正式互动场景：',
     '   - `context` 必须采用**正式跑团剧场分镜体**（`【GM 场面】` + `【角色名 · 动作/神态】「台词」`），严禁剧透未解锁的 `hiddenSecrets.truth`！',
     '   - 提供 `partyBeats` 数组呈现每位在场同伴本拍的自主微行动与发言；',
@@ -911,7 +911,7 @@ export function buildWizardOpeningPrompt(spec) {
     charLines.push('- 建卡方式：由 AI GM 开场互动建卡。请结合世界观引子给出鲜活的开场切入，并用 `trpg_update action=character create=true actor="pc"` 创建/完善主角卡（或在第一幕选项中让玩家拍板姓名、身份与特质）。');
   }
   if (companionHint) {
-    charLines.push(`- 同伴构想：${companionHint}（需要登场时可用 trpg_update action=character create=true actor="ally-1" 创建同队角色，并为同伴写入表象身份 publicRole 与战争迷雾底牌 hiddenSecrets）。`);
+    charLines.push(`- 同伴构想：${companionHint}（需要登场时可用 trpg_update action=character create=true actor="ally-1" 创建同队角色，并为同伴写入表象身份 publicRole 与底牌档案 hiddenSecrets）。`);
   } else {
     charLines.push('- 群像同伴：建议安排 1~3 位性格鲜明、有独立动机与未揭晓迷雾底牌（hiddenSecrets）的同行伙伴登场，避免主角唱独角戏。');
   }

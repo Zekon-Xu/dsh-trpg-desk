@@ -1,14 +1,16 @@
 /**
- * 跑团台 v2.0.0 · Host half (@local/dsh-trpg-desk)
+ * 跑团台 v2.3.0 · Host half (@local/dsh-trpg-desk)
  *
  * - 给 AI GM 暴露 trpg_status / trpg_roll / trpg_update 三个全景工具（作用于当前活跃团）
  * - 默认存档目录为 ~/.dsh/trpg-data（可通过 config.statePath、config.dataDir 或环境变量覆盖）
- * - 集成 20 套内置标准剧本库（/dsh-trpg/presets & /dsh-trpg/campaigns/from-preset）与 `+` AI 自适应创世
- * - 集成全景导演配置（/dsh-trpg/director）、手动可视化检定（/dsh-trpg/roll-manual）、
- *   经济商城（/dsh-trpg/shop）、54 张扑克与三系卡牌/幸运小工具（/dsh-trpg/cards）、技能成长（/dsh-trpg/skills）
- * - 严格执行战争迷雾（GET /dsh-trpg/state 自动遮罩未揭晓 hiddenSecrets.truth 与隐藏阵营）
+ * - 集成 28 套内置标准剧本库（/dsh-trpg/presets & /dsh-trpg/campaigns/from-preset）与 `+` AI 自适应创世
+ * - 集成全景导演配置（/dsh-trpg/director）、密码保护导演模式（/dsh-trpg/director-auth）、
+ *   活态世界 NPC 支线与易物看板（/dsh-trpg/npcs）、双层真伪感知账本（/dsh-trpg/perceived）、
+ *   手动可视化检定（/dsh-trpg/roll-manual）、经济商城（/dsh-trpg/shop）、卡牌与幸运工具（/dsh-trpg/cards）、技能成长（/dsh-trpg/skills）
+ * - 严格执行默认游玩模式视角隔离（GET /dsh-trpg/state 仅在通过导演 PIN 鉴权后才开放导演全知视图）
  * - 顶部原生 DSH 模型供应商选择与「关闭深度思考」极速模式（每次唤醒 GM 前自动强制生效）
- * - 多人联机客户端与房主代主持同步桥（/dsh-trpg/mp/*）
+ * - 多人联机客户端、房主代主持同步桥、保守 AI 托管与离线摘要（/dsh-trpg/mp/*）
+ * - 一键 GitHub Releases 在线自更新（/dsh-trpg/update/check & /dsh-trpg/update/apply）
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   addRollSummary,
+  adjustPerceivedVital,
   advanceBossClock,
   advanceCampaignStage,
   allocateSkillPoint,
@@ -29,12 +32,15 @@ import {
   buyShopItem,
   compileDirectorSystemPrompt,
   computeRunScoreboard,
+  consumeAwayDigest,
   createPendingRoll,
   discardPoker,
   drawCard,
   drawFortuneStick,
   drawPoker,
+  ensureNpcBoard,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
   ensureRichSystems,
   ensureTraitsWerewolfLoaded,
   ensureWorldMapLoaded,
@@ -44,6 +50,7 @@ import {
   getWorldMapSync,
   grantProgression,
   hydrateCampaignState,
+  interactWithNpc,
   manageSceneState,
   maybePersistYunjinUpgrade,
   normalizeDirectorConfig,
@@ -61,12 +68,17 @@ import {
   rollAndRecord,
   rollRandomEventIfDue,
   sellInventoryItem,
+  setActorAutopilot,
   setCurrencyPreset,
+  setDirectorPin,
   shufflePoker,
   spinCrisisWheel,
   toggleEquipItem,
+  updatePerceivedSheet,
+  upsertNpc,
   useInventoryItem,
   verifyCompanionSheetState,
+  verifyDirectorPin,
   writeState,
 } from './engine.js';
 import {
@@ -88,6 +100,7 @@ import {
 } from './campaigns.js';
 import { createMultiplayerHost } from './mp-host.js';
 import { createModelConfigManager } from './model-config.js';
+import { applyPluginUpdate, checkPluginUpdate } from './updater.js';
 
 export const inject = ['tools', 'systemPrompt', 'webServer', 'agents', 'skills'];
 
@@ -198,6 +211,7 @@ export const CAMPAIGN_DELETE_ENDPOINT = '/dsh-trpg/campaigns/delete';
 export const SCENE_MANAGE_ENDPOINT = '/dsh-trpg/scene-manage';
 export const PRESETS_ENDPOINT = '/dsh-trpg/presets';
 export const DIRECTOR_ENDPOINT = '/dsh-trpg/director';
+export const DIRECTOR_AUTH_ENDPOINT = '/dsh-trpg/director-auth';
 export const MANUAL_ROLL_ENDPOINT = '/dsh-trpg/roll-manual';
 export const SHOP_ENDPOINT = '/dsh-trpg/shop';
 export const CARDS_ENDPOINT = '/dsh-trpg/cards';
@@ -206,7 +220,15 @@ export const VERIFY_SHEET_ENDPOINT = '/dsh-trpg/verify-sheet';
 export const TRAITS_ENDPOINT = '/dsh-trpg/traits';
 export const SOCIAL_ENDPOINT = '/dsh-trpg/social';
 export const MAP_ENDPOINT = '/dsh-trpg/map';
+export const NPCS_ENDPOINT = '/dsh-trpg/npcs';
+export const PERCEIVED_ENDPOINT = '/dsh-trpg/perceived';
 export const MODEL_CONFIG_ENDPOINT = '/dsh-trpg/model-config';
+export const UPDATE_CHECK_ENDPOINT = '/dsh-trpg/update/check';
+export const UPDATE_APPLY_ENDPOINT = '/dsh-trpg/update/apply';
+export const VAULT_ENDPOINT = '/dsh-trpg/vault';
+export const VAULT_UPLOAD_ENDPOINT = '/dsh-trpg/vault/upload';
+export const VAULT_DOWNLOAD_ENDPOINT = '/dsh-trpg/vault/download';
+export const VAULT_DELETE_ENDPOINT = '/dsh-trpg/vault/delete';
 export const FONT_ENDPOINT = '/dsh-trpg/font/maple';
 
 export const MP_STATUS_ENDPOINT = '/dsh-trpg/mp/status';
@@ -220,6 +242,8 @@ export const MP_SUBMIT_ENDPOINT = '/dsh-trpg/mp/submit';
 export const MP_SETTLE_ENDPOINT = '/dsh-trpg/mp/settle';
 export const MP_MODE_ENDPOINT = '/dsh-trpg/mp/mode';
 export const MP_TRANSFER_HOST_ENDPOINT = '/dsh-trpg/mp/transfer-host';
+export const MP_AUTOPILOT_ENDPOINT = '/dsh-trpg/mp/autopilot';
+export const MP_AWAY_DIGEST_ENDPOINT = '/dsh-trpg/mp/away-digest';
 
 const STATUS_VIEWS = [
   'overview',
@@ -256,7 +280,7 @@ function makeStatusTool(resolveActiveCampaign, rememberAgent) {
   return makeTextTool({
     name: 'trpg_status',
     description:
-      '读取当前跑团（跑团台当前活跃团）的持久存档。用户说“开始/继续/看看跑团”，或你需要确认当前场景、角色状态、线索、同伴隐藏底牌与结局骨架时，先调用它。view=overview（默认）返回摘要；player 返回主角完整卡；party 返回同队完整卡；gm_secrets 返回仅主持人可见的战争迷雾隐藏秘密（hiddenSecrets.truth）、真实阵营与 6 大结局条件；director 返回导演规则配置；economy 返回钱包商城背包与手牌；skills 返回等级与技能树；blueprint 返回多结局骨架；clues/log/rolls/choices 返回对应分册；full 返回完整 JSON。',
+      '读取当前跑团（跑团台当前活跃团）的持久存档。用户说“开始/继续/看看跑团”，或你需要确认当前场景、角色状态、线索、同伴隐藏底牌与结局骨架时，先调用它。view=overview（默认）返回摘要；player 返回主角完整卡；party 返回同队完整卡；gm_secrets 返回仅主持人可见的底牌档案秘密（hiddenSecrets.truth）、真实阵营与 6 大结局条件；director 返回导演规则配置；economy 返回钱包商城背包与手牌；skills 返回等级与技能树；blueprint 返回多结局骨架；clues/log/rolls/choices 返回对应分册；full 返回完整 JSON。',
     parameters: {
       type: 'object',
       properties: {
@@ -330,7 +354,11 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
       '修改当前跑团的持久存档（自动递增修订号并备份）。一次做一项 action：\n'
       + '- scene：更新当前场景。choices 最多 7 个；若 choices 非空，必须同时提供 context（正式跑团剧场分镜体：【GM 场面】+【角色名 · 神态】「台词」）与等长 choiceContexts；强烈建议同步提供 partyBeats 数组（[{actorId,name,mood,action,line,relationHint}]）呈现在场同伴自主行动！可附带 goldDelta/xpDelta/skillPointsDelta/doomDelta 结算阶段奖励。\n'
       + '- character：创建或更新主角(actor="pc")或同伴(actor="ally-1" 或姓名)。支持 create:true、hp/qi/maxHp/maxQi/hpDelta/qiDelta、customStats、attributes、publicRole、faction、hiddenSecrets([{category,hint,truth,revealed:false}])、同伴感情线 affinityDelta/trustDelta/romanceStage/addMemory、以及遵循世界观复活法则的 lifeStatus("active"|"incapacitated"|"mia_exited"|"turned_hostile"|"dead") 与 revive/recall:true。\n'
-      + '- reveal：当玩家通过试探/调查/检定揭开同伴或NPC的隐藏秘密时调用（传 actor 与 secretId 或 truth + newPublicRole），正式解锁战争迷雾底牌！\n'
+      + '- reveal：当玩家通过试探/调查/检定揭开同伴或NPC的隐藏秘密时调用（传 actor 与 secretId 或 truth + newPublicRole），正式解锁底牌档案！\n'
+      + '- update_perceived：当玩家在对话中向同伴/NPC打听属性、物品、实力时（无论对方说真话还是撒谎），将对方声称的信息写入 perceivedBy 感知层，游玩模式面板与演算只以感知层为准！\n'
+      + '- npc：新增/更新活态世界 NPC，或结算与 NPC 的闲聊/易物/情报/切磋/支线互动（不强推主线）。\n'
+      + '- trait_draft：为角色触发局中三选一词条觉醒抽卡（subAction="draw" / "reroll" / "claim"）。\n'
+      + '- autopilot：为暂离联机队友开启/关闭保守 AI 托管或写入离线摘要。\n'
       + '- blueprint：更新 6 大多结局剧本骨架的路线进度 routeBranches 或结局收敛度 convergenceDelta（如 {heroic:10, bond:15}）。\n'
       + '- economy：发放/扣除货币 goldDelta、tokenDelta、经验 xpDelta、技能点 skillPointsDelta、赐予物品 grantItem、抽取卡牌 drawDeck("identity"|"ability"|"item"|"poker")、推进大Boss doomDelta/bossWeakness。\n'
       + '- forge_world：动态锻造自定义世界的专属 worldFramework（attributesSchema、vitalsSchema、economyPreset、skillTreePreset、cardsPreset、blueprint、directorOverrides）。\n'
@@ -356,6 +384,10 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
             'register_event',
             'social_skill',
             'map_action',
+            'update_perceived',
+            'npc',
+            'trait_draft',
+            'autopilot',
             'director',
             'ending',
           ],
@@ -451,7 +483,7 @@ function makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation) {
         hiddenSecrets: {
           type: 'array',
           items: { type: 'object' },
-          description: 'action=character：战争迷雾隐藏底牌数组 [{id, category, hint, truth, revealed:false}]。',
+          description: 'action=character：底牌档案隐藏秘密数组 [{id, category, hint, truth, revealed:false}]。',
         },
         secretId: { type: 'string', description: 'action=reveal：要揭晓的秘密 ID。' },
         truth: { type: 'string', description: 'action=reveal：正式揭晓的真实底牌内容。' },
@@ -664,6 +696,49 @@ export function apply(ctx, config = {}) {
 
   ensureCatalog(dataDir, statePath);
   const activeSessionFile = path.join(dataDir, 'active-session.json');
+  const directorSessionTokens = new Set();
+
+  function extractHeader(req, name) {
+    if (!req || !req.headers) return '';
+    if (typeof req.headers.get === 'function') {
+      return String(req.headers.get(name) || '').trim();
+    }
+    return String(req.headers[name] || req.headers[name.toLowerCase()] || '').trim();
+  }
+
+  function resolveViewContext(req, bodyOrUrl = null) {
+    let reqViewMode = '';
+    let reqViewerId = '';
+    let reqToken = extractHeader(req, 'x-dsh-trpg-director-token');
+
+    if (bodyOrUrl && typeof bodyOrUrl === 'object') {
+      if (typeof bodyOrUrl.searchParams === 'object' && typeof bodyOrUrl.searchParams.get === 'function') {
+        reqViewMode = String(bodyOrUrl.searchParams.get('viewMode') || '').trim();
+        reqViewerId = String(bodyOrUrl.searchParams.get('viewerId') || '').trim();
+        if (!reqToken) reqToken = String(bodyOrUrl.searchParams.get('directorToken') || '').trim();
+      } else {
+        if (typeof bodyOrUrl.viewMode === 'string') reqViewMode = bodyOrUrl.viewMode.trim();
+        if (typeof bodyOrUrl.viewerId === 'string') reqViewerId = bodyOrUrl.viewerId.trim();
+        if (!reqToken && typeof bodyOrUrl.directorToken === 'string') reqToken = bodyOrUrl.directorToken.trim();
+      }
+    }
+
+    const tokenValid = Boolean(reqToken && directorSessionTokens.has(reqToken));
+    const viewMode = (reqViewMode === 'director' && tokenValid) || (reqViewMode !== 'player' && tokenValid)
+      ? 'director'
+      : 'player';
+
+    let viewerId = reqViewerId;
+    if (!viewerId) {
+      const mpSt = mpHost ? mpHost.getStatus() : null;
+      if (mpSt && mpSt.activeRoom && mpSt.activeRoom.claimedActorId) {
+        viewerId = mpSt.activeRoom.claimedActorId;
+      } else {
+        viewerId = 'pc';
+      }
+    }
+    return { viewMode, viewerId, directorAuthenticated: tokenValid };
+  }
 
   function resolveActiveCampaign() {
     return getActiveCampaign(dataDir, statePath);
@@ -756,7 +831,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register(makeUpdateTool(resolveActiveCampaign, rememberAgent, onAfterMutation)));
 
   /* ------------------------------------------------------------------------ */
-  /* 存档（战争迷雾脱敏投影）、多团目录与 20 套内置剧本库端点                    */
+  /* 存档（严格视角隔离投影）、多团目录与 28 套内置剧本库端点                    */
   /* ------------------------------------------------------------------------ */
 
   ctx.effect(() => ctx.webServer.register({
@@ -767,6 +842,7 @@ export function apply(ctx, config = {}) {
       try {
         const url = new URL(request.url, 'http://localhost');
         const requestedId = url.searchParams.get('campaign');
+        const viewCtx = resolveViewContext(request, url);
 
         // 非房主处于活跃联机房间且未断线时，返回同步缓存的远端房间状态（断线时自动回退到本地热备存档！）
         if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
@@ -774,7 +850,7 @@ export function apply(ctx, config = {}) {
           if (!requestedId || requestedId === mpCid) {
             const remoteState = mpHost.getRemoteState();
             if (remoteState) {
-              return jsonResponse(projectPlayerState(remoteState));
+              return jsonResponse(projectPlayerState(remoteState, viewCtx));
             }
           }
         }
@@ -791,7 +867,7 @@ export function apply(ctx, config = {}) {
           return jsonResponse({ error: '找不到这个跑团。', code: 'CAMPAIGN_NOT_FOUND' }, 404);
         }
         maybePersistYunjinUpgrade(target);
-        return jsonResponse(projectPlayerState(readState(target)));
+        return jsonResponse(projectPlayerState(readState(target), viewCtx));
       } catch (error) {
         const code = error && error.code ? error.code : 'STATE_UNREADABLE';
         const status = code === 'STATE_MISSING' || code === 'CAMPAIGN_NOT_FOUND' ? 404 : 500;
@@ -1526,7 +1602,7 @@ export function apply(ctx, config = {}) {
             deletedCount: managed.deletedCount,
             revision: managed.revision,
             summary: managed.summary,
-            state: projectPlayerState(managed.state),
+            state: projectPlayerState(managed.state, resolveViewContext(req, body)),
           });
         } catch (error) {
           const code = (error && error.code) || 'SCENE_MANAGE_FAILED';
@@ -1561,7 +1637,7 @@ export function apply(ctx, config = {}) {
           return;
         }
         if (req.method === 'GET') {
-          const projected = projectPlayerState(readState(active.statePath));
+          const projected = projectPlayerState(readState(active.statePath), resolveViewContext(req));
           sendJson(res, 200, {
             ok: true,
             campaignId: active.id,
@@ -1736,7 +1812,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           summary,
           ...extra,
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -1977,7 +2053,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           result: actionResult,
           summary: actionResult.summary || '操作成功。',
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -2074,7 +2150,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           result: actionResult,
           summary,
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -2173,7 +2249,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           result: actionResult,
           summary: actionResult.summary || '技能更新成功。',
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -2223,7 +2299,7 @@ export function apply(ctx, config = {}) {
           ...verifyRes,
           ok: true,
           wokeGm,
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -2253,6 +2329,24 @@ export function apply(ctx, config = {}) {
           const limit = Math.max(1, Math.min(80, Number(url.searchParams.get('limit')) || 24));
           const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
           const randomCount = Number(url.searchParams.get('random')) || 0;
+          const openingOnly = url.searchParams.get('opening') === '1';
+
+          if (openingOnly) {
+            const items = randomCount > 0 && typeof tw.rollOpeningTraits === 'function'
+              ? tw.rollOpeningTraits(Math.min(12, randomCount), { category })
+              : (Array.isArray(tw.INITIAL_CORE_TRAITS) ? tw.INITIAL_CORE_TRAITS.slice(offset, offset + limit) : []);
+            sendJson(res, 200, {
+              ok: true,
+              openingCore: true,
+              totalAvailable: Array.isArray(tw.INITIAL_CORE_TRAITS) ? tw.INITIAL_CORE_TRAITS.length : items.length,
+              total: Array.isArray(tw.INITIAL_CORE_TRAITS) ? tw.INITIAL_CORE_TRAITS.length : items.length,
+              items,
+              categories: tw.TRAIT_CATEGORIES || {},
+              rarities: tw.TRAIT_RARITIES || {},
+            });
+            return;
+          }
+
           if (randomCount > 0 && typeof tw.rollRandomTraits === 'function') {
             const rolled = tw.rollRandomTraits(Math.min(12, randomCount), { category });
             sendJson(res, 200, {
@@ -2270,6 +2364,7 @@ export function apply(ctx, config = {}) {
           sendJson(res, 200, {
             ok: true,
             totalAvailable: typeof tw.getTotalTraitCount === 'function' ? tw.getTotalTraitCount() : found.total,
+            openingCoreCount: Array.isArray(tw.INITIAL_CORE_TRAITS) ? tw.INITIAL_CORE_TRAITS.length : 0,
             total: found.total,
             items: found.items,
             categories: tw.TRAIT_CATEGORIES || {},
@@ -2277,7 +2372,7 @@ export function apply(ctx, config = {}) {
           });
           return;
         }
-        if (!checkPostWrite(req, res, 'apply-traits')) return;
+        if (!checkPostWrite(req, res, ['apply-traits', 'trait-draft'])) return;
         let body;
         try {
           body = await readJsonBody(req);
@@ -2297,10 +2392,62 @@ export function apply(ctx, config = {}) {
           sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
           return;
         }
+        const viewCtx = resolveViewContext(req, body);
         const state = hydrateCampaignState(readState(active.statePath));
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'apply';
+        const targetActorId = body.actorId || body.actor || viewCtx.viewerId || 'pc';
+
+        if (subAction === 'draw-midgame') {
+          const draft = tw.drawMidGameTraitChoices(state, targetActorId, {
+            count: Number(body.count) || 3,
+            triggerReason: body.triggerReason || body.reason || '局中觉醒里程碑',
+            category: body.category,
+            allowCursed: body.allowCursed === true,
+            rerollsLeft: body.rerollsLeft !== undefined ? Number(body.rerollsLeft) : 1,
+          });
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'trait-draft');
+          sendJson(res, 200, {
+            ok: true,
+            draft,
+            summary: `✨ 已为「${draft.actorName || targetActorId}」开启局中三选一词条觉醒抽卡！`,
+            state: projectPlayerState(written, viewCtx),
+          });
+          return;
+        }
+
+        if (subAction === 'reroll-draft') {
+          const draft = tw.rerollTraitDraft(state, targetActorId, {
+            category: body.category,
+            allowCursed: body.allowCursed === true,
+          });
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'trait-draft');
+          sendJson(res, 200, {
+            ok: true,
+            draft,
+            summary: `🎲 已重抽词条觉醒池（剩余重抽次数：${draft.rerollsLeft}）。`,
+            state: projectPlayerState(written, viewCtx),
+          });
+          return;
+        }
+
+        if (subAction === 'claim-draft') {
+          const claimed = tw.claimTraitDraftChoice(state, targetActorId, body.traitId);
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'trait-draft');
+          sendJson(res, 200, {
+            ok: true,
+            claimed,
+            summary: `✨ 觉醒成功！已装备词条【${(claimed.trait && claimed.trait.name) || body.traitId}】！`,
+            state: projectPlayerState(written, viewCtx),
+          });
+          return;
+        }
+
         const applied = tw.applyCharacterTraits(
           state,
-          body.actorId || body.actor || 'pc',
+          targetActorId,
           Array.isArray(body.traitIds) ? body.traitIds : [],
           { replace: body.replace === true },
         );
@@ -2309,8 +2456,8 @@ export function apply(ctx, config = {}) {
         sendJson(res, 200, {
           ok: true,
           applied,
-          summary: `已为角色「${(applied.actor && applied.actor.name) || body.actorId || 'pc'}」装备 ${applied.appliedTraits.length} 枚特殊初始词条！`,
-          state: projectPlayerState(written),
+          summary: `已为角色「${(applied.actor && applied.actor.name) || targetActorId}」装备 ${applied.appliedTraits.length} 枚特殊词条！`,
+          state: projectPlayerState(written, viewCtx),
         });
       } catch (error) {
         sendJson(res, 400, {
@@ -2411,7 +2558,7 @@ export function apply(ctx, config = {}) {
         if (req.method === 'GET') {
           const state = hydrateCampaignState(readState(active.statePath));
           if (wm && typeof wm.ensureWorldMap === 'function') wm.ensureWorldMap(state);
-          const projected = projectPlayerState(state);
+          const projected = projectPlayerState(state, resolveViewContext(req));
           sendJson(res, 200, {
             ok: true,
             worldMap: projected.worldMap || null,
@@ -2451,11 +2598,465 @@ export function apply(ctx, config = {}) {
           result,
           wokeGm,
           summary: (result && (result.summary || result.responseLine || result.message)) || '地图操作已完成。',
-          state: projectPlayerState(written),
+          state: projectPlayerState(written, resolveViewContext(req, body)),
         });
       } catch (error) {
         sendJson(res, 400, {
           code: error && error.code ? error.code : 'MAP_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.3.0 导演模式 PIN 鉴权、活态世界 NPC 看板、双层感知账本与一键在线更新    */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: DIRECTOR_AUTH_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'director-auth')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        const subAction = typeof body.subAction === 'string' ? body.subAction.trim() : 'unlock';
+        const state = active ? hydrateCampaignState(readState(active.statePath)) : { directorConfig: normalizeDirectorConfig({}) };
+        const viewerId = typeof body.viewerId === 'string' && body.viewerId.trim() ? body.viewerId.trim() : 'pc';
+
+        if (subAction === 'lock') {
+          const curTok = extractHeader(req, 'x-dsh-trpg-director-token') || (typeof body.directorToken === 'string' ? body.directorToken.trim() : '');
+          if (curTok) directorSessionTokens.delete(curTok);
+          sendJson(res, 200, {
+            ok: true,
+            viewMode: 'player',
+            message: '已切回严格游玩模式（视角隔离生效）。',
+            state: active ? projectPlayerState(state, { viewerId, viewMode: 'player' }) : null,
+          });
+          return;
+        }
+
+        if (subAction === 'change-pin') {
+          if (!active) {
+            sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+            return;
+          }
+          const viewCtx = resolveViewContext(req, body);
+          const currentPin = typeof body.currentPin === 'string' ? body.currentPin : undefined;
+          if (!viewCtx.directorAuthenticated && !currentPin) {
+            sendJson(res, 403, { code: 'DIRECTOR_PIN_INVALID', message: '修改导演模式密码需要先解锁导演模式或提供当前密码。' });
+            return;
+          }
+          const changed = setDirectorPin(state, body.newPin, viewCtx.directorAuthenticated ? undefined : currentPin);
+          const written = writeState(active.statePath, state);
+          await onAfterMutation(active.id, written, 'director-auth');
+          sendJson(res, 200, {
+            ok: true,
+            message: (changed && changed.message) || '导演模式密码已更新！',
+            state: projectPlayerState(written, { viewerId, viewMode: 'director' }),
+          });
+          return;
+        }
+
+        const verified = verifyDirectorPin(state, body.pin);
+        if (!verified || verified.ok !== true) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'DIRECTOR_PIN_INVALID',
+            message: (verified && verified.message) || '导演模式密码错误（默认密码 trpg2026）。',
+          });
+          return;
+        }
+        const token = randomUUID();
+        directorSessionTokens.add(token);
+        sendJson(res, 200, {
+          ok: true,
+          viewMode: 'director',
+          directorToken: token,
+          message: verified.message || '🔓 已解锁导演模式（全知视角已开启）。',
+          state: active ? projectPlayerState(state, { viewerId, viewMode: 'director' }) : null,
+        });
+      } catch (error) {
+        const status = error && error.code === 'DIRECTOR_PIN_INVALID' ? 403 : 400;
+        sendJson(res, status, {
+          ok: false,
+          code: (error && error.code) || 'DIRECTOR_AUTH_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: NPCS_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        if (req.method === 'GET') {
+          const url = new URL(req.url || '/', 'http://localhost');
+          const viewCtx = resolveViewContext(req, url);
+          const projected = projectPlayerState(readState(active.statePath), viewCtx);
+          sendJson(res, 200, {
+            ok: true,
+            viewMode: viewCtx.viewMode,
+            npcs: Array.isArray(projected.npcs) ? projected.npcs : [],
+          });
+          return;
+        }
+        if (!checkPostWrite(req, res, 'npc-action')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const viewCtx = resolveViewContext(req, body);
+        const state = hydrateCampaignState(readState(active.statePath));
+        ensureNpcBoard(state);
+        const sub = typeof body.subAction === 'string' ? body.subAction.trim() : 'interact';
+        let result;
+        let summary = '';
+        if (sub === 'upsert') {
+          const npc = upsertNpc(state, body.npc || body);
+          result = { ok: true, npc, advancesMainPlot: false };
+          summary = `已登记活态世界 NPC「${npc.name || npc.id}」`;
+        } else {
+          result = interactWithNpc(state, {
+            npcId: body.npcId || body.id,
+            actorId: body.actorId || viewCtx.viewerId || 'pc',
+            actionType: body.actionType || 'chat',
+            offerId: body.offerId,
+            offerItem: body.offerItem,
+            offerGold: body.offerGold,
+            questId: body.questId,
+            complete: body.complete === true,
+            note: body.note,
+          });
+          summary = result.summary || '已完成 NPC 互动（不推进主线）。';
+        }
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'npc-action');
+        let wokeGm = false;
+        if (body.wakeGm === true && result && result.followupPrompt) {
+          const w = await wakeActiveAgentWithPrompt(result.followupPrompt);
+          wokeGm = w.wokeGm;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          advancesMainPlot: false,
+          wokeGm,
+          summary,
+          state: projectPlayerState(written, viewCtx),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: (error && error.code) || 'NPC_ACTION_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PERCEIVED_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'update-perceived')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        if (!active) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '尚未选择活跃跑团。' });
+          return;
+        }
+        const viewCtx = resolveViewContext(req, body);
+        const state = hydrateCampaignState(readState(active.statePath));
+        ensurePerceivedLedger(state);
+        const result = (body.hpDelta !== undefined || body.qiDelta !== undefined)
+          ? adjustPerceivedVital(state, {
+            viewerId: body.viewerId || viewCtx.viewerId || 'pc',
+            targetActorId: body.targetActorId || body.actorId,
+            hpDelta: body.hpDelta,
+            qiDelta: body.qiDelta,
+            note: body.note,
+          })
+          : updatePerceivedSheet(state, {
+            viewerId: body.viewerId || viewCtx.viewerId || 'pc',
+            targetActorId: body.targetActorId || body.actorId,
+            knownRole: body.knownRole,
+            knownBio: body.knownBio,
+            attributes: body.attributes,
+            hp: body.hp,
+            maxHp: body.maxHp,
+            qi: body.qi,
+            maxQi: body.maxQi,
+            items: body.items,
+            abilities: body.abilities,
+            note: body.note,
+            source: body.source || 'player-note',
+          });
+        const written = writeState(active.statePath, state);
+        await onAfterMutation(active.id, written, 'update-perceived');
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          summary: (result && result.summary) || '已更新角色感知笔记。',
+          state: projectPlayerState(written, viewCtx),
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          code: (error && error.code) || 'PERCEIVED_UPDATE_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: UPDATE_CHECK_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET');
+          sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: '只能 GET。' });
+          return;
+        }
+        const info = await checkPluginUpdate({
+          pkgDir: PLUGIN_ROOT_DIR,
+          ...(config.updaterOptions && typeof config.updaterOptions === 'object' ? config.updaterOptions : {}),
+        });
+        sendJson(res, 200, info);
+      } catch (error) {
+        sendJson(res, 502, {
+          ok: false,
+          code: (error && error.code) || 'UPDATE_CHECK_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: UPDATE_APPLY_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'apply-update')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const result = await applyPluginUpdate({
+          pkgDir: PLUGIN_ROOT_DIR,
+          dshHomeDir: config.dshHomeDir,
+          ...(config.updaterOptions && typeof config.updaterOptions === 'object' ? config.updaterOptions : {}),
+          ...(body && body.dshProfile ? { dshProfile: body.dshProfile } : {}),
+        });
+        sendJson(res, 200, result);
+      } catch (error) {
+        const status = error && error.code === 'UPDATE_CHECKSUM_MISMATCH' ? 422 : 500;
+        sendJson(res, status, {
+          ok: false,
+          code: (error && error.code) || 'UPDATE_APPLY_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  /* ------------------------------------------------------------------------ */
+  /* v2.3.0 云端多槽位存档库与平行时空分支端点：/dsh-trpg/vault*                 */
+  /* ------------------------------------------------------------------------ */
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VAULT_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET');
+          sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: '只能 GET。' });
+          return;
+        }
+        const url = new URL(req.url || '/', 'http://localhost');
+        const campaignId = url.searchParams.get('campaignId') || undefined;
+        const result = await mpHost.listVaultSlots({ campaignId });
+        sendJson(res, 200, result);
+      } catch (error) {
+        const status = error && error.code === 'MP_NOT_CONFIGURED' ? 400 : 502;
+        sendJson(res, status, {
+          ok: false,
+          code: (error && error.code) || 'VAULT_LIST_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VAULT_UPLOAD_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'vault-upload')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const active = resolveActiveCampaign();
+        const cid = (typeof body.campaignId === 'string' && body.campaignId.trim())
+          || (active && active.id)
+          || '';
+        const targetPath = cid ? getCampaignStatePath(dataDir, cid, statePath) : (active && active.statePath);
+        if (!targetPath || !fs.existsSync(targetPath)) {
+          sendJson(res, 404, { code: 'NO_CAMPAIGN', message: '找不到可上传的本地跑团存档。' });
+          return;
+        }
+        const diskState = hydrateCampaignState(readState(targetPath));
+        const uploaded = await mpHost.uploadVaultSlot({
+          state: diskState,
+          campaignId: cid || (diskState.campaign && diskState.campaign.id),
+          label: body.label,
+          branchName: body.branchName,
+          parentSlotId: body.parentSlotId,
+          mode: body.mode || 'snapshot',
+          slotKind: body.slotKind,
+          targetSlotId: body.targetSlotId,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          slot: uploaded.slot,
+          summary: body.mode === 'branch'
+            ? `🌿 已将当前进度上传为新平行时空分支「${body.branchName || body.label || '平行时空'}」！`
+            : `📸 已备份当前进度到云端存档库（rev ${diskState.revision ?? 0}）！`,
+        });
+      } catch (error) {
+        const status = error && error.code === 'MP_NOT_CONFIGURED' ? 400 : 502;
+        sendJson(res, status, {
+          ok: false,
+          code: (error && error.code) || 'VAULT_UPLOAD_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VAULT_DOWNLOAD_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'vault-download')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const viewCtx = resolveViewContext(req, body);
+        const downloaded = await mpHost.downloadVaultSlot({
+          slotId: body.slotId,
+          activate: body.activate !== false,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          slot: downloaded.slot,
+          campaignId: downloaded.campaignId,
+          summary: `⬇️ 已下载云端槽位至本机开玩（分支来源：${downloaded.slot && downloaded.slot.slotId ? downloaded.slot.slotId : body.slotId}）！`,
+          state: projectPlayerState(downloaded.state, viewCtx),
+        });
+      } catch (error) {
+        const status = error && (error.code === 'MP_NOT_CONFIGURED' || error.code === 'SLOT_ID_REQUIRED') ? 400 : 502;
+        sendJson(res, status, {
+          ok: false,
+          code: (error && error.code) || 'VAULT_DOWNLOAD_FAILED',
+          message: error && error.message ? error.message : String(error),
+        });
+      }
+    },
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: VAULT_DELETE_ENDPOINT,
+    auth: 'anonymous',
+    handler: async (req, res) => {
+      try {
+        if (!checkPostWrite(req, res, 'vault-delete')) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (error) {
+          sendJson(res, error && error.code === 'BODY_TOO_LARGE' ? 413 : 400, {
+            code: error && error.code ? error.code : 'BAD_REQUEST',
+            message: error && error.message ? error.message : '请求无效。',
+          });
+          return;
+        }
+        const removed = await mpHost.deleteVaultSlot({ slotId: body.slotId });
+        sendJson(res, 200, {
+          ok: true,
+          ...removed,
+          summary: '🗑 已删除该云端存档槽位。',
+        });
+      } catch (error) {
+        sendJson(res, 400, {
+          ok: false,
+          code: (error && error.code) || 'VAULT_DELETE_FAILED',
           message: error && error.message ? error.message : String(error),
         });
       }
@@ -2621,6 +3222,40 @@ export function apply(ctx, config = {}) {
   registerMpPost(MP_SETTLE_ENDPOINT, 'mp-settle', async () => mpHost.settleRound());
   registerMpPost(MP_MODE_ENDPOINT, 'mp-mode', async (body) => mpHost.setTurnMode(body));
   registerMpPost(MP_TRANSFER_HOST_ENDPOINT, 'mp-transfer-host', async (body) => mpHost.transferHost(body));
+  registerMpPost(MP_AUTOPILOT_ENDPOINT, 'mp-autopilot', async (body) => {
+    if (mpHost.hasActiveRoom() && !mpHost.isOfflineDetached()) {
+      return mpHost.setAutopilot(body);
+    }
+    const active = resolveActiveCampaign();
+    if (!active) {
+      const err = new Error('当前没有活跃的跑团或联机房间。');
+      err.code = 'NO_ACTIVE_ROOM';
+      throw err;
+    }
+    const state = hydrateCampaignState(readState(active.statePath));
+    const ap = setActorAutopilot(state, body.actorId || 'pc', {
+      enabled: body.enabled !== false,
+      style: body.style || 'conservative',
+      reason: body.reason,
+    });
+    const written = writeState(active.statePath, state);
+    return { ok: true, autopilot: ap, state: projectPlayerState(written) };
+  });
+  registerMpPost(MP_AWAY_DIGEST_ENDPOINT, 'mp-away-digest', async (body) => {
+    if (mpHost.hasActiveRoom() && !mpHost.isOfflineDetached()) {
+      return mpHost.consumeAwayDigest(body);
+    }
+    await mpHost.consumeAwayDigest(body).catch(() => {});
+    const active = resolveActiveCampaign();
+    if (!active) return { ok: true, digest: null };
+    const state = hydrateCampaignState(readState(active.statePath));
+    const digest = consumeAwayDigest(state, body.actorId || 'pc', {
+      peek: body.peek === true,
+      disableAutopilot: body.disableAutopilot !== false,
+    });
+    const written = writeState(active.statePath, state);
+    return { ok: true, digest, state: projectPlayerState(written) };
+  });
 
   /* ------------------------------------------------------------------------ */
   /* 系统提示与内置主持技能                                                     */
@@ -2635,7 +3270,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => ctx.skills.register({
     name: 'trpg-desk',
-    description: '主持或续跑「跑团台 v2.0」里的任意跑团：支持 20 套内置剧本与 AI 自适应创世（forge_world）、正式跑团剧场分镜、同伴群像自主行动与战争迷雾底牌（reveal）、手动可视化检定（pendingRoll）、经济商城与 6 大多结局收敛。',
+    description: '主持或续跑「跑团台 v2.3」里的任意跑团：支持 28 套内置剧本与 AI 自适应创世（forge_world）、正式跑团剧场分镜、双层真伪感知账本（update_perceived）、底牌档案（reveal）、活态世界 NPC 支线互动（npc）、局中三选一词条觉醒抽卡（trait_draft）、手动可视化检定（pendingRoll）、经济商城与 6 大多结局收敛。',
     source: 'bundled',
     path: 'skills/trpg-desk/SKILL.md',
     content: TRPG_DESK_SKILL,
@@ -2643,19 +3278,22 @@ export function apply(ctx, config = {}) {
 }
 
 const TRPG_DESK_SKILL = [
-  '# 跑团台 v2.0 · 全景导演主持流程',
+  '# 跑团台 v2.3 · 全景导演与深度扮演主持流程',
   '',
   '## 先读档，以存档与导演引擎为准',
   '1. 用户说「继续跑团」「读取存档」「看看角色卡」，或收到开场/掷骰结果/联机汇总消息时，先调用 `trpg_status`。需要查看同伴未揭晓的隐藏底牌与真实阵营时，调用 `trpg_status view="gm_secrets"`。',
-  '2. 一切世界法则、推进速率、生死复活铁律（`resurrectionLaw`）、队伍阵营生态（`partyEcology`）、手动检定模式均遵循系统提示中的【跑团导演引擎 · 实时规则与世界调控指令 (v2.0)】。',
-  '3. 收到「【跑团台 · AI 自适应创世与系统锻造指令】」时，先调用 `trpg_update action="forge_world"` 动态构建专属属性栏、货币商城、技能树与 6 大结局骨架，再建主角与迷雾同伴，最后用 `action="scene"` 拉开第一幕剧场！',
+  '2. 一切世界法则、推进速率、生死复活铁律（`resurrectionLaw`）、队伍阵营生态（`partyEcology`）、手动检定模式均遵循系统提示中的【跑团导演引擎 · 实时规则与世界调控指令 (v2.3)】。',
+  '3. 收到「【跑团台 · AI 自适应创世与系统锻造指令】」时，先调用 `trpg_update action="forge_world"` 动态构建专属属性栏、货币商城、技能树与 6 大结局骨架，再建主角与同伴，最后用 `action="scene"` 拉开第一幕剧场！',
   '',
-  '## 正式跑团剧场分镜、群像自主行动与战争迷雾',
+  '## 正式跑团剧场分镜、双层感知账本与底牌档案',
   '- `scene.context` 与对话演出必须使用**正式跑团剧场分镜体**：',
   '  - `【GM 场面】` 交代环境光影、局势变化与悬念；',
   '  - `【角色名 · 动作/微表情】「角色台词」` 呈现每位在场同伴鲜明的主张与反应！',
   '- 每次 `trpg_update action="scene"` 请同步提供 `partyBeats` 数组记录在场同伴本拍的自主微行动，并在 `choices`（最多 7 项，必填等长 `choiceContexts`）中留出与同伴互动、配合或试探的选项。',
-  '- 🔒 **战争迷雾防剧透铁律**：严禁在公开文本中提前剧透任何角色 `revealed: false` 的 `hiddenSecrets.truth`！仅通过细节流露 `hint`；唯有玩家真正查明或戳破时才调用 `trpg_update action="reveal"` 解锁底牌。',
+  '- 🎭 **双层真伪感知账本（`update_perceived`）**：当玩家在对话中询问队友/NPC 的实力、属性、物品时（无论对方如实回答还是撒谎隐瞒），必须调用 `trpg_update action="update_perceived"` 将对方声称的值写入玩家感知层！',
+  '- 🔒 **底牌档案防剧透铁律**：严禁在公开文本中提前剧透任何角色 `revealed: false` 的 `hiddenSecrets.truth`！仅通过细节流露 `hint`；唯有玩家真正查明或戳破时才调用 `trpg_update action="reveal"` 解锁底牌。',
+  '- 🧑‍🤝‍🧑 **活态世界 NPC 支线**：玩家与世界 NPC 闲聊、以物易物或做支线时（`action="npc"`），享受纯自由探索与生活感，绝不强行推回主线！',
+  '- ✨ **局中三选一词条觉醒**：在升级、通关副本或重大节点时，可调用 `trpg_update action="trait_draft" subAction="draw"` 为角色派发三选一词条觉醒抽卡！',
   '- ⚖️ **世界观生死法则**：严格遵守当前团的 `resurrectionLaw`（现实无复活法则下 `dead` 永久不可复活，仅 `mia_exited` 失踪暂离可召回；超凡复苏/主神兑换/免死保护按各自法则运作）。',
   '',
   '## 手动可视化掷骰与经济成长反馈',

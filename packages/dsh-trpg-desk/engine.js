@@ -1,8 +1,8 @@
 /**
- * 跑团台 v2.0.0 · 持久规则与全景导演引擎
+ * 跑团台 v2.3.0 · 持久规则与全景导演引擎
  * 纯 Node ES 模块：
  * - Android Bionic / FUSE 兼容的同目录原子读写
- * - 全景导演配置、多结局剧本骨架、战争迷雾档案、阵营生态、世界观生死复活法则
+ * - 全景导演配置、密码保护导演模式 vs 游玩模式视角隔离、双层真伪感知账本、底牌档案、活态世界 NPC 支线看板
  * - 经济商城、结构化背包、54 张宿命扑克、三大跑团卡组、幸运小工具、动态技能树
  * - 手动可视化检定状态机（pendingRoll -> resolveManualRoll）与动态世界观锻造（forge_world）
  */
@@ -12,6 +12,7 @@ import { randomInt } from 'node:crypto';
 import {
   BOSS_ARCHETYPES,
   DEFAULT_DIRECTOR_CONFIG,
+  DEFAULT_DIRECTOR_PIN,
   DICE_SYSTEMS,
   DIFFICULTY_TIERS,
   DIRECTOR_PRESETS,
@@ -23,26 +24,38 @@ import {
   RESURRECTION_LAWS,
   REVEAL_STYLES,
   ROMANCE_MODES,
+  adjustPerceivedVital,
   advanceBossClock,
   advanceTurnCounters,
   applyDirectorPreset,
   compileDirectorSystemPrompt,
+  consumeAwayDigest,
   createPendingRoll,
   ensureBlueprint,
+  ensureNpcBoard,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
+  generateConservativeAutopilotAction,
+  interactWithNpc,
   listAvailableCompanionAssists,
   maskStateForPlayer,
   normalizeDirectorConfig,
   normalizePartyBeats,
+  recordAwayDigestEntry,
   resetRunKeepEndings,
   resolveManualRoll,
   revealCharacterSecret,
   reviveOrRecallCharacter,
   rollRandomEventIfDue,
+  setActorAutopilot,
+  setDirectorPin,
   transitionActorLifeStatus,
   unlockEnding,
   updateBlueprint,
   updateCompanionRelationship,
+  updatePerceivedSheet,
+  upsertNpc,
+  verifyDirectorPin,
 } from './systems/director-config.js';
 import {
   CURRENCY_PRESETS,
@@ -316,6 +329,8 @@ export function hydrateCampaignState(state) {
   ensureRichSystems(state);
   ensureBlueprint(state);
   ensurePartyDossiers(state);
+  ensurePerceivedLedger(state);
+  ensureNpcBoard(state);
 
   // 归一化商城货架字段别名与卡牌动作属性别名
   if (state.shop && Array.isArray(state.shop.stock)) {
@@ -377,16 +392,22 @@ export function hydrateCampaignState(state) {
 }
 
 /**
- * 面向前端玩家视图的战争迷雾脱敏投影（克隆后处理，绝不污染原对象或磁盘文件）：
- * - 剥离未解锁的 hiddenSecrets[].truth 与隐藏阵营
- * - 按 fogOfWar.maskExactAffinity 遮罩精确好感度数值并生成态度观察标签
- * - 遮罩未点亮结局的剧透尾声与隐藏条件（保留结局标题、类型徽章、提示与收敛度百分比）
- * - 附带当前世界观生效的技能树分类、商品分类与可用同伴援护元数据供前端直接渲染
+ * 面向前端的视角隔离与底牌脱敏投影（克隆后处理，绝不污染原对象或磁盘文件）：
+ * - viewMode === 'player'（默认游玩模式）：
+ *   1. 严格隐藏未解锁的 hiddenSecrets[].truth 与隐藏阵营；
+ *   2. 商店严格隔离：仅返回 viewerId 本人的个人商店与刷新资格；
+ *   3. 词条严格隔离：剥离非 viewerId 角色的初始词条（高信赖/生死相依除外）并仅保留 viewerId 的局中觉醒抽卡；
+ *   4. 双层感知账本：他人未解锁的属性/物品/能力仅展示 perceivedBy[viewerId][actorId]（未打听为 ??/未知）；
+ * - viewMode === 'director'（通过 PIN 解锁的导演模式）：
+ *   返回完整真实面板、全部个人商店、所有角色词条与底牌档案真相。
  */
 export function projectPlayerState(rawState, options = {}) {
   if (!rawState || typeof rawState !== 'object' || rawState.empty === true) return rawState;
   const working = JSON.parse(JSON.stringify(rawState));
   hydrateCampaignState(working);
+
+  const viewerId = typeof options.viewerId === 'string' && options.viewerId.trim() ? options.viewerId.trim() : 'pc';
+  const viewMode = options.viewMode === 'director' || options.gmView === true ? 'director' : 'player';
 
   const endingTitlesByKey = new Map();
   if (working.blueprint && Array.isArray(working.blueprint.endings)) {
@@ -395,7 +416,11 @@ export function projectPlayerState(rawState, options = {}) {
     }
   }
 
-  const masked = maskStateForPlayer(working, options);
+  const masked = maskStateForPlayer(working, {
+    ...options,
+    viewerId,
+    viewMode,
+  });
   if (masked.blueprint && Array.isArray(masked.blueprint.endings)) {
     masked.blueprint.endings = masked.blueprint.endings.map((e) => ({
       ...e,
@@ -404,7 +429,13 @@ export function projectPlayerState(rawState, options = {}) {
   }
 
   const skillCatalog = getEffectiveSkillCatalog(working);
+  const tw = getTraitsWerewolfSync();
   masked.systemMeta = {
+    viewMode,
+    viewerId,
+    directorAuthEnabled: Boolean(working.directorConfig && working.directorConfig.directorAuth && working.directorConfig.directorAuth.enabled !== false),
+    defaultPinHint: (working.directorConfig && working.directorConfig.directorAuth && working.directorConfig.directorAuth.defaultPinHint)
+      || '默认密码 trpg2026（可在导演模式修改）',
     skillCategories: skillCatalog.categories,
     skills: skillCatalog.skills,
     effectiveShopDiscount: getEffectiveShopDiscount(working),
@@ -431,11 +462,15 @@ export function projectPlayerState(rawState, options = {}) {
     durationModes: DirectorSystem.DURATION_MODES || null,
     shopConditionTriggers: EconomySystem.SHOP_CONDITION_TRIGGERS || ['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up'],
     worldDay: working.worldDay || 1,
+    initialCoreTraitsCount: tw && Array.isArray(tw.INITIAL_CORE_TRAITS) ? tw.INITIAL_CORE_TRAITS.length : 0,
+    totalTraitsCount: tw && typeof tw.getTotalTraitCount === 'function' ? tw.getTotalTraitCount() : 0,
     shopEligibilityByActor: (() => {
       const out = {};
       if (typeof EconomySystem.checkShopRefreshEligibility === 'function') {
-        const actorIds = Object.keys(working.characterShops || {});
-        if (!actorIds.includes('pc')) actorIds.unshift('pc');
+        const actorIds = viewMode === 'director'
+          ? Object.keys(working.characterShops || {})
+          : [viewerId];
+        if (viewMode === 'director' && !actorIds.includes('pc')) actorIds.unshift('pc');
         for (const aid of actorIds) {
           try {
             out[aid] = EconomySystem.checkShopRefreshEligibility(working, aid);
@@ -2018,6 +2053,106 @@ export function applyUpdate(statePath, args = {}) {
     const res = executeWorldMapActionSync(wm, state, sub, args);
     message = res.summary || '世界地图状态已更新。';
     extra = { mapResult: res };
+  } else if (action === 'update_perceived') {
+    const viewerId = args.viewerId || 'pc';
+    const targetActorId = args.targetActorId || args.actor || args.actorId;
+    if (args.hpDelta !== undefined || args.qiDelta !== undefined) {
+      const adj = adjustPerceivedVital(state, {
+        viewerId,
+        targetActorId,
+        hpDelta: args.hpDelta,
+        qiDelta: args.qiDelta,
+        note: args.note,
+      });
+      message = adj.summary || `已更新对「${targetActorId}」的感知状态变化。`;
+      extra = { perceived: adj };
+    } else {
+      const upd = updatePerceivedSheet(state, {
+        viewerId,
+        targetActorId,
+        knownRole: args.knownRole,
+        knownBio: args.knownBio,
+        attributes: args.attributes,
+        hp: args.hp,
+        maxHp: args.maxHp,
+        qi: args.qi,
+        maxQi: args.maxQi,
+        items: args.items,
+        abilities: args.abilities,
+        note: args.note,
+        source: args.source || 'dialogue',
+      });
+      message = upd.summary || `已登记对「${targetActorId}」的对话/观察感知档案。`;
+      extra = { perceived: upd };
+    }
+  } else if (action === 'npc') {
+    const sub = String(args.subAction || (args.actionType ? 'interact' : 'upsert')).trim();
+    if (sub === 'interact' || args.actionType) {
+      const res = interactWithNpc(state, {
+        npcId: args.npcId || args.id,
+        actorId: args.actorId || 'pc',
+        actionType: args.actionType || 'chat',
+        offerId: args.offerId,
+        offerItem: args.offerItem,
+        offerGold: args.offerGold,
+        questId: args.questId,
+        complete: args.complete === true,
+        note: args.note,
+      });
+      message = res.summary || '已完成 NPC 互动（不强推主线）。';
+      extra = { npcResult: res };
+    } else {
+      const npc = upsertNpc(state, args.npc || args);
+      message = `已更新活态世界 NPC「${npc.name || npc.id}」档案。`;
+      extra = { npc };
+    }
+  } else if (action === 'trait_draft') {
+    const tw = getTraitsWerewolfSync();
+    if (!tw) throw new Error('词条引擎尚未就绪。');
+    const sub = String(args.subAction || 'draw').trim();
+    const aid = args.actorId || args.actor || 'pc';
+    if (sub === 'claim') {
+      const claimed = tw.claimTraitDraftChoice(state, aid, args.traitId);
+      message = `✨ 角色「${aid}」觉醒并装备了词条【${(claimed.trait && claimed.trait.name) || args.traitId}】！`;
+      extra = { claimed };
+    } else if (sub === 'reroll') {
+      const rerolled = tw.rerollTraitDraft(state, aid, args);
+      message = `🎲 已重抽角色「${aid}」的局中词条三选一觉醒卡池（剩余重抽 ${rerolled.rerollsLeft} 次）。`;
+      extra = { draft: rerolled };
+    } else {
+      const draft = tw.drawMidGameTraitChoices(state, aid, {
+        count: args.count || 3,
+        triggerReason: args.triggerReason || args.reason || '局中里程碑词条觉醒',
+        category: args.category,
+        allowCursed: args.allowCursed,
+        rerollsLeft: args.rerollsLeft !== undefined ? args.rerollsLeft : 1,
+      });
+      message = `✨ 已为角色「${aid}」生成三选一局中词条觉醒抽卡：${(draft.choices || []).map((c) => c.name).join(' / ')}`;
+      extra = { draft };
+    }
+  } else if (action === 'autopilot') {
+    const aid = args.actorId || args.actor;
+    if (args.subAction === 'digest') {
+      const rec = recordAwayDigestEntry(state, {
+        actorId: aid,
+        sceneTitle: args.sceneTitle,
+        summary: args.summary || args.text || '',
+        actorAction: args.actorAction,
+        stateDelta: args.stateDelta,
+      });
+      message = `已为离线角色「${aid}」记录一条离线摘要。`;
+      extra = { digest: rec };
+    } else {
+      const ap = setActorAutopilot(state, aid, {
+        enabled: args.enabled !== false,
+        style: args.style || 'conservative',
+        ownerClientId: args.ownerClientId,
+        ownerNickname: args.ownerNickname,
+        reason: args.reason,
+      });
+      message = `角色「${aid}」保守 AI 托管已${ap.enabled ? '开启' : '关闭'}。`;
+      extra = { autopilot: ap };
+    }
   } else if (action === 'director') {
     if (typeof args.presetId === 'string' && args.presetId.trim()) {
       state.directorConfig = applyDirectorPreset(state.directorConfig, args.presetId.trim());
@@ -2059,7 +2194,7 @@ export function applyUpdate(statePath, args = {}) {
     message = `本话已标记为完结，并点亮结局图鉴【${unlockInfo.unlockedKey}】（已收集 ${unlockInfo.unlockedCount}/${unlockInfo.totalEndings}）。`;
     extra = { endingUnlocked: unlockInfo };
   } else {
-    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、reveal、blueprint、economy、forge_world、squad_split、deception、register_event、social_skill、map_action、director、ending。`);
+    throw new Error(`不支持的 action：${action}。可用：log、scene、character、clue、clock、flag、reveal、blueprint、economy、forge_world、squad_split、deception、register_event、social_skill、map_action、update_perceived、npc、trait_draft、autopilot、director、ending。`);
   }
 
   const next = writeState(statePath, state);
@@ -2361,34 +2496,42 @@ export function executeWorldMapActionSync(wm, state, subAction, args = {}) {
 
 export {
   DEFAULT_DIRECTOR_CONFIG,
+  DEFAULT_DIRECTOR_PIN,
   DIRECTOR_PRESETS,
   MAX_ROLL_LOG,
   adjustCurrency,
+  adjustPerceivedVital,
   advanceBossClock,
   advanceTurnCounters,
   allocateSkillPoint,
   applyDirectorPreset,
   buyShopItem,
   compileDirectorSystemPrompt,
+  consumeAwayDigest,
   createPendingRoll,
   discardPoker,
   drawCard,
   drawFortuneStick,
   drawPoker,
   ensureBlueprint,
+  ensureNpcBoard,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
   ensureRichSystems,
   evaluatePokerHand,
   flipCoin,
+  generateConservativeAutopilotAction,
   getEffectiveDeckCatalogs,
   getEffectiveItemCatalog,
   getEffectiveShopDiscount,
   getEffectiveSkillCatalog,
   grantInventoryItem,
   grantProgression,
+  interactWithNpc,
   maskStateForPlayer,
   normalizeDirectorConfig,
   playCard,
+  recordAwayDigestEntry,
   refreshShop,
   resetDeck,
   resetRunKeepEndings,
@@ -2397,7 +2540,9 @@ export {
   reviveOrRecallCharacter,
   rollRandomEventIfDue,
   sellInventoryItem,
+  setActorAutopilot,
   setCurrencyPreset,
+  setDirectorPin,
   shufflePoker,
   spinCrisisWheel,
   syncWorldFrameworkToSystems,
@@ -2406,5 +2551,8 @@ export {
   unlockEnding,
   updateBlueprint,
   updateCompanionRelationship,
+  updatePerceivedSheet,
+  upsertNpc,
   useInventoryItem,
+  verifyDirectorPin,
 };

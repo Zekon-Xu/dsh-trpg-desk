@@ -394,6 +394,7 @@ export function createMultiplayerHost(options) {
   let lastDispatchSummary = null;
   let lastSyncBanner = '';
   let lastSyncResults = [];
+  let pendingAwayDigest = null;
 
   function loadConfig() {
     let raw = null;
@@ -408,6 +409,8 @@ export function createMultiplayerHost(options) {
       clientId: raw && typeof raw.clientId === 'string' && raw.clientId.trim()
         ? raw.clientId.trim()
         : randomUUID(),
+      autoSyncOnBoot: Boolean(raw && raw.autoSyncOnBoot === true),
+      autoSyncSolo: Boolean(raw && raw.autoSyncSolo === true),
       activeRoom: raw && raw.activeRoom && typeof raw.activeRoom === 'object' ? raw.activeRoom : null,
       roomBindings: raw && raw.roomBindings && typeof raw.roomBindings === 'object' && !Array.isArray(raw.roomBindings)
         ? raw.roomBindings
@@ -461,12 +464,21 @@ export function createMultiplayerHost(options) {
     return Boolean(config.activeRoom && config.activeRoom.roomCode && config.activeRoom.playerToken);
   }
 
+  function isMultiplayerSession(roomObj = cachedRoom) {
+    if (!hasActiveRoom()) return false;
+    if (config.activeRoom.sessionMode === 'multiplayer') return true;
+    if (roomObj && Array.isArray(roomObj.members) && roomObj.members.length > 1) return true;
+    if (config.activeRoom.campaignId && config.activeRoom.campaignId.startsWith('mp-')) return true;
+    return false;
+  }
+
   function isOfflineDetached() {
     return Boolean(config.serverUrl && offlineDetached);
   }
 
   function getContinuityMode() {
     if (!config.serverUrl) return 'local-only';
+    if (isMultiplayerSession()) return offlineDetached ? 'mp-offline-cache' : 'mp-session-cache';
     if (offlineDetached) return 'offline-local';
     return 'cloud-hosted';
   }
@@ -741,6 +753,7 @@ export function createMultiplayerHost(options) {
         stopTimersAndWs();
         config.activeRoom = null;
         cachedRoom = null;
+        pendingAwayDigest = null;
         persistConfig();
       } else if (err && err.code === 'MP_NETWORK_ERROR') {
         enterOfflineDetachedMode(err.message);
@@ -780,12 +793,17 @@ export function createMultiplayerHost(options) {
     }
     if (!msg || typeof msg !== 'object') return;
     const type = msg.type;
-    if (type === 'hello' || type === 'room_updated' || type === 'state_updated' || type === 'submission_updated') {
+    if (type === 'hello' || type === 'room_updated' || type === 'state_updated' || type === 'submission_updated' || type === 'autopilot_updated') {
       applyIncomingRoomAndState(msg.room, msg.state);
+      if (msg.awayDigest && typeof msg.awayDigest === 'object') {
+        pendingAwayDigest = msg.awayDigest;
+      }
       const helloBatch = msg.turnBatch || (msg.room && msg.room.lastTurnBatch);
       if (type === 'hello' && helloBatch && helloBatch.batchId) {
         handleTurnDispatched(helloBatch, msg.state, msg.room);
       }
+    } else if (type === 'away_digest' && msg.awayDigest) {
+      pendingAwayDigest = msg.awayDigest;
     } else if (type === 'turn_dispatched') {
       const batch = msg.turnBatch || (msg.batchId ? msg : null);
       handleTurnDispatched(batch, msg.state, msg.room);
@@ -840,7 +858,8 @@ export function createMultiplayerHost(options) {
   }
 
   /* ------------------------------------------------------------------------ */
-  /* v2.1.0 动态前后端组合同步握手 (POST /api/sync/handshake)                   */
+  /* v2.3.0 仅单人 SOLO 模式自动云端同步握手 (POST /api/sync/handshake)         */
+  /* 多人联机房间按会话独立运行并做本地轻量缓存，绝不覆盖单人云端存档！          */
   /* ------------------------------------------------------------------------ */
 
   function collectLocalCampaignsForHandshake() {
@@ -849,13 +868,15 @@ export function createMultiplayerHost(options) {
     const items = [];
 
     for (const entry of catalog.campaigns) {
+      if (!entry || !entry.id || String(entry.id).startsWith('mp-')) continue;
       const targetPath = getCampaignStatePath(dataDir, entry.id, fallbackStatePath);
       if (!targetPath || !fs.existsSync(targetPath)) continue;
       let st = null;
       try { st = readState(targetPath); } catch { st = null; }
       if (!st || typeof st !== 'object') continue;
+      if (st.syncMeta && st.syncMeta.sessionMode === 'multiplayer') continue;
       const binding = config.roomBindings && config.roomBindings[entry.id];
-      const activeMatch = config.activeRoom && config.activeRoom.campaignId === entry.id
+      const activeMatch = config.activeRoom && config.activeRoom.sessionMode !== 'multiplayer' && config.activeRoom.campaignId === entry.id
         ? config.activeRoom.roomCode
         : '';
       const roomCode = safeRoomCode(activeMatch || (binding && binding.roomCode) || (st.syncMeta && st.syncMeta.roomCode) || '');
@@ -877,6 +898,15 @@ export function createMultiplayerHost(options) {
       err.code = 'MP_NOT_CONFIGURED';
       throw err;
     }
+    if (isMultiplayerSession() && optionsArg.forceSoloSync !== true) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: 'multiplayer-session-isolated',
+        results: [],
+        activeRoomCode: config.activeRoom ? config.activeRoom.roomCode : null,
+      };
+    }
     const { activeCampaignId, campaigns } = collectLocalCampaignsForHandshake();
     const effectiveActiveCid = optionsArg.activeCampaignId || activeCampaignId;
     if (campaigns.length === 0) {
@@ -893,6 +923,7 @@ export function createMultiplayerHost(options) {
           clientId: config.clientId,
           nickname: config.nickname || '跑团玩家',
           deviceKind: 'dsh-plugin',
+          sessionMode: 'solo',
           activeCampaignId: effectiveActiveCid,
           campaigns,
         },
@@ -984,6 +1015,8 @@ export function createMultiplayerHost(options) {
         roomCode: bindCode,
         playerToken: activeResult.playerToken,
         role: resolvedRole,
+        sessionMode: 'solo',
+        identityMode: 'player',
         campaignId: activeResult.campaignId,
         joinedAt: new Date().toISOString(),
       };
@@ -1062,10 +1095,12 @@ export function createMultiplayerHost(options) {
   /* 对外业务方法                                                               */
   /* ------------------------------------------------------------------------ */
 
-  async function connectServer({ serverUrl, nickname, autoSync = true } = {}) {
+  async function connectServer({ serverUrl, nickname, autoSync = true, autoSyncOnBoot, autoSyncSolo } = {}) {
     if (typeof nickname === 'string' && nickname.trim()) {
       config.nickname = nickname.trim().slice(0, 40);
     }
+    if (typeof autoSyncOnBoot === 'boolean') config.autoSyncOnBoot = autoSyncOnBoot;
+    if (typeof autoSyncSolo === 'boolean') config.autoSyncSolo = autoSyncSolo;
     if (typeof serverUrl === 'string' && !serverUrl.trim()) {
       stopTimersAndWs();
       stopOfflineHeartbeat();
@@ -1177,13 +1212,11 @@ export function createMultiplayerHost(options) {
       roomCode,
       playerToken: created.playerToken,
       role: 'host',
+      sessionMode: 'multiplayer',
+      identityMode: 'gm',
       campaignId: campaignId || '',
       joinedAt: new Date().toISOString(),
     };
-    if (campaignId) {
-      if (!config.roomBindings || typeof config.roomBindings !== 'object') config.roomBindings = {};
-      config.roomBindings[campaignId] = { roomCode, playerToken: created.playerToken };
-    }
     persistConfig();
     applyIncomingRoomAndState(created.room, created.state || state, { clearOfflineDirty: true });
     connectRoomWs();
@@ -1248,9 +1281,14 @@ export function createMultiplayerHost(options) {
       roomCode: cleanCode,
       playerToken: joined.playerToken,
       role: resolvedRole,
+      sessionMode: 'multiplayer',
+      identityMode: resolvedRole === 'host' ? 'gm' : 'player',
       campaignId: prevCampaignId,
       joinedAt: new Date().toISOString(),
     };
+    if (joined.awayDigest && typeof joined.awayDigest === 'object') {
+      pendingAwayDigest = joined.awayDigest;
+    }
     persistConfig();
     applyIncomingRoomAndState(joined.room, joined.state, { clearOfflineDirty: true });
     connectRoomWs();
@@ -1259,13 +1297,14 @@ export function createMultiplayerHost(options) {
       roomCode: cleanCode,
       role: resolvedRole,
       member: joined.member || null,
+      awayDigest: pendingAwayDigest,
       room: cachedRoom,
       state: cachedState,
       status: getStatus(),
     };
   }
 
-  async function leaveRoom() {
+  async function leaveRoom(optionsLeave = {}) {
     if (hasActiveRoom() && config.serverUrl && !offlineDetached) {
       const { roomCode, playerToken } = config.activeRoom;
       try {
@@ -1274,7 +1313,9 @@ export function createMultiplayerHost(options) {
           {
             method: 'POST',
             headers: { 'x-player-token': playerToken },
-            body: {},
+            body: {
+              enableConservativeAutopilot: optionsLeave.enableConservativeAutopilot !== false,
+            },
             timeoutMs: 4000,
           },
         );
@@ -1286,6 +1327,7 @@ export function createMultiplayerHost(options) {
     config.activeRoom = null;
     cachedRoom = null;
     cachedState = null;
+    pendingAwayDigest = null;
     lastError = '';
     persistConfig();
     return { ok: true, status: getStatus() };
@@ -1300,7 +1342,7 @@ export function createMultiplayerHost(options) {
     return config.activeRoom;
   }
 
-  async function claimActor({ actorId, createCharacter } = {}) {
+  async function claimActor({ actorId, identityMode, takeoverAi, createCharacter } = {}) {
     const active = requireActiveRoom();
     const res = await requestRemoteJson(
       buildApiUrl(config.serverUrl, `/api/rooms/${encodeURIComponent(active.roomCode)}/claim`),
@@ -1309,18 +1351,86 @@ export function createMultiplayerHost(options) {
         headers: { 'x-player-token': active.playerToken },
         body: {
           actorId: actorId === undefined ? null : actorId,
+          ...(identityMode ? { identityMode } : {}),
+          ...(takeoverAi !== undefined ? { takeoverAi: Boolean(takeoverAi) } : {}),
           ...(createCharacter ? { createCharacter } : {}),
+        },
+      },
+    );
+    if (config.activeRoom) {
+      if (identityMode === 'gm' || identityMode === 'player' || identityMode === 'observer') {
+        config.activeRoom.identityMode = identityMode;
+      } else if (actorId) {
+        config.activeRoom.identityMode = 'player';
+      }
+      persistConfig();
+    }
+    if (res.awayDigest && typeof res.awayDigest === 'object') {
+      pendingAwayDigest = res.awayDigest;
+    }
+    applyIncomingRoomAndState(res.room, res.state);
+    return {
+      ok: true,
+      claimedActorId: res.claimedActorId ?? null,
+      identityMode: config.activeRoom ? config.activeRoom.identityMode : 'player',
+      awayDigest: res.awayDigest || null,
+      room: cachedRoom,
+      state: cachedState,
+      status: getStatus(),
+    };
+  }
+
+  async function setAutopilot({ actorId, enabled = true, style = 'conservative', reason } = {}) {
+    const active = requireActiveRoom();
+    const res = await requestRemoteJson(
+      buildApiUrl(config.serverUrl, `/api/rooms/${encodeURIComponent(active.roomCode)}/autopilot`),
+      {
+        method: 'POST',
+        headers: { 'x-player-token': active.playerToken },
+        body: {
+          actorId,
+          enabled: Boolean(enabled),
+          style: style || 'conservative',
+          ...(reason ? { reason } : {}),
         },
       },
     );
     applyIncomingRoomAndState(res.room, res.state);
     return {
       ok: true,
-      claimedActorId: res.claimedActorId ?? null,
+      autopilot: res.autopilot || null,
       room: cachedRoom,
       state: cachedState,
       status: getStatus(),
     };
+  }
+
+  async function consumeAwayDigest({ actorId } = {}) {
+    if (hasActiveRoom() && config.serverUrl && !offlineDetached) {
+      const active = config.activeRoom;
+      try {
+        const res = await requestRemoteJson(
+          buildApiUrl(config.serverUrl, `/api/rooms/${encodeURIComponent(active.roomCode)}/away-digest`),
+          {
+            method: 'POST',
+            headers: { 'x-player-token': active.playerToken },
+            body: { ...(actorId ? { actorId } : {}), consume: true },
+          },
+        );
+        pendingAwayDigest = null;
+        if (res.room || res.state) applyIncomingRoomAndState(res.room, res.state);
+        return {
+          ok: true,
+          digest: res.digest || res.awayDigest || null,
+          status: getStatus(),
+        };
+      } catch {
+        // fallback to clearing local pending digest
+      }
+    }
+    const prev = pendingAwayDigest;
+    pendingAwayDigest = null;
+    return { ok: true, digest: prev, status: getStatus() };
   }
 
   async function submitAction({ revision, indexes, texts, custom } = {}) {
@@ -1506,12 +1616,145 @@ export function createMultiplayerHost(options) {
     }
   }
 
+  async function listVaultSlots({ campaignId } = {}) {
+    if (!config.serverUrl) {
+      const err = new Error('请先连接云端服务器后再访问云端存档库。');
+      err.code = 'MP_NOT_CONFIGURED';
+      throw err;
+    }
+    const qs = campaignId ? `?campaignId=${encodeURIComponent(String(campaignId))}` : '';
+    const data = await requestRemoteJson(buildApiUrl(config.serverUrl, `/api/vault${qs}`), { timeoutMs: 10000 });
+    return {
+      ok: true,
+      slots: Array.isArray(data.slots) ? data.slots : [],
+    };
+  }
+
+  async function uploadVaultSlot({ state, campaignId, label, branchName, parentSlotId, mode = 'snapshot', slotKind, targetSlotId } = {}) {
+    if (!config.serverUrl) {
+      const err = new Error('请先连接云端服务器后再上传存档槽位。');
+      err.code = 'MP_NOT_CONFIGURED';
+      throw err;
+    }
+    const effectiveMode = ['snapshot', 'branch', 'overwrite'].includes(mode) ? mode : 'snapshot';
+    const effectiveParent = parentSlotId
+      || (state && state.syncMeta && state.syncMeta.branchedFromSlotId)
+      || undefined;
+    const effectiveKind = slotKind
+      || (effectiveMode === 'branch' ? 'parallel-branch' : 'manual-save');
+    const data = await requestRemoteJson(buildApiUrl(config.serverUrl, '/api/vault/save'), {
+      method: 'POST',
+      body: {
+        state,
+        campaignId: campaignId || (state && state.campaign && state.campaign.id) || undefined,
+        ...(label ? { label: String(label).trim().slice(0, 80) } : {}),
+        ...(branchName ? { branchName: String(branchName).trim().slice(0, 60) } : {}),
+        ...(effectiveParent ? { parentSlotId: effectiveParent } : {}),
+        ...(targetSlotId ? { targetSlotId } : {}),
+        mode: effectiveMode,
+        slotKind: effectiveKind,
+        sourceDevice: 'dsh-plugin',
+      },
+      timeoutMs: 15000,
+    });
+    return {
+      ok: true,
+      slot: data.slot || data,
+    };
+  }
+
+  async function downloadVaultSlot({ slotId, activate = true } = {}) {
+    if (!config.serverUrl) {
+      const err = new Error('请先连接云端服务器后再下载存档。');
+      err.code = 'MP_NOT_CONFIGURED';
+      throw err;
+    }
+    const cleanSlotId = String(slotId || '').trim();
+    if (!cleanSlotId) {
+      const err = new Error('需要指定要下载的云端槽位 ID。');
+      err.code = 'SLOT_ID_REQUIRED';
+      throw err;
+    }
+    const data = await requestRemoteJson(
+      buildApiUrl(config.serverUrl, `/api/vault/${encodeURIComponent(cleanSlotId)}`),
+      { timeoutMs: 15000 },
+    );
+    const downloadedState = data && data.state && typeof data.state === 'object' ? data.state : null;
+    if (!downloadedState) {
+      const err = new Error('云端槽位未返回有效存档数据。');
+      err.code = 'VAULT_STATE_MISSING';
+      throw err;
+    }
+    const slotMeta = data.slot || { slotId: cleanSlotId };
+    const cid = String(
+      (downloadedState.campaign && downloadedState.campaign.id)
+      || slotMeta.campaignId
+      || `vault-${cleanSlotId}`,
+    ).trim();
+    const existingPath = getCampaignStatePath(dataDir, cid, fallbackStatePath);
+    const targetPath = existingPath || path.join(dataDir, 'campaigns', `${cid}.json`);
+    const nextState = {
+      ...downloadedState,
+      campaign: {
+        ...(downloadedState.campaign || {}),
+        id: cid,
+      },
+      syncMeta: {
+        ...(downloadedState.syncMeta || {}),
+        branchedFromSlotId: cleanSlotId,
+        downloadedFromVaultAt: new Date().toISOString(),
+        localOfflineDirty: false,
+      },
+    };
+    writeExactState(targetPath, nextState);
+    if (!existingPath) {
+      adoptCampaignFile(dataDir, cid, `campaigns/${cid}.json`, fallbackStatePath);
+    }
+    if (activate !== false) {
+      try { setActiveCampaignId(dataDir, cid, fallbackStatePath); } catch { /* ignore */ }
+    }
+    return {
+      ok: true,
+      slot: slotMeta,
+      campaignId: cid,
+      state: nextState,
+    };
+  }
+
+  async function deleteVaultSlot({ slotId } = {}) {
+    if (!config.serverUrl) {
+      const err = new Error('请先连接云端服务器。');
+      err.code = 'MP_NOT_CONFIGURED';
+      throw err;
+    }
+    const cleanSlotId = String(slotId || '').trim();
+    if (!cleanSlotId) {
+      const err = new Error('需要指定要删除的云端槽位 ID。');
+      err.code = 'SLOT_ID_REQUIRED';
+      throw err;
+    }
+    const data = await requestRemoteJson(
+      buildApiUrl(config.serverUrl, `/api/vault/${encodeURIComponent(cleanSlotId)}`),
+      { method: 'DELETE', timeoutMs: 10000 },
+    );
+    return { ok: true, deleted: true, ...data };
+  }
+
   async function notifyLocalStateUpdated(campaignId, nextState, source = 'gm-update') {
     if (!config.serverUrl) return false;
     if (offlineDetached) {
       markCampaignOfflineDirty(campaignId);
       ensureOfflineHeartbeat();
       return false;
+    }
+    if (config.autoSyncSolo && !isMultiplayerSession() && nextState && typeof nextState === 'object') {
+      uploadVaultSlot({
+        state: nextState,
+        campaignId,
+        mode: 'snapshot',
+        slotKind: 'auto-sync',
+        label: `自动云备 · rev ${nextState.revision ?? 0}`,
+      }).catch(() => {});
     }
     if (!hasActiveRoom() || !isHost()) return false;
     const boundCampaignId = config.activeRoom.campaignId;
@@ -1596,11 +1839,16 @@ export function createMultiplayerHost(options) {
     }
 
     const continuityMode = getContinuityMode();
+    const mpSession = isMultiplayerSession();
     const continuityLabel = continuityMode === 'cloud-hosted'
-      ? '🟢 云端挂载中 · 服务端托管运行（本地实时热备）'
-      : continuityMode === 'offline-local'
-        ? '🟠 离线本地运行中（重连后自动备份云端旧档并续接最新进度）'
-        : '⚪ 纯本地单机存档模式';
+      ? '🟢 单人云端挂载中 · 自动同步已启用（本地实时热备）'
+      : continuityMode === 'mp-session-cache'
+        ? '🟣 多人联机独立会话中（仅本地轻量缓存，不覆盖单人云存档）'
+        : continuityMode === 'mp-offline-cache'
+          ? '🟠 联机房断线 · 本地缓存保护中'
+          : continuityMode === 'offline-local'
+            ? '🟠 单人离线本地运行中（重连后自动备份云端旧档并续接最新进度）'
+            : '⚪ 纯本地单机存档模式';
 
     return {
       ok: true,
@@ -1612,6 +1860,11 @@ export function createMultiplayerHost(options) {
       offlineDetached,
       continuityMode,
       continuityLabel,
+      sessionMode: mpSession ? 'multiplayer' : 'solo',
+      isMultiplayerSession: mpSession,
+      soloSyncEnabled: !mpSession,
+      autoSyncOnBoot: Boolean(config.autoSyncOnBoot),
+      autoSyncSolo: Boolean(config.autoSyncSolo),
       hasOfflineDirtySaves: hasAnyDirtyLocalSave(),
       wsConnected,
       serverHealth: cachedHealth,
@@ -1620,10 +1873,13 @@ export function createMultiplayerHost(options) {
       lastSyncBanner,
       lastSyncResults,
       lastDispatch: lastDispatchSummary,
+      pendingAwayDigest,
       activeRoom: hasActiveRoom() ? {
         roomCode: config.activeRoom.roomCode,
         role: isHost() ? 'host' : 'player',
         isHost: isHost(),
+        sessionMode: mpSession ? 'multiplayer' : 'solo',
+        identityMode: (myMember && myMember.identityMode) || config.activeRoom.identityMode || (isHost() ? 'gm' : 'player'),
         campaignId: config.activeRoom.campaignId || getMpCampaignId(),
         claimedActorId: myMember ? (myMember.claimedActorId || null) : null,
         hasSubmittedThisRound: Boolean(mySubmission),
@@ -1643,6 +1899,8 @@ export function createMultiplayerHost(options) {
     pollRoomOnce().finally(() => {
       if (!disposed && hasActiveRoom() && !offlineDetached) connectRoomWs();
     });
+  } else if (autoReconnect && config.autoSyncOnBoot && config.serverUrl && !isMultiplayerSession()) {
+    syncHandshake().catch(() => {});
   }
 
   return {
@@ -1655,6 +1913,12 @@ export function createMultiplayerHost(options) {
     joinRoom,
     leaveRoom,
     claimActor,
+    setAutopilot,
+    consumeAwayDigest,
+    listVaultSlots,
+    uploadVaultSlot,
+    downloadVaultSlot,
+    deleteVaultSlot,
     submitAction,
     settleRound,
     setTurnMode,
@@ -1665,6 +1929,7 @@ export function createMultiplayerHost(options) {
     notifyLocalStateUpdated,
     markCampaignOfflineDirty,
     hasActiveRoom,
+    isMultiplayerSession,
     isOfflineDetached,
     getContinuityMode,
     isHost,
