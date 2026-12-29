@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_DIRECTOR_CONFIG,
+  DEFAULT_DIRECTOR_PIN,
   DEFAULT_UI_APPEARANCE,
   DIRECTOR_PRESETS,
   DURATION_MODES,
@@ -15,6 +16,9 @@ import {
   EVENT_SEEDS,
   RESURRECTION_LAWS,
   ENDING_ARCHETYPES,
+  hashDirectorPin,
+  verifyDirectorPin,
+  setDirectorPin,
   normalizeDirectorConfig,
   normalizeUiAppearance,
   sampleCoCreationChips,
@@ -29,6 +33,16 @@ import {
   resetRunKeepEndings,
   normalizePartyBeats,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
+  updatePerceivedSheet,
+  adjustPerceivedVital,
+  ensureNpcBoard,
+  upsertNpc,
+  interactWithNpc,
+  setActorAutopilot,
+  generateConservativeAutopilotAction,
+  recordAwayDigestEntry,
+  consumeAwayDigest,
   updateCompanionRelationship,
   revealCharacterSecret,
   transitionActorLifeStatus,
@@ -944,4 +958,283 @@ test('12. Trust-Gated Sheets, Zero-Telltale Deception, Active Skill Verification
   assert.equal(duelRes.opponentHand.length, 5);
   assert.ok(duelRes.playerRank && duelRes.opponentRank);
   assert.ok(duelRes.formulaText.includes('扑克比手牌'));
+});
+
+test('13. v2.3 Director Mode PIN Auth (trpg2026 default, verify, rotate) & Zero "战争迷雾" Terminology', () => {
+  assert.equal(DEFAULT_DIRECTOR_PIN, 'trpg2026');
+  const state = makeSampleState();
+  state.directorConfig = normalizeDirectorConfig(state.directorConfig);
+  assert.equal(state.directorConfig.directorAuth.enabled, true);
+  assert.equal(state.directorConfig.directorAuth.pinHash, hashDirectorPin('trpg2026'));
+
+  // Default PIN verifies cleanly; wrong PIN fails
+  assert.equal(verifyDirectorPin(state, 'trpg2026').ok, true);
+  assert.equal(verifyDirectorPin(state, 'wrong-pin').ok, false);
+  assert.equal(verifyDirectorPin(state, '').ok, false);
+
+  // Rotate PIN requires matching currentPin when supplied
+  assert.throws(
+    () => setDirectorPin(state, 'newpass99', 'wrong-old'),
+    (err) => err.code === 'DIRECTOR_PIN_INVALID',
+  );
+
+  assert.throws(
+    () => setDirectorPin(state, '12', 'trpg2026'),
+    (err) => err.code === 'DIRECTOR_PIN_FORMAT_INVALID',
+  );
+
+  const goodChange = setDirectorPin(state, 'director888', 'trpg2026');
+  assert.equal(goodChange.ok, true);
+  assert.equal(verifyDirectorPin(state, 'trpg2026').ok, false);
+  assert.equal(verifyDirectorPin(state, 'director888').ok, true);
+
+  // Play Mode projection MUST strip pinHash while keeping enabled/defaultPinHint/hasPin
+  const playerView = maskStateForPlayer(state, { viewerId: 'pc', viewMode: 'player' });
+  assert.equal(playerView.directorConfig.directorAuth.pinHash, undefined);
+  assert.equal(playerView.directorConfig.directorAuth.hasPin, true);
+
+  // Terminology cleanup: zero "战争迷雾" in compiled prompt or systems files
+  const prompt = compileDirectorSystemPrompt(state);
+  assert.equal(prompt.includes('战争迷雾'), false);
+  assert.ok(prompt.includes('底牌档案'));
+  const dirSrc = fs.readFileSync(path.join(SYSTEMS_DIR, 'director-config.js'), 'utf8');
+  const itemSrc = fs.readFileSync(path.join(SYSTEMS_DIR, 'items-economy-skills.js'), 'utf8');
+  assert.equal(dirSrc.includes('战争迷雾'), false);
+  assert.equal(itemSrc.includes('战争迷雾'), false);
+});
+
+test('14. v2.3 Dual-Layer Truth vs Perceived Ledger & Strict Play Mode vs Director Mode Perspective Isolation', () => {
+  const state = makeSampleState();
+  ensureRichSystems(state);
+  ensureCharacterShops(state);
+  applyDirectorPreset(state, {
+    partyEcology: 'faction-pvp',
+    fogOfWar: { maskHiddenSecrets: true, maskExactAffinity: false, trustGatedSheet: true, trustThresholds: { stats: 25, items: 45, abilities: 65 } },
+  });
+
+  // Configure real backend sheets, traits, drafts & shops for pc, ally-1 (low trust), ally-2 (high trust / bond)
+  state.player.traits = [{ id: 't-pc', name: '天命之子' }];
+  state.party[0].attributes = { 力量: 18, 敏捷: 17 };
+  state.party[0].hp = 20;
+  state.party[0].maxHp = 20;
+  state.party[0].items = ['真实暗器', '密令残片'];
+  state.party[0].traits = [{ id: 'smiling-backstabber', name: '笑面藏刀' }];
+  state.party[0].relationship = { affinity: 20, trust: 10, stage: '初识', memories: [] };
+
+  state.party[1].traits = [{ id: 'life-and-death-bond', name: '生死相依' }];
+  state.party[1].relationship = { affinity: 80, trust: 96, stage: '挚友', memories: [] };
+
+  state.traitDrafts = {
+    pc: { draftId: 'dr-pc', choices: [{ id: 'c1', name: '破局直觉' }] },
+    'ally-1': { draftId: 'dr-a1', choices: [{ id: 'c2', name: '毒刃专精' }] },
+  };
+
+  // A) Before player asks ally-1 anything: strict Play Mode isolation!
+  const play0 = maskStateForPlayer(state, { viewerId: 'pc', viewMode: 'player' });
+  assert.equal(play0._viewMeta.viewMode, 'player');
+  // 1) Shop isolation: ONLY pc's own personal shop visible!
+  assert.deepEqual(Object.keys(play0.characterShops), ['pc']);
+  assert.equal(play0.characterShops['ally-1'], undefined);
+  assert.equal(play0.characterShops['ally-2'], undefined);
+  // 2) Zero spoiler labels on teammates!
+  assert.equal(play0.party[0].lifeStatusLabel, '在场');
+  assert.equal(play0.party[0].factionLabel.includes('可靠盟友'), false);
+  assert.equal(play0.party[0].factionLabel.includes('可靠队友'), false);
+  assert.equal(play0.party[0].lifeStatusLabel.includes('在队活跃'), false);
+  // 3) Traits hidden on low-trust ally-1, visible on self & life-and-death-bond ally-2; traitDrafts filtered!
+  assert.equal(play0.player.traits.length, 1);
+  assert.deepEqual(play0.party[0].traits, []);
+  assert.equal(play0.party[0].traitsMasked, true);
+  assert.equal(play0.party[1].traits.length, 1);
+  assert.equal(play0.party[1].traitsMasked, false);
+  assert.deepEqual(Object.keys(play0.traitDrafts), ['pc']);
+  // 4) Strict unknown masking before asking!
+  assert.equal(play0.party[0].attributes['力量'], '??');
+  assert.equal(play0.party[0].hp, null);
+  assert.equal(play0.party[0].sheetSource, 'masked');
+  assert.equal(JSON.stringify(play0).includes('真实暗器'), false);
+  assert.equal(JSON.stringify(play0).includes('笑面藏刀'), false);
+
+  // B) Player asks ally-1 & ally-1 lies -> updatePerceivedSheet + adjustPerceivedVital!
+  updatePerceivedSheet(state, {
+    viewerId: 'pc',
+    targetActorId: 'ally-1',
+    knownRole: '落魄文士',
+    attributes: { 力量: 6, 敏捷: 7 },
+    hp: 9,
+    maxHp: 10,
+    items: ['旧书卷'],
+    abilities: [{ id: 'p-ab', name: '粗通文墨' }],
+    note: '口述自己不善武艺',
+    source: 'dialogue',
+  });
+  adjustPerceivedVital(state, { viewerId: 'pc', targetActorId: 'ally-1', hpDelta: -3, note: '巷战擦伤' });
+
+  // Backend truth MUST remain untouched!
+  assert.equal(state.party[0].hp, 20);
+  assert.equal(state.party[0].attributes['力量'], 18);
+
+  const play1 = maskStateForPlayer(state, { viewerId: 'pc', viewMode: 'player' });
+  assert.equal(play1.party[0].sheetSource, 'perceived');
+  assert.equal(play1.party[0].publicRole, '落魄文士');
+  assert.equal(play1.party[0].attributes['力量'], 6);
+  assert.equal(play1.party[0].hp, 6); // 9 - 3 perceived HP
+  assert.deepEqual(play1.party[0].items, ['旧书卷']);
+  assert.equal(play1.party[0].abilities[0].name, '粗通文墨');
+  assert.ok(play1.party[0].perceivedNotes.some((n) => n.includes('巷战擦伤')));
+
+  // C) Multiplayer perspective switch: viewerId='ally-1' sees ONLY ally-1's shop & masks pc!
+  const allyView = maskStateForPlayer(state, { viewerId: 'ally-1', viewMode: 'player' });
+  assert.deepEqual(Object.keys(allyView.characterShops), ['ally-1']);
+  assert.equal(allyView.party[0].traits.length, 1, 'ally-1 sees own traits');
+  assert.deepEqual(allyView.player.traits, [], 'ally-1 cannot see pc traits when not trust>=95');
+
+  // D) Director Mode (`viewMode: 'director'`) reveals full real truth, all shops, all traits & all drafts!
+  const dirView = maskStateForPlayer(state, { viewerId: 'pc', viewMode: 'director' });
+  assert.equal(dirView._viewMeta.viewMode, 'director');
+  assert.equal(Object.keys(dirView.characterShops).length, 3);
+  assert.equal(dirView.party[0].hp, 20);
+  assert.equal(dirView.party[0].attributes['力量'], 18);
+  assert.equal(dirView.party[0].traits[0].id, 'smiling-backstabber');
+  assert.ok(dirView.traitDrafts['ally-1']);
+});
+
+test('15. v2.3 Living World NPC Board & Non-Main-Plot Side-Quests, Barter, Intel & Sparring', () => {
+  const state = makeSampleState();
+  ensureRichSystems(state);
+  ensureNpcBoard(state, [
+    {
+      id: 'npc-tea',
+      name: '茶博士老周',
+      title: '码头茶摊掌柜',
+      locationName: '雾港东码头',
+      bio: '泡了三十年粗茶，耳目极灵。',
+      functions: ['chat', 'barter', 'intel', 'side_quest', 'spar'],
+      knownInfo: ['昨夜有黑帆快船靠岸', '货栈管事私藏了另一枚铜符'],
+      trueAttributes: { 力量: 15, 暗劲: 18 },
+      trueAbilities: [{ id: 't-tea', name: '藏锋指力' }],
+      barterOffers: [
+        { id: 'off-1', label: '三十文换密巷手绘图', costGold: 30, rewardText: '获得《旧港暗渠图》与情报线索', rewardItem: '旧港暗渠图', rewardClue: '暗渠暗门坐标' },
+      ],
+      sideQuests: [
+        { id: 'sq-1', title: '寻回遗失的紫砂壶盖', desc: '帮老周找回被野猫叼走的旧壶盖', status: 'available', reward: { gold: 45, xp: 30, skillPoints: 1 } },
+      ],
+    },
+  ]);
+
+  assert.equal(state.npcs.length, 1);
+  // Upsert updates existing NPC cleanly
+  upsertNpc(state, { id: 'npc-tea', locationName: '雾港东码头·老槐树下' });
+  assert.equal(state.npcs[0].locationName, '雾港东码头·老槐树下');
+
+  // Play Mode masks NPC trueAttributes & trueAbilities!
+  const maskedBefore = maskStateForPlayer(state, { viewerId: 'pc', viewMode: 'player' });
+  assert.equal(maskedBefore.npcs[0].trueAttributes, undefined);
+  assert.equal(maskedBefore.npcs[0].trueAbilities, undefined);
+  assert.equal(maskedBefore.npcs[0].sheetLockState.hasPerceivedRecord, false);
+
+  // 1) Chat (does not force main plot)
+  const chatRes = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'chat', note: '夸赞茶香醇厚' });
+  assert.equal(chatRes.advancesMainPlot, false);
+  assert.ok(chatRes.followupPrompt.includes('不推主线'));
+
+  // 2) Barter (deducts gold, grants item & clue)
+  const goldBefore = state.economy.balance;
+  const barterRes = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'barter', offerId: 'off-1' });
+  assert.equal(barterRes.advancesMainPlot, false);
+  assert.equal(state.economy.balance, goldBefore - 30);
+  assert.ok(state.inventory.some((i) => i.name === '旧港暗渠图'));
+  assert.ok(state.clues.some((c) => c.title === '暗渠暗门坐标'));
+
+  // 3) Intel updates player's perceivedBy ledger
+  const intelRes = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'intel', offerGold: 5 });
+  assert.equal(intelRes.advancesMainPlot, false);
+  assert.ok(intelRes.revealedIntel.length > 0);
+  assert.ok(state.perceivedBy.pc['npc-tea'].notes.some((n) => n.includes('打听得情报')));
+
+  // 4) Side-quest accept -> complete grants rewards
+  const spBefore = state.progression.skillPoints;
+  const sqAccept = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'side_quest', questId: 'sq-1' });
+  assert.equal(sqAccept.quest.status, 'active');
+  assert.equal(sqAccept.advancesMainPlot, false);
+
+  const sqDone = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'side_quest', questId: 'sq-1', complete: true });
+  assert.equal(sqDone.quest.status, 'done');
+  assert.equal(state.progression.skillPoints, spBefore + 1);
+
+  // 5) Spar grants XP & combat observation note
+  const xpBefore = state.progression.xp;
+  const sparRes = interactWithNpc(state, { npcId: 'npc-tea', actionType: 'spar' }, () => 0.7);
+  assert.equal(sparRes.advancesMainPlot, false);
+  assert.equal(state.progression.xp, xpBefore + 15);
+  assert.ok(state.perceivedBy.pc['npc-tea'].notes.some((n) => n.includes('切磋')));
+});
+
+test('16. v2.3 Multiplayer Conservative AI Autopilot, Away Digest & v2.3 System Prompt Directives', () => {
+  const state = makeSampleState();
+  ensureNpcBoard(state, [{ id: 'npc-1', name: '修表匠老陈', title: '钟表匠' }]);
+
+  // Enable conservative autopilot for away player controlling ally-1
+  const apOn = setActorAutopilot(state, 'ally-1', {
+    enabled: true,
+    style: 'conservative',
+    ownerClientId: 'client-u2',
+    ownerNickname: '小雨',
+  });
+  assert.equal(apOn.autopilot.enabled, true);
+  assert.equal(state.party[0].autopilotEnabled, true);
+
+  // Conservative action adapts to low HP vs injured ally vs safe standby
+  state.party[0].hp = 3;
+  state.party[0].maxHp = 10;
+  const lowHpAct = generateConservativeAutopilotAction(state, 'ally-1');
+  assert.ok(lowHpAct.actionText.includes('自保防卫'));
+
+  state.party[0].hp = 9;
+  state.party[1].hp = 2;
+  state.party[1].maxHp = 10;
+  const protectAct = generateConservativeAutopilotAction(state, 'ally-1');
+  assert.ok(protectAct.actionText.includes('掩护照应'));
+
+  state.party[1].hp = 10;
+  const safeAct = generateConservativeAutopilotAction(state, 'ally-1');
+  assert.ok(safeAct.actionText.includes('警戒策应'));
+
+  // Record 2 away digest entries while player is offline
+  recordAwayDigestEntry(state, {
+    actorId: 'ally-1',
+    sceneTitle: '旧港区潜行',
+    summary: '林朔带队潜入三号货栈查明暗号来源',
+    actorAction: safeAct.actionText,
+    stateDelta: '获得 1 条新线索，无伤',
+  });
+  const rec2 = recordAwayDigestEntry(state, {
+    actorId: 'ally-1',
+    sceneTitle: '码头夜雨汇合',
+    summary: '众人避开巡逻队安全退回茶摊',
+    actorAction: '断后警戒，零消耗资产',
+  });
+  assert.equal(rec2.unreadCount, 2);
+
+  // v2.3 System Prompt contains all new directives
+  const prompt = compileDirectorSystemPrompt(state);
+  assert.ok(prompt.includes('v2.3'));
+  assert.ok(prompt.includes('update_perceived'));
+  assert.ok(prompt.includes('多人离线稳健 AI 托管中'));
+  assert.ok(prompt.includes('活态世界 NPC 支线与自由探索'));
+  assert.ok(prompt.includes('局中词条觉醒'));
+
+  // Peek does NOT clear away digest or disable autopilot
+  const peeked = consumeAwayDigest(state, 'ally-1', { peek: true });
+  assert.equal(peeked.count, 2);
+  assert.equal(state.autopilot['ally-1'].enabled, true);
+
+  // Consume on player return compiles summary, clears queue & turns off autopilot!
+  const digest = consumeAwayDigest(state, 'ally-1');
+  assert.equal(digest.count, 2);
+  assert.ok(digest.digestText.includes('欢迎回来'));
+  assert.ok(digest.digestText.includes('旧港区潜行'));
+  assert.equal(state.awayDigests['ally-1'].length, 0);
+  assert.equal(state.autopilot['ally-1'].enabled, false);
+  assert.equal(state.party[0].autopilotEnabled, false);
 });

@@ -8,15 +8,22 @@ import {
   TRAIT_CATEGORIES,
   TRAIT_RARITIES,
   CURATED_SIGNATURE_TRAITS,
+  INITIAL_CORE_TRAITS,
   TRAIT_MATRIX,
   getTotalTraitCount,
   getTraitById,
   searchTraits,
   rollRandomTraits,
+  rollOpeningTraits,
   ensureActorTraits,
   applyCharacterTraits,
   getActorTraitEffects,
   collectTraitEventTriggers,
+  getPendingTraitDraft,
+  listPendingTraitDrafts,
+  drawMidGameTraitChoices,
+  rerollTraitDraft,
+  claimTraitDraftChoice,
   compileTraitsPrompt,
   WEREWOLF_ROLES,
   assignSocialRoles,
@@ -549,4 +556,73 @@ test('6. 12 Hot-Swappable Board-Game Modules: Toggle ON -> OFF -> ON, Zero Force
   assert.ok(activePrompt.includes('共 12 项'));
   assert.ok(activePrompt.includes('狼人杀'));
   assert.ok(activePrompt.includes('克苏鲁 CoC'));
+});
+
+test('7. v2.3.0 Opening Core Traits vs Ongoing Mid-Game 3-Choice Trait Awakening Drafts (draw -> reroll -> claim)', () => {
+  // INITIAL_CORE_TRAITS is a high-impact subset of CURATED_SIGNATURE_TRAITS suitable for opening
+  assert.ok(INITIAL_CORE_TRAITS.length >= 40 && INITIAL_CORE_TRAITS.length < CURATED_SIGNATURE_TRAITS.length);
+  assert.ok(INITIAL_CORE_TRAITS.some((t) => t.id === 'life-and-death-bond' && t.openingCore === true));
+  assert.ok(INITIAL_CORE_TRAITS.some((t) => t.id === 'shop-tycoon'));
+  assert.ok(INITIAL_CORE_TRAITS.some((t) => t.id === 'ev-trait-rival-bounty'));
+
+  // rollOpeningTraits draws distinct opening traits & respects allowCursed=false
+  const opening3 = rollOpeningTraits(3, { allowCursed: false }, makeSeqRng([0.1, 0.45, 0.8]));
+  assert.equal(opening3.length, 3);
+  assert.equal(new Set(opening3.map((t) => t.id)).size, 3);
+  assert.equal(opening3.some((t) => t.rarity === 'cursed'), false);
+
+  // Mid-game 3-choice Trait Awakening Draft lifecycle on state.traitDrafts[actorId]
+  const state = makeState();
+  applyCharacterTraits(state, 'pc', ['poker-shark']);
+  assert.equal(getPendingTraitDraft(state, 'pc'), null);
+
+  // Draw 3 mid-game choices on level-up (excludes already-owned 'poker-shark')
+  const draftRes = drawMidGameTraitChoices(
+    state,
+    'pc',
+    { count: 3, triggerReason: '突破 Lv.3 里程碑觉醒', rerollsLeft: 1 },
+    makeSeqRng([0.12, 0.27, 0.44, 0.63, 0.78, 0.91]),
+  );
+  assert.equal(draftRes.ok, true);
+  assert.equal(draftRes.choices.length, 3);
+  assert.equal(draftRes.rerollsLeft, 1);
+  assert.equal(draftRes.choices.some((c) => c.id === 'poker-shark'), false, 'Must exclude already owned traits');
+  assert.equal(state.traitDrafts.pc.draftId, draftRes.draft.draftId);
+  assert.equal(listPendingTraitDrafts(state).length, 1);
+  assert.ok(compileTraitsPrompt(state).includes('突破 Lv.3 里程碑觉醒'));
+
+  // Reroll consumes the 1 reroll and yields 3 fresh non-overlapping choices
+  const firstBatchIds = new Set(draftRes.choices.map((c) => c.id));
+  const rerollRes = rerollTraitDraft(state, 'pc', {}, makeSeqRng([0.19, 0.35, 0.52, 0.68, 0.83, 0.95]));
+  assert.equal(rerollRes.ok, true);
+  assert.equal(rerollRes.rerolled, true);
+  assert.equal(rerollRes.rerollsLeft, 0);
+  assert.equal(rerollRes.choices.length, 3);
+  assert.equal(rerollRes.choices.some((c) => firstBatchIds.has(c.id)), false, 'Reroll offers fresh unseen choices');
+
+  // Second reroll cleanly blocked with NO_DRAFT_REROLLS
+  const blockedReroll = rerollTraitDraft(state, 'pc');
+  assert.equal(blockedReroll.ok, false);
+  assert.equal(blockedReroll.code, 'NO_DRAFT_REROLLS');
+
+  // Invalid traitId rejected cleanly
+  const badClaim = claimTraitDraftChoice(state, 'pc', 'non-existent-trait-xyz');
+  assert.equal(badClaim.ok, false);
+  assert.equal(badClaim.code, 'INVALID_DRAFT_CHOICE');
+
+  // Claim 2nd offered trait -> applied to PC, cleared from state.traitDrafts.pc, archived in traitDraftHistory!
+  const chosen = rerollRes.choices[1];
+  const claimRes = claimTraitDraftChoice(state, 'pc', chosen.id);
+  assert.equal(claimRes.ok, true);
+  assert.equal(claimRes.claimedTrait.id, chosen.id);
+  assert.equal(state.player.traits.some((t) => t.id === chosen.id), true);
+  assert.equal(state.traitDrafts.pc, undefined, 'Pending draft cleared after claim');
+  assert.equal(listPendingTraitDrafts(state).length, 0);
+  assert.equal(state.traitDraftHistory.length, 1);
+  assert.equal(state.traitDraftHistory[0].claimedTraitId, chosen.id);
+
+  // Claiming again when no pending draft returns NO_PENDING_DRAFT
+  const repeatClaim = claimTraitDraftChoice(state, 'pc', chosen.id);
+  assert.equal(repeatClaim.ok, false);
+  assert.equal(repeatClaim.code, 'NO_PENDING_DRAFT');
 });

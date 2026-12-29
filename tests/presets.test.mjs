@@ -99,11 +99,12 @@ const VALID_DURATION_MODES = new Set(Object.keys(DURATION_MODE_META));
 
 test('world-presets.js is a pure zero-dependency ES module portable across Node, Browser, Desktop, and Android WebView', () => {
   const source = fs.readFileSync(PRESETS_MODULE_PATH, 'utf8');
-  assert.equal(WORLD_PRESETS_VERSION, '2.2.0');
+  assert.equal(WORLD_PRESETS_VERSION, '2.3.0');
   assert.equal(DEFAULT_PRESET_ID, 'yunjin-wenjian');
   assert.equal(/from\s+['"]node:/i.test(source), false, 'Must not import node:* modules');
   assert.equal(/import\s*\(\s*['"]node:/i.test(source), false, 'Must not dynamic-import node:* modules');
   assert.equal(/\brequire\s*\(/.test(source), false, 'Must not use CommonJS require()');
+  assert.equal(source.includes('战争迷雾'), false, 'Must use clean 底牌档案 wording with zero 战争迷雾 strings');
 });
 
 test('BUILT_IN_CAMPAIGNS & listPresetSummaries expose 28 distinct campaigns (#1 yunjin-wenjian default, #22-#28 deluxe board-game scenarios) and boardGameModules badges', () => {
@@ -238,6 +239,15 @@ test('#1 Default Featured Campaign yunjin-wenjian instantiates with authentic �
     assert.ok(heroine.hiddenSecrets.every((s) => s.revealed === false));
   }
 
+  // #1 Yunjin Living World NPC Board (6 bespoke NPCs with barter & side quests)
+  assert.equal(state.npcs.length, 6);
+  const yjNpcNames = state.npcs.map((n) => n.name);
+  for (const expectedNpc of ['周伯', '白汀', '梁老师', '秦朗', '二食堂林姨', '后街奇物老板（老陈）']) {
+    assert.ok(yjNpcNames.includes(expectedNpc), `yunjin-wenjian missing NPC ${expectedNpc}`);
+  }
+  assert.ok(state.npcs.every((n) => n.sideQuests.length >= 1 && n.barterOffers.length >= 1));
+  assert.ok(state.perceivedBy && typeof state.perceivedBy.pc === 'object');
+
   // #80 Canon verification: ZERO 胸口 / 胎记 anywhere in yunjin-wenjian (summonable golden spirit tome only!)
   const serializedYunjin = JSON.stringify(state);
   assert.equal(serializedYunjin.includes('胸口'), false, 'yunjin-wenjian must not contain 胸口');
@@ -254,7 +264,7 @@ test('All 28 presets instantiate into complete v2.2.0 states with bespoke attrib
     const state = instantiatePresetCampaign(presetId);
 
     assert.equal(state.schemaVersion, 2);
-    assert.equal(state.engineVersion, '2.2.0');
+    assert.equal(state.engineVersion, '2.3.0');
     assert.equal(state.revision, 1);
     assert.equal(state.campaign.presetId, presetId);
     assert.equal(state.campaign.status, 'playing');
@@ -400,6 +410,24 @@ test('All 28 presets instantiate into complete v2.2.0 states with bespoke attrib
       `${presetId}: missing player location in worldMap.actorLocations`,
     );
 
+    // Living World NPC & Side-Quest Board (#103)
+    const mapLocIds = new Set(state.worldMap.locations.map((l) => l.id));
+    assert.ok(Array.isArray(state.npcs) && state.npcs.length >= 3, `${presetId}: expected >= 3 starting NPCs`);
+    for (const npc of state.npcs) {
+      assert.ok(npc.id && npc.name && npc.bio, `${presetId}: malformed NPC`);
+      assert.ok(mapLocIds.has(npc.locationId), `${presetId}: NPC ${npc.id} locationId=${npc.locationId} not in worldMap`);
+      assert.ok(Array.isArray(npc.functions) && npc.functions.length >= 2);
+    }
+    assert.ok(
+      state.npcs.some((n) => Array.isArray(n.barterOffers) && n.barterOffers.length >= 1),
+      `${presetId}: at least one NPC must have barterOffers`,
+    );
+    assert.ok(
+      state.npcs.some((n) => Array.isArray(n.sideQuests) && n.sideQuests.length >= 1),
+      `${presetId}: at least one NPC must have sideQuests`,
+    );
+    assert.ok(state.perceivedBy && typeof state.perceivedBy === 'object');
+
     // Companions: Fog-of-War hiddenSecrets + relationship
     assert.ok(state.party.length >= 2 && state.party.length <= 3, `${presetId}: party count=${state.party.length}`);
     for (const ally of state.party) {
@@ -543,6 +571,9 @@ test('upgradeExistingYunjinSave non-destructively upgrades an active Act 4 rev>=
   assert.ok(upgraded.worldMap && upgraded.worldMap.locations.length >= 14, 'Upgraded live save gets full 14+ node Yunjin world atlas');
   assert.equal(upgraded.worldMap.mapTopology, 'fog-open-world');
   assert.ok(upgraded.worldMap.actorLocations.pc);
+  assert.equal(upgraded.npcs.length, 6, 'Upgraded live save hydrates all 6 Yunjin showcase NPCs');
+  assert.ok(upgraded.npcs.some((n) => n.name === '周伯' && n.locationId === 'yj-lost-window'));
+  assert.ok(upgraded.perceivedBy && typeof upgraded.perceivedBy.pc === 'object');
   assert.ok(upgraded.party[2].relationship.memories.some((m) => m.includes('檐下')));
   assert.ok(upgraded.party[2].hiddenSecrets.some((s) => s.id === 'zhao-sec-hospital-12' && s.revealed === false));
 
@@ -553,9 +584,11 @@ test('upgradeExistingYunjinSave non-destructively upgrades an active Act 4 rev>=
   // Idempotence check on second call
   const secretCountBefore = upgraded.party[2].hiddenSecrets.length;
   const memCountBefore = upgraded.party[2].relationship.memories.length;
+  const npcCountBefore = upgraded.npcs.length;
   upgradeExistingYunjinSave(upgraded);
   assert.equal(upgraded.party[2].hiddenSecrets.length, secretCountBefore);
   assert.equal(upgraded.party[2].relationship.memories.length, memCountBefore);
+  assert.equal(upgraded.npcs.length, npcCountBefore);
   assert.equal(upgraded.revision, 121);
 });
 
