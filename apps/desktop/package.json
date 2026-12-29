@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-trpg-desk-desktop",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "TRPG Desk Desktop — Standalone Dual-Backend Desktop Application (Local Embedded Mega-Engine + Seamless Remote Mega-Engine Connection)",

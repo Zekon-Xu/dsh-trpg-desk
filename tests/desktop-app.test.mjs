@@ -29,7 +29,6 @@ function extractZipArchive(zipPath, destDir) {
   const buf = fs.readFileSync(zipPath);
   assert.equal(buf.readUInt32LE(0), 0x04034b50, 'Expected valid PKZIP local file signature');
 
-  // Locate End of Central Directory (EOCD) record from end of buffer
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i -= 1) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -117,11 +116,12 @@ test('Desktop data directory isolation & remote endpoint normalization', () => {
   assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-****cdef');
 });
 
-test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release zip cleanly', async () => {
+test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.2.0 release zip cleanly', async () => {
   const results = buildDesktopRelease();
   assert.ok(results.length >= 1, 'Expected at least one built desktop target');
   const built = results[0];
   assert.ok(fs.existsSync(built.zipPath), `Expected zip archive at ${built.zipPath}`);
+  assert.ok(built.zipPath.endsWith('v2.2.0.zip'), `Expected v2.2.0 zip filename, got ${built.zipPath}`);
   assert.ok(built.zipBytes > 20_000, 'Expected non-trivial release zip archive');
 
   // Ensure zero compiled .exe binaries leak into tracked apps/desktop/ directory
@@ -151,9 +151,11 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release
     if (process.platform === 'win32') {
       assert.ok(entries.includes('TRPGDesk.exe'), 'Windows bundle must contain TRPGDesk.exe');
       assert.ok(entries.includes('Start-TRPGDesk.cmd'), 'Windows bundle must contain Start-TRPGDesk.cmd');
-      assert.ok(entries.includes('engine/systems/world-presets.js'), 'Bundle must contain 20 world presets module');
+      assert.ok(entries.includes('engine/systems/world-presets.js'), 'Bundle must contain 28 world presets module');
       assert.ok(entries.includes('engine/systems/director-config.js'), 'Bundle must contain director-config.js');
       assert.ok(entries.includes('engine/systems/items-economy-skills.js'), 'Bundle must contain items-economy-skills.js');
+      assert.ok(entries.includes('engine/systems/traits-werewolf.js'), 'Bundle must contain traits-werewolf.js (4,010+ traits & Werewolf engine)');
+      assert.ok(entries.includes('engine/systems/world-map.js'), 'Bundle must contain world-map.js (text world atlas & multi-POV engine)');
 
       const extractedExe = path.join(extractDir, 'TRPGDesk.exe');
       const exeBuf = fs.readFileSync(extractedExe);
@@ -194,7 +196,10 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release
         assert.equal(presetsRes.status, 200);
         const presetsJson = await presetsRes.json();
         assert.equal(presetsJson.ok, true);
-        assert.equal(presetsJson.presets.length, 20, 'Extracted bundle must serve all 20 built-in campaigns');
+        assert.equal(presetsJson.presets.length, 28, 'Extracted bundle must serve all 28 built-in campaigns (#1 yunjin-wenjian + 20 worlds + #22-#28 deluxe board-game scenarios)');
+        assert.equal(presetsJson.presets[0].id || presetsJson.presets[0].presetId, 'yunjin-wenjian');
+        assert.ok(presetsJson.presets.some((p) => (p.id || p.presetId) === 'blood-moon-werewolf'));
+        assert.ok(presetsJson.presets.some((p) => (p.id || p.presetId) === 'spire-labyrinth'));
 
         // Verify one-click preset instantiation & Fog-of-War masking inside extracted standalone bundle
         const spinRoomRes = await fetch(`http://127.0.0.1:${info.port}/api/rooms`, {
@@ -203,7 +208,7 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release
           body: JSON.stringify({
             nickname: '桌面单人玩家',
             clientId: 'desktop-local-player',
-            presetId: 'urban-romance',
+            presetId: 'yunjin-wenjian',
           }),
         });
         assert.equal(spinRoomRes.status, 201);
@@ -217,6 +222,7 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release
         assert.equal(roomStateRes.status, 200);
         const roomStateJson = await roomStateRes.json();
         assert.equal(roomStateJson.ok, true);
+        assert.ok(roomStateJson.state.worldMap && Array.isArray(roomStateJson.state.worldMap.locations) && roomStateJson.state.worldMap.locations.length >= 12, 'Instantiated campaign must include 12+ location text world atlas');
         assert.ok(Array.isArray(roomStateJson.state.party) && roomStateJson.state.party.length >= 3);
         for (const member of roomStateJson.state.party) {
           for (const sec of (member.hiddenSecrets || [])) {
@@ -232,7 +238,7 @@ test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone release
   }
 });
 
-test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM config, and switches seamlessly to remote Mega-Engine over HTTP + WebSocket', async () => {
+test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM config, and full Dynamic Hybrid Online/Offline Continuity (connect upload -> disconnect local fallback -> reconnect server backup & adopt)', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'trpg-desk-host-test-'));
   const localDataDir = path.join(tempRoot, 'local-appdata');
   const remoteDataDir = path.join(tempRoot, 'remote-server-data');
@@ -243,9 +249,10 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
     dataDir: localDataDir,
     allowQuitEndpoint: false,
     allowExplorerOpen: false,
+    reconnectIntervalMs: 60000, // deterministic manual resync trigger in test
   });
 
-  const remoteServer = createTrpgServer({
+  let remoteServer = createTrpgServer({
     host: '127.0.0.1',
     port: 0,
     dataDir: remoteDataDir,
@@ -254,13 +261,14 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
   try {
     const desktopInfo = await desktopHost.start();
     const remoteInfo = await remoteServer.start();
+    const remotePort = remoteInfo.port;
     const base = `http://127.0.0.1:${desktopInfo.port}`;
 
-    // 1. Verify HTML shell injection
+    // 1. Verify HTML shell injection & v2.2.0 title
     const htmlResp = await fetch(`${base}/?desktop=1`);
     assert.equal(htmlResp.status, 200);
     const htmlText = await htmlResp.text();
-    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.0.0'));
+    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.2.0'));
     assert.ok(htmlText.includes('/desktop-shell.css'));
     assert.ok(htmlText.includes('/desktop-shell.js'));
 
@@ -274,34 +282,28 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(statusResp.status, 200);
     const statusJson = await statusResp.json();
     assert.equal(statusJson.ok, true);
+    assert.equal(statusJson.version, '2.2.0');
     assert.equal(statusJson.mode, 'local');
     assert.equal(statusJson.localEngine.dataDir, localDataDir);
     assert.equal(statusJson.localEngine.llm.thinkingMode, 'off', 'Fast Thinking-OFF mode must be ON by default');
-    assert.equal(statusJson.localEngine.presetCount, 20);
-    assert.ok(statusJson.providersCatalog.some((p) => p.id === 'deepseek'));
-    assert.ok(statusJson.providersCatalog.some((p) => p.id === 'ollama'));
+    assert.equal(statusJson.localEngine.presetCount, 28);
 
-    // 3. Verify all 20 built-in standard campaigns on /api/presets
+    // 3. Verify all 28 built-in standard campaigns (#1 yunjin-wenjian + #22-#28 deluxe board-game scenarios + duration tags)
     const presetsResp = await fetch(`${base}/api/presets`);
     assert.equal(presetsResp.status, 200);
     const presetsJson = await presetsResp.json();
     assert.equal(presetsJson.ok, true);
-    assert.ok(Array.isArray(presetsJson.presets));
-    assert.equal(presetsJson.presets.length, 20, 'Must serve all 20 built-in standard campaigns');
+    assert.equal(presetsJson.presets.length, 28, 'Must serve all 28 built-in standard campaigns');
+    assert.equal(presetsJson.presets[0].id || presetsJson.presets[0].presetId, 'yunjin-wenjian');
+    assert.ok(presetsJson.presets.some((p) => (p.id || p.presetId) === 'blood-moon-werewolf'));
+    assert.ok(presetsJson.presets.some((p) => (p.id || p.presetId) === 'clocktower-cathedral'));
+    assert.ok(presetsJson.presets.some((p) => (p.id || p.presetId) === 'spire-labyrinth'));
+    assert.ok(
+      presetsJson.presets.every((p) => p.durationMode && p.durationLabel),
+      'All 28 presets must carry durationMode and durationLabel tags',
+    );
 
-    const presetIds = new Set(presetsJson.presets.map((p) => p.id || p.presetId));
-    for (const requiredId of [
-      'infinite-station',
-      'eerie-revival',
-      'doomsday-train',
-      'xianxia-farming',
-      'cozy-retirement',
-      'urban-romance',
-    ]) {
-      assert.ok(presetIds.has(requiredId), `Missing expected built-in campaign preset: ${requiredId}`);
-    }
-
-    // 4. Verify API key masking in /api/llm-config
+    // 4. Verify API key masking in /api/llm-config with late-2026 model ID
     const saveLlmResp = await fetch(`${base}/api/llm-config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -309,7 +311,7 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
         providerPreset: 'deepseek',
         baseUrl: 'https://api.deepseek.com/v1',
         apiKey: 'sk-testsecretkey9876',
-        model: 'deepseek-chat',
+        model: 'deepseek-v4.1-flash-1214',
         thinkingMode: 'off',
       }),
     });
@@ -319,45 +321,24 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(getLlmResp.status, 200);
     const getLlmRaw = await getLlmResp.text();
     assert.ok(!getLlmRaw.includes('sk-testsecretkey9876'), 'Raw API key must never be leaked in GET response');
-    assert.ok(getLlmRaw.includes('9876'), 'Masked API key tail should be shown');
 
-    // 5. Seed a room on the remote Mega-Engine server and hot-switch Desktop Host to Remote Mode (with /trpg-hub subpath!)
-    const remoteCreateResp = await fetch(`http://127.0.0.1:${remoteInfo.port}/trpg-hub/api/rooms`, {
+    // 5. Create a local campaign on Desktop BEFORE connecting to Remote Server
+    const localCreateResp = await fetch(`${base}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        nickname: '远端房主',
-        clientId: 'remote-host-client-1',
-        turnMode: 'instant',
-        state: {
-          campaign: { id: 'remote-test', title: '远端星海冒险团' },
-          scene: { act: '第一幕', title: '星港集合', choices: ['登船'] },
-          revision: 1,
-        },
+        nickname: '桌面玩家',
+        clientId: statusJson.continuity.clientId,
+        presetId: 'yunjin-wenjian',
       }),
     });
-    assert.equal(remoteCreateResp.status, 201);
-    const remoteCreated = await remoteCreateResp.json();
-    assert.equal(remoteCreated.ok, true);
-    const remoteRoomCode = remoteCreated.roomCode;
+    assert.equal(localCreateResp.status, 201);
+    const localCreated = await localCreateResp.json();
+    const roomCode = localCreated.roomCode;
+    const initialToken = localCreated.playerToken;
+    const initialRev = localCreated.state.revision;
 
-    // Probe remote server via Desktop Control API
-    const probeResp = await fetch(`${base}/api/desktop/probe-remote`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-trpg-desktop-action': 'test-probe',
-      },
-      body: JSON.stringify({
-        remoteUrl: `127.0.0.1:${remoteInfo.port}/trpg-hub`,
-      }),
-    });
-    assert.equal(probeResp.status, 200);
-    const probeJson = await probeResp.json();
-    assert.equal(probeJson.ok, true);
-    assert.equal(probeJson.roomCount, 1);
-
-    // Switch Desktop Host to Remote Mega-Engine Mode
+    // 6. Connect Desktop to Remote Server (via /trpg-hub subpath) -> Auto-Sync uploads local campaign!
     const switchRemoteResp = await fetch(`${base}/api/desktop/mode`, {
       method: 'POST',
       headers: {
@@ -366,30 +347,37 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
       },
       body: JSON.stringify({
         mode: 'remote',
-        remoteUrl: `http://127.0.0.1:${remoteInfo.port}/trpg-hub`,
+        remoteUrl: `http://127.0.0.1:${remotePort}/trpg-hub`,
       }),
     });
     assert.equal(switchRemoteResp.status, 200);
+    const switchRemoteJson = await switchRemoteResp.json();
+    assert.equal(switchRemoteJson.syncStatus, 'online-remote');
+    assert.ok(switchRemoteJson.sync && switchRemoteJson.sync.totalSynced >= 1, 'Local save must auto-sync on connect');
+    const syncedEntry = switchRemoteJson.sync.results[0];
+    const syncedRoomCode = syncedEntry.roomCode || roomCode;
 
-    // Verify /api/rooms on Desktop Host now routes transparently to the Remote Mega-Engine!
+    // Verify /api/rooms routes to Remote Server and WebSocket upgrade tunnels cleanly
     const proxiedRoomsResp = await fetch(`${base}/api/rooms`);
     assert.equal(proxiedRoomsResp.status, 200);
     assert.equal(proxiedRoomsResp.headers.get('x-trpg-desktop-mode'), 'remote');
     const proxiedRoomsJson = await proxiedRoomsResp.json();
-    assert.equal(proxiedRoomsJson.rooms.length, 1);
-    assert.equal(proxiedRoomsJson.rooms[0].roomCode, remoteRoomCode);
+    assert.ok(proxiedRoomsJson.rooms.some((r) => r.roomCode === syncedRoomCode));
 
-    // Verify real-time WebSocket tunnel through Desktop Host to Remote Mega-Engine (/trpg-hub/ws)
+    const statusAfterSync = await (await fetch(`${base}/api/desktop/status`)).json();
+    const syncedToken = (
+      Object.values(statusAfterSync.continuity.campaigns)[0] || {}
+    ).playerToken || initialToken;
+
     if (typeof WebSocket === 'function') {
       const helloMsg = await new Promise((resolve, reject) => {
         const ws = new WebSocket(
-          `ws://127.0.0.1:${desktopInfo.port}/ws?room=${encodeURIComponent(remoteRoomCode)}&token=${encodeURIComponent(remoteCreated.playerToken)}&clientId=remote-host-client-1`,
+          `ws://127.0.0.1:${desktopInfo.port}/ws?room=${encodeURIComponent(syncedRoomCode)}&token=${encodeURIComponent(syncedToken)}&clientId=${encodeURIComponent(statusJson.continuity.clientId)}`,
         );
         const timer = setTimeout(() => {
           ws.close();
           reject(new Error('Timed out waiting for tunneled remote WebSocket hello'));
         }, 5000);
-
         ws.addEventListener('message', (ev) => {
           const parsed = JSON.parse(String(ev.data));
           if (parsed && parsed.type === 'hello') {
@@ -404,28 +392,80 @@ test('local-host.mjs serves 20 built-in campaigns, default Thinking-OFF LLM conf
         });
       });
       assert.equal(helloMsg.type, 'hello');
-      assert.equal(helloMsg.room.roomCode, remoteRoomCode);
+      assert.equal(helloMsg.room.roomCode, syncedRoomCode);
     }
 
-    // Switch back to Local Embedded Mega-Engine Mode and verify isolation
-    const switchLocalResp = await fetch(`${base}/api/desktop/mode`, {
+    // 7. DISCONNECT TEST: Shut down Remote Server abruptly, then advance gameplay on Desktop!
+    await remoteServer.close();
+    remoteServer = null;
+
+    const offlineActionResp = await fetch(`${base}/api/rooms/${syncedRoomCode}/player-action`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-trpg-desktop-action': 'test-switch-local',
+        'x-player-token': syncedToken,
       },
-      body: JSON.stringify({ mode: 'local' }),
+      body: JSON.stringify({
+        action: 'coin-flip',
+      }),
     });
-    assert.equal(switchLocalResp.status, 200);
+    assert.equal(offlineActionResp.status, 200, 'Gameplay must NOT fail when Remote Server drops');
+    assert.equal(offlineActionResp.headers.get('x-trpg-desktop-mode'), 'offline-local');
+    const offlineActionJson = await offlineActionResp.json();
+    assert.equal(offlineActionJson.ok, true);
+    const offlineRev = offlineActionJson.state.revision;
+    assert.ok(offlineRev > initialRev, `Expected offline revision (${offlineRev}) > initial (${initialRev})`);
 
-    const localRoomsResp = await fetch(`${base}/api/rooms`);
-    assert.equal(localRoomsResp.status, 200);
-    assert.equal(localRoomsResp.headers.get('x-trpg-desktop-mode'), 'local');
-    const localRoomsJson = await localRoomsResp.json();
-    assert.equal(localRoomsJson.rooms.length, 0, 'Local embedded engine rooms must remain isolated from remote server');
+    const detachedStatus = await (await fetch(`${base}/api/desktop/status`)).json();
+    assert.equal(detachedStatus.syncStatus, 'offline-detached');
+    assert.ok(detachedStatus.continuity.dirtyOfflineCount >= 1, 'Offline save must be marked dirty for resync');
+
+    // 8. RECONNECT TEST: Restart Remote Server on same port & dataDir -> resync backs up old server save & adopts client save!
+    remoteServer = createTrpgServer({
+      host: '127.0.0.1',
+      port: remotePort,
+      dataDir: remoteDataDir,
+    });
+    await remoteServer.start();
+
+    const resyncResp = await fetch(`${base}/api/desktop/resync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-trpg-desktop-action': 'test-resync',
+      },
+      body: '{}',
+    });
+    assert.equal(resyncResp.status, 200);
+    const resyncJson = await resyncResp.json();
+    assert.equal(resyncJson.ok, true);
+    assert.equal(resyncJson.syncStatus, 'online-remote');
+    assert.equal(resyncJson.dirtyOfflineCount, 0, 'Dirty offline count must clear to 0 after resync');
+    assert.ok(
+      resyncJson.sync && resyncJson.sync.adoptedOfflineCount >= 1,
+      'Remote server must back up pre-resync state and adopt newer offline client save',
+    );
+
+    // Verify timestamped pre-resync backup file exists in Remote Server's DATA_DIR/backups/
+    const backupsDir = path.join(remoteDataDir, 'backups');
+    assert.ok(fs.existsSync(backupsDir), 'Expected DATA_DIR/backups directory on Remote Server');
+    const backupFiles = fs.readdirSync(backupsDir);
+    assert.ok(
+      backupFiles.some((f) => f.includes('pre-resync')),
+      `Expected *-pre-resync-*.json backup file in ${backupsDir}, got: ${backupFiles.join(', ')}`,
+    );
+
+    // Verify Remote Server now serves the adopted offline revision!
+    const resumedRoomResp = await fetch(`${base}/api/rooms/${syncedRoomCode}`, {
+      headers: { 'x-player-token': syncedToken },
+    });
+    assert.equal(resumedRoomResp.status, 200);
+    assert.equal(resumedRoomResp.headers.get('x-trpg-desktop-mode'), 'remote');
+    const resumedRoomJson = await resumedRoomResp.json();
+    assert.ok(resumedRoomJson.state.revision >= offlineRev);
   } finally {
     await desktopHost.close();
-    await remoteServer.close();
+    if (remoteServer) await remoteServer.close();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });

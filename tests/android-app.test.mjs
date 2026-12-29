@@ -25,7 +25,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 test('1. sync-assets bundles Mega-Engine systems & Standalone Mobile UI cleanly', () => {
   const res = syncAssets({ allowStubs: false });
   assert.equal(res.usingStubs, false, 'Must bundle real Mega-Engine systems/*.js modules');
-  assert.equal(res.bundledSystems.length, 3);
+  assert.equal(res.bundledSystems.length, 5);
 
   const expectedFiles = [
     'index.html',
@@ -39,6 +39,8 @@ test('1. sync-assets bundles Mega-Engine systems & Standalone Mobile UI cleanly'
     'systems/director-config.js',
     'systems/items-economy-skills.js',
     'systems/world-presets.js',
+    'systems/traits-werewolf.js',
+    'systems/world-map.js',
   ];
   for (const rel of expectedFiles) {
     const full = path.join(ASSETS_OUT_DIR, rel);
@@ -61,8 +63,8 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     getAppInfo() {
       return JSON.stringify({
         packageName: 'io.github.zekonxu.trpgdesk',
-        versionName: '2.0.0',
-        versionCode: 20000,
+        versionName: '2.2.0',
+        versionCode: 20100,
         platform: 'android',
       });
     },
@@ -119,6 +121,27 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
               JSON.stringify({ ok: false, status: 401, body: 'Unauthorized' }),
             );
           }
+        } else if (req.url === 'https://gateway.example.invalid/v1/models') {
+          globalThis.__trpgOnHttpResponse(
+            reqId,
+            JSON.stringify({
+              ok: true,
+              status: 200,
+              statusText: 'OK',
+              body: JSON.stringify({
+                data: [
+                  { id: 'deepseek-v4.1-flash-1214' },
+                  { id: 'qwen3.8-27b' },
+                  { id: 'glm-5.3-flash' },
+                ],
+              }),
+            }),
+          );
+        } else {
+          globalThis.__trpgOnHttpResponse(
+            reqId,
+            JSON.stringify({ ok: false, status: 404, body: 'Not Found' }),
+          );
         }
       }, 5);
     },
@@ -131,20 +154,95 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     assert.equal(bridgeMod.isNativeAndroid(), true);
     assert.equal(bridgeMod.getAppInfo().packageName, 'io.github.zekonxu.trpgdesk');
 
-    // Verify default LLM config has `disableThinking: true` (⚡ 关闭深度思考 ON by default)
+    // Verify default LLM config uses late-2026 DeepSeek-V4.1-Flash-1214 & `disableThinking: true`
     const defaultCfg = runnerMod.loadLlmConfig();
     assert.equal(defaultCfg.disableThinking, true, 'Thinking must be OFF by default for fast TRPG turns');
     assert.equal(defaultCfg.providerId, 'deepseek');
+    assert.equal(defaultCfg.model, 'deepseek-v4.1-flash-1214');
 
-    // Verify automatic reasoner -> chat fast routing when disableThinking is ON
+    // Verify `thinking: { type: "disabled" }` wire resolution when disableThinking is ON
     const resolved = runnerMod.resolveEffectiveModelAndThinking({
       providerId: 'deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-reasoner',
+      model: 'deepseek-v4.1-flash-1214',
       disableThinking: true,
     });
-    assert.equal(resolved.effectiveModel, 'deepseek-chat');
+    assert.equal(resolved.effectiveModel, 'deepseek-v4.1-flash-1214');
     assert.deepEqual(resolved.extraBody, { thinking: { type: 'disabled' } });
+
+    // Verify `[ ... ]`-wrapped DSH `cordis.patch.yml` importer + `llm-deepseek: { models: [] }` suppression
+    const samplePatchYaml = `[
+      - id: agent-default-model
+        name: "@deepseek-ai/dsh-agent-default-model"
+        config:
+          provider: custom-pi
+          model: deepseek-v4.1-flash-1214
+          reasoningEffort: off
+      - id: llm-deepseek
+        name: "@deepseek-ai/dsh-llm-deepseek-api-key"
+        config:
+          models: []
+      - id: llm-pi-ai
+        name: "@deepseek-ai/dsh-llm-pi-ai"
+        config:
+          providers:
+            custom-pi:
+              displayName: "测试极速网关"
+              apiKeyEnv: TEST_GATEWAY_KEY
+              api: openai-completions
+              baseURL: "https://gateway.example.invalid/v1"
+              compat:
+                thinkingFormat: deepseek
+              models:
+                - id: deepseek-v4.1-flash-1214
+                  name: DeepSeek-V4.1-Flash-1214
+                  contextWindow: 131072
+                  maxTokens: 16384
+                  input: [text, image]
+                  reasoningEfforts:
+                    low: low
+                    high: high
+                    max: max
+                    off: null
+                - id: deepseek-v4.1-flash
+                  name: DeepSeek-V4.1-Flash
+                  contextWindow: 131072
+                  maxTokens: 16384
+                - id: kimi-k2.7-code
+                  name: Kimi-K2.7-Code
+                - id: qwen3.8-27b
+                  name: Qwen3.8-27b
+                - id: glm-5.3-flash
+                  name: GLM-5.3-Flash
+    ]`;
+    const parsedYaml = runnerMod.parseCordisPatchYamlProviders(samplePatchYaml);
+    assert.ok(parsedYaml.suppressedProviders.includes('llm-deepseek'));
+    assert.equal(parsedYaml.providers.length, 1);
+    assert.equal(parsedYaml.providers[0].models.length, 5);
+    assert.equal(parsedYaml.providers[0].models[0].id, 'deepseek-v4.1-flash-1214');
+    assert.equal(parsedYaml.providers[0].models[0].supportsThinking, true);
+    assert.deepEqual(parsedYaml.providers[0].models[0].reasoningEfforts, ['off', 'low', 'high', 'max']);
+    assert.equal(parsedYaml.providers[0].models[1].id, 'deepseek-v4.1-flash');
+    assert.equal(parsedYaml.providers[0].models[1].supportsThinking, false);
+    assert.equal(parsedYaml.providers[0].models[2].id, 'kimi-k2.7-code');
+    assert.equal(parsedYaml.providers[0].models[2].supportsThinking, false);
+
+    const importedRes = runnerMod.importCordisPatchYamlToConfig(samplePatchYaml);
+    assert.equal(importedRes.selectedProvider, 'custom-pi');
+    assert.equal(importedRes.selectedModel, 'deepseek-v4.1-flash-1214');
+
+    // Verify `/v1/models` live gateway discovery
+    const fetchedRes = await runnerMod.fetchGatewayModels('https://gateway.example.invalid/v1', 'test-token', {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            data: [{ id: 'deepseek-v4.1-flash-1214' }, { id: 'qwen3.8-27b' }, { id: 'glm-5.3-flash' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+    assert.equal(fetchedRes.ok, true);
+    assert.equal(fetchedRes.models.length, 3);
 
     // Verify 1-click DeepSeek Official Platform API Keys launcher
     runnerMod.openDeepSeekPlatformConsole();
@@ -168,12 +266,35 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
   }
 });
 
-test('2b. All 20 Built-in Standard Campaigns instantiate cleanly inside Android Standalone Engine', async () => {
+test('2b. All 28 Built-in Standard Campaigns (#1 Flagship + #22-#28 Board Games) + World Atlas + Multi-POV + Rename/Rollback/Delete', async () => {
   const engineMod = await import('../apps/android/app/src/main/assets/standalone-engine.js');
+  const runnerMod = await import('../apps/android/app/src/main/assets/ai-gm-runner.js');
   const presets = engineMod.listBuiltInPresets();
-  assert.equal(presets.length, 20, 'Must expose all 20 Built-in Standard Campaigns in Android Gallery');
+  assert.equal(presets.length, 28, 'Must expose all 28 Built-in Standard Campaigns in Android Gallery');
+  assert.equal(engineMod.getDefaultPresetId(), 'yunjin-wenjian');
+  assert.equal(presets[0].id, 'yunjin-wenjian', '#1 default featured campaign must be yunjin-wenjian');
+  assert.equal(presets[0].title, '开局超豪华 S 级天赋，但怎么我剑谱是空白的？');
+  for (const bgId of [
+    'blood-moon-werewolf',
+    'clocktower-cathedral',
+    'avalon-roundtable',
+    'sanguo-stratagem',
+    'vegas-gambit',
+    'tycoon-archipelago',
+    'spire-labyrinth',
+  ]) {
+    assert.ok(presets.some((p) => p.id === bgId), `Deluxe board-game specialty preset ${bgId} must exist`);
+  }
 
   for (const presetId of [
+    'yunjin-wenjian',
+    'blood-moon-werewolf',
+    'clocktower-cathedral',
+    'avalon-roundtable',
+    'sanguo-stratagem',
+    'vegas-gambit',
+    'tycoon-archipelago',
+    'spire-labyrinth',
     'infinite-station',
     'eerie-revival',
     'doomsday-train',
@@ -181,8 +302,25 @@ test('2b. All 20 Built-in Standard Campaigns instantiate cleanly inside Android 
     'cozy-retirement',
     'urban-romance',
   ]) {
-    const campaignState = engineMod.launchPresetCampaign(presetId, { playerName: '测试旅人' });
-    assert.equal(campaignState.player.name, '测试旅人');
+    const overrides = presetId === 'yunjin-wenjian' ? {} : { playerName: '测试旅人' };
+    const campaignState = engineMod.launchPresetCampaign(presetId, overrides);
+    if (presetId === 'yunjin-wenjian') {
+      assert.equal(campaignState.player.name, '沈行舟');
+      assert.equal(Boolean(campaignState.directorConfig?.boardGameModules?.werewolfExile?.enabled), false);
+      const serialized = JSON.stringify(campaignState);
+      assert.ok(!serialized.includes('胸口') && !serialized.includes('胎记'), 'Canon #80: zero chest birthmark wording');
+      assert.equal(campaignState.worldMap?.mapTopology, 'fog-open-world');
+    } else if (presetId === 'blood-moon-werewolf' || presetId === 'clocktower-cathedral') {
+      assert.equal(Boolean(campaignState.directorConfig?.boardGameModules?.werewolfExile?.enabled), true);
+    } else {
+      assert.equal(campaignState.player.name, '测试旅人');
+      assert.equal(Boolean(campaignState.directorConfig?.boardGameModules?.werewolfExile?.enabled), false);
+    }
+    if (presetId === 'infinite-station' || presetId === 'spire-labyrinth') {
+      assert.equal(campaignState.worldMap?.mapTopology, 'multi-realm');
+      assert.ok((campaignState.worldMap?.realms?.length || 0) >= 3);
+    }
+    assert.ok(campaignState.worldMap && Array.isArray(campaignState.worldMap.locations) && campaignState.worldMap.locations.length >= 12);
     assert.ok(campaignState.worldFramework, `Preset ${presetId} must include bespoke worldFramework`);
     assert.ok(Array.isArray(campaignState.shop?.stock) && campaignState.shop.stock.length >= 6);
     assert.ok(Array.isArray(campaignState.party) && campaignState.party.length >= 2);
@@ -191,6 +329,124 @@ test('2b. All 20 Built-in Standard Campaigns instantiate cleanly inside Android 
     assert.equal(campaignState.blueprint.endings.length, 6);
     assert.ok(!/^结局 \d+$/.test(campaignState.blueprint.endings[0].title), 'Ending title must be preserved');
   }
+
+  // Test Non-Linear World Atlas (fog-open-world), Exploration, Location Actions, Dungeon Invite (生死相依 auto-accept + roll), Multi-POV offscreenNarratives & map_action tool
+  const mapRun = engineMod.launchPresetCampaign('yunjin-wenjian');
+  const ov0 = engineMod.getWorldMapOverviewInApp(mapRun);
+  assert.equal(ov0.mapTopology, 'fog-open-world');
+  assert.ok(ov0.unlockedLocations.length >= 3 && ov0.unlockedLocations.length < ov0.explorationStats.totalCount);
+  const expRes = engineMod.exploreCurrentLocationInApp(mapRun, {}, () => 0.9);
+  assert.equal(expRes.ok, true);
+  const locWithActions = ov0.unlockedLocations.find((l) => Array.isArray(l.actions) && l.actions.length > 0);
+  assert.ok(locWithActions, 'Unlocked locations must expose detailed actions');
+  const actRes = engineMod.performLocationActionInApp(mapRun, { locationId: locWithActions.id, actionId: locWithActions.actions[0].id }, () => 0.8);
+  assert.equal(actRes.ok, true);
+  const restRes = engineMod.restAtHomeInApp(mapRun, { actorId: 'pc' });
+  assert.equal(restRes.ok, true);
+
+  // Dungeon invitation: 生死相依 auto-accept + enterDungeon -> offscreenNarratives for staying-behind heroines
+  const firstAlly = mapRun.party[0];
+  engineMod.assignCharacterTraits(mapRun, firstAlly.id, ['life-and-death-bond']);
+  const dungeonNode = mapRun.worldMap.locations.find((l) => l.zoneType === 'dungeon') || mapRun.worldMap.locations[mapRun.worldMap.locations.length - 1];
+  engineMod.applyWorldMapActionInApp(mapRun, { subAction: 'unlock-location', locationId: dungeonNode.id });
+  const invRes = engineMod.inviteCompanionToDungeonInApp(mapRun, {
+    targetActorId: firstAlly.id,
+    destinationId: dungeonNode.id,
+    approach: 'affinity',
+  });
+  assert.equal(invRes.accepted, true);
+  assert.equal(invRes.autoAccepted, true, '生死相依 companion must auto-accept dungeon invite');
+  const enterRes = engineMod.enterDungeonInApp(mapRun, dungeonNode.id, {}, () => 0.5);
+  assert.equal(enterRes.ok, true);
+  assert.ok(Array.isArray(mapRun.scene.offscreenNarratives) && mapRun.scene.offscreenNarratives.length >= 1, 'Staying-behind companions must produce Multi-POV offscreenNarratives');
+
+  // Test GM `map_action` tool & system prompt World Map injection
+  const regMapTool = engineMod.executeStandaloneGmTool(mapRun, 'trpg_update', {
+    action: 'map_action',
+    subAction: 'register_location',
+    location: { id: 'ai-hidden-pavilion', name: '云津听雨亭', zoneType: 'secret', description: 'AI 动态扩展的新秘境', fogState: 'unlocked', connectedIds: [ov0.currentLocationId] },
+  });
+  assert.equal(regMapTool.mutated, true);
+  const gmPrompt = runnerMod.buildStandaloneGmSystemPrompt(mapRun);
+  assert.ok(gmPrompt.includes('世界地图') || gmPrompt.includes('offscreenNarratives'));
+
+  // Test Multi-Realm Jump on infinite-station
+  const infRun = engineMod.launchPresetCampaign('infinite-station');
+  const secondRealm = infRun.worldMap.realms[1];
+  const realmRes = engineMod.travelToRealmInApp(infRun, { realmId: secondRealm.id, forceUnlock: true });
+  assert.equal(realmRes.ok, true);
+
+  // Test Rename Campaign (immutable id preserved), Scene Rollback, Entry Deletion & Campaign Deletion
+  const run = engineMod.launchPresetCampaign('yunjin-wenjian');
+  const origId = run.campaign.id;
+  const renamed = engineMod.renameStandaloneCampaign(origId, {
+    title: '自定义轻小说测试标题',
+    episode: '第二卷 · 测试篇章',
+  });
+  assert.equal(renamed.campaign.id, origId, 'Rename must preserve immutable campaign.id');
+  assert.equal(renamed.campaign.title, '自定义轻小说测试标题');
+
+  const openingTitle = run.scene.title;
+  engineMod.executeStandaloneGmTool(run, 'trpg_update', {
+    action: 'clue',
+    title: 'B1-13收条',
+    detail: '三年前留下的空剑匣收条',
+  });
+  engineMod.executeStandaloneGmTool(run, 'trpg_update', {
+    action: 'log',
+    kind: 'event',
+    title: '招新插曲',
+    text: '百团招新桌前风起',
+  });
+  const addedLogSeq = run.log[run.log.length - 1].seq;
+  engineMod.recordPlayerChoice(run, { custom: '前往B1-13查看' });
+  engineMod.executeStandaloneGmTool(run, 'trpg_update', {
+    action: 'scene',
+    act: '第二幕',
+    title: '地下室B1-13门口',
+    context: '铁门紧锁。',
+    offscreenNarratives: [
+      { locationName: '旧图书馆', actorNames: ['苏青梧'], activityTag: '暗查档案', narration: '苏青梧正静静翻阅三年前的剑社账册。' },
+    ],
+    choices: ['推门'],
+    choiceContexts: ['查看剑匣'],
+  });
+  engineMod.saveStandaloneCampaign(run);
+  assert.equal(run.scene.title, '地下室B1-13门口');
+  assert.equal(run.scene.offscreenNarratives.length, 1);
+
+  // Delete clue & log entry
+  engineMod.deleteStandaloneEntry(run, { kind: 'clue', title: 'B1-13收条' });
+  assert.equal(run.clues.some((c) => c.title === 'B1-13收条'), false);
+  engineMod.deleteStandaloneEntry(run, { kind: 'log', seq: addedLogSeq });
+  assert.equal(run.log.some((l) => l.seq === addedLogSeq), false);
+  engineMod.saveStandaloneCampaign(run);
+
+  // Rollback scene beat back to opening scene
+  const rb1 = engineMod.rollbackStandaloneScene(run.campaign.id);
+  assert.equal(rb1.ok, true);
+  assert.equal(rb1.state.scene.title, openingTitle);
+
+  // Delete campaign completely
+  const beforeCount = engineMod.listStandaloneCampaigns().length;
+  engineMod.deleteStandaloneCampaign(run.campaign.id);
+  assert.equal(engineMod.listStandaloneCampaigns().length, beforeCount - 1);
+  assert.equal(engineMod.getStandaloneCampaign(run.campaign.id), null);
+
+  // Verify non-destructive upgrade of an existing mid-run《云津问剑录》save
+  const legacyMidRun = engineMod.hydrateCampaignState({
+    revision: 121,
+    campaign: { id: 'yunjin-wenjian', title: '云津问剑录', episode: '第四幕', status: 'playing' },
+    scene: { id: 'act4-warehouse', act: '第四幕', title: '失物仓库 · 檐下', choices: ['推门入库'], choiceContexts: ['继续'] },
+    player: { id: 'pc', name: '沈行舟', hp: 11, maxHp: 14 },
+    party: [{ id: 'wen', name: '温见夏', hp: 12, maxHp: 12 }],
+  });
+  assert.equal(legacyMidRun.revision, 121);
+  assert.equal(legacyMidRun.scene.title, '失物仓库 · 檐下');
+  assert.equal(legacyMidRun.player.hp, 11);
+  assert.equal(legacyMidRun.campaign.title, '开局超豪华 S 级天赋，但怎么我剑谱是空白的？');
+  assert.ok(legacyMidRun.worldFramework, 'Mid-run Yunjin save must gain v2.2 worldFramework non-destructively');
+  assert.ok(legacyMidRun.worldMap && legacyMidRun.worldMap.locations.length >= 12, 'Mid-run Yunjin save must gain 12+ location text world atlas');
 });
 
 test('3. Autonomous Multi-Step AI GM Tool Loop + Manual Visual Roll + Fog-of-War + Resurrection Law + 6-Ending NG+', async () => {
@@ -214,7 +470,7 @@ test('3. Autonomous Multi-Step AI GM Tool Loop + Manual Visual Roll + Fog-of-War
   const mockFetch = async (_url, init) => {
     callIndex += 1;
     const reqBody = JSON.parse(init.body);
-    assert.equal(reqBody.model, 'deepseek-chat');
+    assert.equal(reqBody.model, 'deepseek-v4.1-flash-1214');
     assert.deepEqual(reqBody.thinking, { type: 'disabled' });
 
     let sseFrames = [];
@@ -375,8 +631,8 @@ test('3. Autonomous Multi-Step AI GM Tool Loop + Manual Visual Roll + Fog-of-War
     llmConfig: {
       providerId: 'deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
-      apiKey: 'sk-test-key',
-      model: 'deepseek-reasoner',
+      apiKey: 'mock-key-1',
+      model: 'deepseek-v4.1-flash-1214',
       disableThinking: true,
     },
     fetchImpl: mockFetch,
@@ -427,8 +683,8 @@ test('3. Autonomous Multi-Step AI GM Tool Loop + Manual Visual Roll + Fog-of-War
     llmConfig: {
       providerId: 'deepseek',
       baseUrl: 'https://api.deepseek.com/v1',
-      apiKey: 'sk-test-key',
-      model: 'deepseek-chat',
+      apiKey: 'mock-key-1',
+      model: 'deepseek-v4.1-flash-1214',
       disableThinking: true,
     },
     fetchImpl: mockFetch,
@@ -458,21 +714,140 @@ test('3. Autonomous Multi-Step AI GM Tool Loop + Manual Visual Roll + Fog-of-War
   engineMod.resetRunKeepEndings(state);
   assert.ok(state.blueprint.unlockedEndings.includes('true'), 'Unlocked endings must persist into NG+');
   assert.equal(state.campaign.status, 'playing');
+
+  // Test #54 Duration Modes (short-sprint Leaderboard & endless-chapters) + #56 Per-Character Gated Shop
+  state.directorConfig.duration.mode = 'short-sprint';
+  state.directorConfig.duration.targetNodes = 2;
+  state.directorConfig.duration.currentNode = 1;
+  const adv1 = engineMod.advanceStandaloneStageOrChapter(state);
+  assert.equal(adv1.finishedSprint, false);
+  const adv2 = engineMod.advanceStandaloneStageOrChapter(state);
+  assert.equal(adv2.finishedSprint, true);
+  assert.ok(adv2.scoreboard && adv2.scoreboard.rankings.length >= 1);
+  assert.equal(adv2.scoreboard.rankings[0].rank, 1);
+
+  state.directorConfig.shopRules.cooldownTurns = 4;
+  state.characterShops.pc.turnsSinceRefresh = 1;
+  state.characterShops.pc.cardRefreshCharges = 0;
+  assert.throws(() => engineMod.refreshCharacterPersonalShop(state, { actorId: 'pc', trigger: 'cooldown-gold' }));
+  engineMod.grantCardRefreshChargeOnDraw(state, 'pc');
+  assert.equal(engineMod.getCharacterShopEligibility(state, 'pc').cardRefreshCharges, 1);
+  engineMod.refreshCharacterPersonalShop(state, { actorId: 'pc', trigger: 'card-charge' });
+  assert.equal(engineMod.getCharacterShopEligibility(state, 'pc').cardRefreshCharges, 0);
+
+  // Test #60 squad_split + deception + verifyCompanionSheetInApp exposing hidden contraband
+  engineMod.executeStandaloneGmTool(state, 'trpg_update', {
+    action: 'squad_split',
+    subAction: 'split',
+    reason: '水密门突然落下将小队一分为二',
+    groups: [
+      { id: 'g1', name: '前舱组', location: '声呐室', memberIds: ['pc'], isPlayerGroup: true },
+      { id: 'g2', name: '轮机舱组', location: '轮机室', memberIds: [state.party[0].id], isPlayerGroup: false },
+    ],
+  });
+  assert.equal(state.squadTopology.mode, 'split-squads');
+  assert.equal(state.squadTopology.groups.length, 2);
+
+  engineMod.executeStandaloneGmTool(state, 'trpg_update', {
+    action: 'deception',
+    actor: '林汐',
+    subAction: 'set',
+    deceptionDc: 10,
+    hiddenItems: ['零号艇密室钥匙'],
+    plantedFakeItems: ['普通扳手'],
+  });
+  const verifyRes = engineMod.verifyCompanionSheetInApp(
+    state,
+    { actorId: state.party[0].id, aspect: 'items', skillId: 'perception' },
+    () => 0.95,
+  );
+  assert.equal(verifyRes.ok, true);
+  assert.equal(verifyRes.verdict, 'deception_exposed');
+
+  // Test #63 & #65: 3,990+ Special Traits (生死相依), 12 Hot-Swappable Board-Game Modules, AI register_event & Poker Duel Check
+  assert.ok(engineMod.getTotalTraitsCount() >= 3990, 'Must expose >= 3990 unique character traits');
+  const traitSearch = engineMod.searchCharacterTraits({ query: '生死相依' });
+  assert.ok(traitSearch.items.some((t) => t.id === 'life-and-death-bond'));
+  engineMod.assignCharacterTraits(state, state.party[0].id, ['life-and-death-bond']);
+  assert.equal(state.party[0].relationship.trust, 100);
+  const eff = engineMod.getActorTraitEffectsInApp(state.party[0]);
+  assert.equal(eff.bypassTrustLock, true);
+  assert.equal(eff.immuneToBetrayal, true);
+
+  assert.equal(engineMod.listBoardGameModulesInApp().length, 12, 'Must expose all 12 hot-swappable board-game modules');
+  engineMod.toggleBoardGameModuleInApp(state, 'werewolfExile', true);
+  assert.equal(state.directorConfig.boardGameModules.werewolfExile.enabled, true);
+  engineMod.toggleBoardGameModuleInApp(state, 'werewolfExile', false);
+  assert.equal(state.directorConfig.boardGameModules.werewolfExile.enabled, false);
+
+  const regEv = engineMod.executeStandaloneGmTool(state, 'trpg_update', {
+    action: 'register_event',
+    category: 'twist',
+    title: '海底古老时钟鸣响',
+    hook: '深渊回荡着十二下悠长钟声',
+  });
+  assert.equal(regEv.mutated, true);
+
+  const duel = engineMod.resolvePokerDuelCheckInApp(state, { handSize: 5, actorId: 'pc' });
+  assert.ok(duel && duel.playerHand && duel.opponentHand);
 });
 
-test('4. Dual-Mode Remote Mega-Engine & Multiplayer Client (`mp-client.js`) syncs over HTTP', async () => {
+test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`) & Multiplayer Sync', async () => {
   const mpMod = await import('../apps/android/app/src/main/assets/mp-client.js');
 
   let storedState = { campaign: { id: 'mp-1', title: '联机测试团' }, revision: 1, scene: { title: '酒馆', choices: ['推门'] } };
   let pushedByMobileHost = false;
+  let serverOnline = true;
+  let backupCreated = '';
 
   const mockHub = http.createServer((req, res) => {
+    if (!serverOnline) {
+      res.statusCode = 503;
+      res.end(JSON.stringify({ ok: false, message: 'Service Unavailable' }));
+      return;
+    }
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       if (req.url === '/api/health') {
-        res.end(JSON.stringify({ ok: true, service: 'dsh-trpg-server', version: '2.0.0' }));
+        res.end(JSON.stringify({ ok: true, service: 'dsh-trpg-server', version: '2.1.0' }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/sync/handshake') {
+        const parsed = JSON.parse(body || '{}');
+        const c = (parsed.campaigns || [])[0];
+        if (c && c.localOfflineDirty) {
+          backupCreated = `ARK200-${c.campaignId}-pre-resync-rev${storedState.revision}.json`;
+          storedState = c.state;
+          res.end(JSON.stringify({
+            ok: true,
+            activeRoomCode: 'ARK200',
+            results: [{
+              campaignId: c.campaignId,
+              roomCode: 'ARK200',
+              playerToken: 'tok-host-1',
+              action: 'backed_up_server_and_adopted_client',
+              backupFile: backupCreated,
+              previousServerRevision: 1,
+              revision: storedState.revision,
+              state: storedState,
+            }],
+          }));
+          return;
+        }
+        res.end(JSON.stringify({
+          ok: true,
+          activeRoomCode: 'ARK200',
+          results: [{
+            campaignId: c?.campaignId || 'mp-1',
+            roomCode: 'ARK200',
+            playerToken: 'tok-host-1',
+            action: 'uploaded_new',
+            revision: storedState.revision,
+            state: storedState,
+          }],
+        }));
         return;
       }
       if (req.method === 'POST' && req.url === '/api/rooms') {
@@ -518,9 +893,42 @@ test('4. Dual-Mode Remote Mega-Engine & Multiplayer Client (`mp-client.js`) sync
   const port = mockHub.address().port;
 
   try {
-    const client = mpMod.createMultiplayerClient();
+    let offlineStateForResync = { ...storedState, revision: 1 };
+    let localDirty = false;
+    const client = mpMod.createMultiplayerClient({
+      getLocalHandshakePayload() {
+        return {
+          activeCampaignId: 'mp-1',
+          campaigns: [{
+            campaignId: 'mp-1',
+            roomCode: 'ARK200',
+            revision: offlineStateForResync.revision,
+            localOfflineDirty: localDirty,
+            state: offlineStateForResync,
+          }],
+        };
+      },
+    });
     const health = await client.testAndConnect(`127.0.0.1:${port}`, '手机房主');
-    assert.equal(health.version, '2.0.0');
+    assert.equal(health.version, '2.1.0');
+    assert.equal(client.getSnapshot().hybridMode, 'cloud-hosted');
+
+    // Simulate network drop -> client automatically enters offline-detached mode!
+    serverOnline = false;
+    await assert.rejects(() => client.submitAction({ revision: 1, indexes: [0], texts: ['推门'] }));
+    assert.equal(client.getSnapshot().hybridMode, 'offline-detached');
+
+    // Advance locally while offline
+    offlineStateForResync = { ...storedState, revision: 5, scene: { title: '离线推进的新幕', choices: ['继续'] } };
+    localDirty = true;
+
+    // Server comes back -> reconnect triggers backup + adopts client's rev 5!
+    serverOnline = true;
+    const resynced = await client.reconnectAndSyncNow();
+    assert.equal(resynced.activeResult.action, 'backed_up_server_and_adopted_client');
+    assert.ok(backupCreated.includes('pre-resync'));
+    assert.equal(storedState.revision, 5);
+    assert.equal(client.getSnapshot().hybridMode, 'cloud-hosted');
 
     const created = await client.createRoom({
       campaignState: storedState,
@@ -529,9 +937,9 @@ test('4. Dual-Mode Remote Mega-Engine & Multiplayer Client (`mp-client.js`) sync
     assert.equal(created.roomCode, 'ARK200');
     assert.equal(client.getSnapshot().isHost, true);
 
-    await client.pushAuthoritativeState({ ...storedState, revision: 2 }, 'mobile-host-gm');
+    await client.pushAuthoritativeState({ ...storedState, revision: 6 }, 'mobile-host-gm');
     assert.equal(pushedByMobileHost, true);
-    assert.equal(storedState.revision, 2);
+    assert.equal(storedState.revision, 6);
 
     const batchPrompt = mpMod.formatMultiplayerBatchPrompt({
       roomCode: 'ARK200',
@@ -547,7 +955,7 @@ test('4. Dual-Mode Remote Mega-Engine & Multiplayer Client (`mp-client.js`) sync
 });
 
 test('5. Signed Release APK artifact & clean repository hygiene check', () => {
-  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.0.0.apk');
+  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.2.0.apk');
   assert.ok(fs.existsSync(apkPath), `Signed APK must exist at ${apkPath}`);
   const apkBuf = fs.readFileSync(apkPath);
   assert.ok(apkBuf.length > 50_000, `APK size (${apkBuf.length}) must be substantial`);
@@ -574,6 +982,8 @@ test('5. Signed Release APK artifact & clean repository hygiene check', () => {
       'assets/systems/director-config.js',
       'assets/systems/items-economy-skills.js',
       'assets/systems/world-presets.js',
+      'assets/systems/traits-werewolf.js',
+      'assets/systems/world-map.js',
     ]) {
       assert.ok(listing.includes(required), `APK missing entry: ${required}`);
     }

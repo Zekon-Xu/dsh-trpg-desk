@@ -120,11 +120,47 @@ export const RARITY_META = {
 };
 
 export const ITEM_CATEGORY_META = {
-  consumable: { id: 'consumable', label: '补给消耗品', desc: '即用型恢复药剂、战术投掷物、搜救信标与一次性增益补给' },
+  consumable: { id: 'consumable', label: '补给消耗品', desc: '即用型恢复药剂、战术投掷物、刷新信物、搜救信标与一次性增益补给' },
   equipment: { id: 'equipment', label: '武器防具装备', desc: '穿戴后常驻提供对应技能检定加成的兵器、护甲与奇巧工具' },
   skillbook: { id: 'skillbook', label: '技能秘籍书', desc: '研读后直接提升对应技能等级或获得自由技能点' },
   mystery_pack: { id: 'mystery_pack', label: '随机盲盒卡包', desc: '购买即开包抽取奇物卡、能力卡、身份契约或宿命扑克' },
 };
+
+export const SHOP_CONDITION_TRIGGERS = ['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up'];
+
+export const DEFAULT_SHOP_RULES = Object.freeze({
+  perCharacterShops: true,
+  cooldownTurns: 4,
+  autoRefreshEveryDays: 3,
+  refreshOnCardGain: true,
+  refreshByItemOrCondition: true,
+  conditionTriggers: Object.freeze(['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up']),
+  allowGoldRefreshAfterCooldown: true,
+});
+
+export function normalizeShopRules(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawTriggers = Array.isArray(src.conditionTriggers)
+    ? src.conditionTriggers.filter((t) => SHOP_CONDITION_TRIGGERS.includes(t))
+    : SHOP_CONDITION_TRIGGERS.slice();
+  return {
+    perCharacterShops: typeof src.perCharacterShops === 'boolean' ? src.perCharacterShops : true,
+    cooldownTurns: Number.isFinite(Number(src.cooldownTurns)) ? clamp(Math.trunc(Number(src.cooldownTurns)), 0, 30) : 4,
+    autoRefreshEveryDays: Number.isFinite(Number(src.autoRefreshEveryDays))
+      ? clamp(Math.trunc(Number(src.autoRefreshEveryDays)), 0, 30)
+      : 3,
+    refreshOnCardGain: typeof src.refreshOnCardGain === 'boolean' ? src.refreshOnCardGain : true,
+    refreshByItemOrCondition: typeof src.refreshByItemOrCondition === 'boolean' ? src.refreshByItemOrCondition : true,
+    conditionTriggers: rawTriggers,
+    allowGoldRefreshAfterCooldown: typeof src.allowGoldRefreshAfterCooldown === 'boolean'
+      ? src.allowGoldRefreshAfterCooldown
+      : true,
+  };
+}
+
+function getEffectiveShopRules(state) {
+  return normalizeShopRules(state && state.directorConfig && state.directorConfig.shopRules);
+}
 
 /* -------------------------------------------------------------------------- */
 /* 2. 6 大系 18 项具体通用技能树定义（支持 worldFramework 动态覆盖）              */
@@ -184,7 +220,8 @@ export const SKILL_CATALOG = [
     name: '侦查感知',
     category: 'investigation',
     categoryLabel: '调查洞察',
-    description: '搜索现场细节、察觉伏击暗哨、捕捉微弱声光异动。',
+    canVerifySheet: true,
+    description: '搜索现场细节、察觉伏击暗哨、捕捉微弱声光异动与人物微表情破绽。',
     keywords: ['侦查', '感知', '观察', '搜索', '察觉', '警戒', '聆听', '搜寻', '眼力', '审视'],
     milestones: {
       3: '微迹捕捉：自动识破常规暗门、脚印与浅层埋伏征兆',
@@ -196,6 +233,7 @@ export const SKILL_CATALOG = [
     name: '学识秘闻',
     category: 'investigation',
     categoryLabel: '调查洞察',
+    canVerifySheet: true,
     description: '历史典籍、民俗禁忌、异界法则与前沿科学常识。',
     keywords: ['学识', '秘闻', '历史', '知识', '古籍', '典籍', '考据', '民俗', '文献', '辨识'],
     milestones: {
@@ -208,7 +246,8 @@ export const SKILL_CATALOG = [
     name: '逻辑推理',
     category: 'investigation',
     categoryLabel: '调查洞察',
-    description: '串联矛盾证词、还原案发时间线与识破布局陷阱。',
+    canVerifySheet: true,
+    description: '串联矛盾证词、还原案发时间线、测谎识破伪装与布局陷阱。',
     keywords: ['逻辑', '推理', '分析', '推演', '破案', '判断', '解谜', '线索', '时间线', '洞察'],
     milestones: {
       3: '抽丝剥茧：将两条关联线索拼接时可推导出隐藏支线方向',
@@ -298,7 +337,8 @@ export const SKILL_CATALOG = [
     name: '超凡灵能',
     category: 'arcane_tech',
     categoryLabel: '超凡科技',
-    description: '法术仪式、灵力操控、异能觉醒与超自然共鸣。',
+    canVerifySheet: true,
+    description: '法术仪式、灵力操控、灵视读心术与超自然共鸣。',
     keywords: ['超凡', '灵能', '法术', '奥术', '魔法', '阵法', '仪式', '内力', '真气', '异能', '施法'],
     milestones: {
       3: '灵脉共鸣：敏锐感知超自然波动，施展秘术更稳健',
@@ -322,7 +362,8 @@ export const SKILL_CATALOG = [
     name: '心智壁垒',
     category: 'arcane_tech',
     categoryLabel: '超凡科技',
-    description: '抵御精神污染、恐惧幻觉、催眠魅惑与绝境崩溃。',
+    canVerifySheet: true,
+    description: '抵御精神污染、恐惧幻觉、催眠魅惑并反制心智欺瞒。',
     keywords: ['心智', '壁垒', '意志', '理智', '精神', '定力', '抵抗', '抗压', '清醒', '冥想'],
     milestones: {
       3: '心如止水：面对惊悚异象与魅惑低语时稳固心神',
@@ -348,7 +389,8 @@ export const SKILL_CATALOG = [
     name: '鉴宝交易',
     category: 'survival_luck',
     categoryLabel: '生存气运',
-    description: '辨别奇物真伪、看穿诅咒代价、黑市议价与搜刮战利品。',
+    canVerifySheet: true,
+    description: '辨别奇物真伪、搜身验物识破藏私、看穿诅咒代价与黑市议价。',
     keywords: ['鉴宝', '交易', '鉴定', '讨价', '议价', '商贸', '估价', '搜刮', '寻宝'],
     milestones: {
       3: '慧眼识珠：商店购物额外享受 9 折议价优惠，并可看穿伪劣陷阱',
@@ -518,6 +560,18 @@ export const ITEM_CATALOG = [
     targetSkills: ['defense', 'stealth'],
     effect: { hpDelta: 5, grantTag: '替身护佑', nextRollBonus: 2 },
     effectText: '恢复 5 点生命，附加「替身护佑」标记并使下次检定 +2。',
+  },
+  {
+    tplId: 'cons-refresh-voucher',
+    name: '行商刷新令',
+    category: 'consumable',
+    rarity: 'rare',
+    price: 35,
+    consumable: true,
+    rollBonus: 0,
+    targetSkills: ['appraisal'],
+    effect: { grantShopRefreshCharge: 1 },
+    effectText: '黑市引路信物：立即为指定角色专属商店解锁 1 次免冷却补货刷新机会（或直接作为刷新券消耗）！',
   },
   {
     tplId: 'cons-rescue-flare',
@@ -1614,16 +1668,23 @@ export function getEffectiveSkillCatalog(state) {
       categories.push({ id: catId, label: catLabel });
     }
     const rawMilestones = rawSk.milestones && typeof rawSk.milestones === 'object' ? rawSk.milestones : {};
+    const descText = typeof rawSk.description === 'string' ? rawSk.description : (rawSk.desc || '');
+    const kws = Array.isArray(rawSk.keywords) && rawSk.keywords.length
+      ? rawSk.keywords.map(String)
+      : [name, ...(name.match(/[\u4e00-\u9fa5]{2}/g) || [])];
+    const verifyRegex = /侦查|感知|洞察|推理|审讯|读心|灵视|测谎|微表情|识破|验物|鉴宝|望气|观势|搜查|识微|心理学|共情|剖析|逻辑|溯源|辨伪/;
+    const canVerifySheet = typeof rawSk.canVerifySheet === 'boolean'
+      ? rawSk.canVerifySheet
+      : verifyRegex.test(`${name} ${descText} ${kws.join(' ')}`);
     skills.push({
       id,
       name,
       category: catId,
       categoryLabel: catLabel,
       attrKey: rawSk.attrKey || '',
-      description: typeof rawSk.description === 'string' ? rawSk.description : (rawSk.desc || ''),
-      keywords: Array.isArray(rawSk.keywords) && rawSk.keywords.length
-        ? rawSk.keywords.map(String)
-        : [name, ...(name.match(/[\u4e00-\u9fa5]{2}/g) || [])],
+      canVerifySheet,
+      description: descText,
+      keywords: kws,
       milestones: {
         3: rawMilestones[3] || rawSk.milestone3 || `专精突破：${name}检定展现老练造诣并解锁进阶技巧`,
         5: rawMilestones[5] || rawSk.milestone5 || `宗师圆满：${name}臻至化境，大成功触发额外压制或奇效`,
@@ -2022,6 +2083,7 @@ function buildSkillTreeForState(state, rawTree) {
       name: def.name,
       category: def.category,
       categoryLabel: def.categoryLabel,
+      canVerifySheet: Boolean(def.canVerifySheet),
       description: def.description || '',
       level,
       maxLevel: 5,
@@ -2063,7 +2125,72 @@ function buildFreshPokerState(rng = defaultRng) {
   };
 }
 
-function pickShopStock(state, tier = 1, count = 8, rng = defaultRng) {
+function inferOwnerShopMeta(actor, isProtagonist, skillsCatalog) {
+  const name = (actor && actor.name) ? String(actor.name).trim() : (isProtagonist ? '主角' : '同行伙伴');
+  const roleBlob = [
+    actor && actor.role,
+    actor && actor.publicRole,
+    actor && actor.path,
+    actor && actor.school,
+    ...(Array.isArray(actor && actor.skills) ? actor.skills : []),
+    ...(Array.isArray(actor && actor.tags) ? actor.tags : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const specialtySet = new Set();
+  for (const sk of skillsCatalog || []) {
+    if (!sk) continue;
+    if (roleBlob.includes(String(sk.id).toLowerCase()) || roleBlob.includes(String(sk.name).toLowerCase())) {
+      specialtySet.add(sk.id);
+      continue;
+    }
+    for (const kw of sk.keywords || []) {
+      if (kw && roleBlob.includes(String(kw).toLowerCase())) {
+        specialtySet.add(sk.id);
+        break;
+      }
+    }
+  }
+
+  let shopSuffix = '的专属货架';
+  let shopIcon = isProtagonist ? '🧑' : '🎒';
+  let domainKeywords = [];
+
+  if (/剑|刀|武|战|搏|狙|枪|猎|护卫/.test(roleBlob)) {
+    shopSuffix = /枪|狙/.test(roleBlob) ? '的战术军械台' : '的剑匣兵铺';
+    shopIcon = /枪|狙/.test(roleBlob) ? '🎯' : '⚔️';
+    domainKeywords = ['剑', '刃', '兵', '铳', '甲', '战斗', '格斗', '弹道', '护'];
+  } else if (/医|药|丹|疗|厨|料理|食/.test(roleBlob)) {
+    shopSuffix = /厨|料理/.test(roleBlob) ? '的深夜料理铺' : '的药庐暗柜';
+    shopIcon = /厨|料理/.test(roleBlob) ? '🍲' : '💉';
+    domainKeywords = ['药', '疗', '医', '生命', '圣水', '针', '餐', '丹', '散'];
+  } else if (/阵|符|法|术|灵|奥|学|律|策|调查|推理/.test(roleBlob)) {
+    shopSuffix = /律|策|调查/.test(roleBlob) ? '的情报书斋' : '的奇门阵算行';
+    shopIcon = /律|策|调查/.test(roleBlob) ? '📐' : '🔮';
+    domainKeywords = ['符', '灵', '奥术', '推理', '秘', '镜', '手札', '残卷'];
+  } else if (/黑客|机械|工|义体|飞艇|锁|潜/.test(roleBlob)) {
+    shopSuffix = '的改装暗铺';
+    shopIcon = '🔧';
+    domainKeywords = ['黑客', '芯片', '工具', '机关', '迷彩', '烟雾', '量子'];
+  } else if (/商|掮客|赌|歌|画|艺/.test(roleBlob)) {
+    shopSuffix = '的私藏奇珍屋';
+    shopIcon = '✨';
+    domainKeywords = ['盲盒', '福袋', '交涉', '翡翠', '幸运', '契约'];
+  }
+
+  return {
+    ownerName: name,
+    ownerRole: (actor && (actor.publicRole || actor.role)) || (isProtagonist ? '主角' : '同伴'),
+    shopTitle: `${name}${shopSuffix}`,
+    shopIcon,
+    specialtySkills: Array.from(specialtySet),
+    domainKeywords,
+  };
+}
+
+function pickShopStock(state, tier = 1, count = 8, rng = defaultRng, ownerOptions = {}) {
   const catalog = getEffectiveItemCatalog(state);
   const wf = state && state.worldFramework && typeof state.worldFramework === 'object' ? state.worldFramework : null;
   const bespokeList = wf && (
@@ -2077,6 +2204,10 @@ function pickShopStock(state, tier = 1, count = 8, rng = defaultRng) {
       : [],
   );
 
+  const actorPrefix = ownerOptions.actorId ? `${ownerOptions.actorId}-` : '';
+  const specialtySkills = new Set(Array.isArray(ownerOptions.specialtySkills) ? ownerOptions.specialtySkills : []);
+  const domainKeywords = Array.isArray(ownerOptions.domainKeywords) ? ownerOptions.domainKeywords : [];
+
   const consumables = catalog.filter((i) => i.category === 'consumable');
   const equipments = catalog.filter((i) => i.category === 'equipment');
   const books = catalog.filter((i) => i.category === 'skillbook');
@@ -2084,7 +2215,14 @@ function pickShopStock(state, tier = 1, count = 8, rng = defaultRng) {
 
   const weightFor = (item) => {
     let base = (RARITY_META[item.rarity] && RARITY_META[item.rarity].shopWeight) || 10;
-    if (bespokeIds.has(item.tplId)) base *= 3.0; // 优先上架该世界观定制特色货品
+    if (bespokeIds.has(item.tplId)) base *= 3.0;
+    const itemTargets = Array.isArray(item.targetSkills) ? item.targetSkills : [];
+    if (itemTargets.some((sk) => specialtySkills.has(sk))) {
+      base *= 3.6;
+    } else if (domainKeywords.length > 0) {
+      const text = `${item.name} ${item.effectText || ''}`;
+      if (domainKeywords.some((kw) => text.includes(kw))) base *= 2.6;
+    }
     if (tier >= 3 && (item.rarity === 'epic' || item.rarity === 'legendary')) return base * 2.2;
     if (tier === 2 && item.rarity === 'rare') return base * 1.5;
     if (tier <= 1 && item.rarity === 'legendary') return base * 0.5;
@@ -2120,7 +2258,8 @@ function pickShopStock(state, tier = 1, count = 8, rng = defaultRng) {
   }
 
   return chosen.map((tpl, idx) => ({
-    stockId: `shop-${tpl.tplId}-${idx + 1}`,
+    stockId: `shop-${actorPrefix}${tpl.tplId}-${idx + 1}`,
+    ownerActorId: ownerOptions.actorId || 'pc',
     tplId: tpl.tplId,
     name: tpl.name,
     category: tpl.category,
@@ -2135,6 +2274,323 @@ function pickShopStock(state, tier = 1, count = 8, rng = defaultRng) {
     effectText: tpl.effectText || '',
     consumable: Boolean(tpl.consumable),
   }));
+}
+
+function listShopOwners(state) {
+  const owners = [];
+  const pcId = (state.player && state.player.id) ? String(state.player.id) : 'pc';
+  owners.push({ actorId: pcId, actor: state.player || { id: pcId, name: '主角' }, isProtagonist: true });
+  if (Array.isArray(state.party)) {
+    for (let i = 0; i < state.party.length; i += 1) {
+      const m = state.party[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.faction === 'hostile' || m.lifeStatus === 'turned_hostile') continue;
+      const aid = m.id ? String(m.id) : `ally-${i + 1}`;
+      if (!owners.some((o) => o.actorId === aid)) {
+        owners.push({ actorId: aid, actor: m, isProtagonist: false });
+      }
+    }
+  }
+  return owners;
+}
+
+function resolveShopActorId(state, requestedActorId) {
+  const shops = state && state.characterShops && typeof state.characterShops === 'object' ? state.characterShops : {};
+  const pcId = (state && state.player && state.player.id) ? String(state.player.id) : 'pc';
+  if (!requestedActorId || requestedActorId === 'pc' || requestedActorId === 'player' || requestedActorId === '主角') {
+    return shops[pcId] ? pcId : (Object.keys(shops)[0] || 'pc');
+  }
+  const req = String(requestedActorId).trim();
+  if (shops[req]) return req;
+  const lower = req.toLowerCase();
+  for (const [key, entry] of Object.entries(shops)) {
+    if (key.toLowerCase() === lower || String((entry && entry.ownerName) || '').toLowerCase() === lower) {
+      return key;
+    }
+  }
+  return shops[pcId] ? pcId : req;
+}
+
+export function ensureCharacterShops(state, rng = defaultRng) {
+  if (!state || typeof state !== 'object') {
+    throw new Error('state 必须是合法存档对象。');
+  }
+  state.worldDay = Number.isFinite(Number(state.worldDay)) ? Math.max(1, Math.trunc(Number(state.worldDay))) : 1;
+  const allowDeadRevive = isDeadRevivalAllowed(state);
+  const { skills } = getEffectiveSkillCatalog(state);
+  const rules = getEffectiveShopRules(state);
+
+  const rawShop = state.shop && typeof state.shop === 'object' ? state.shop : {};
+  const baseTier = Number.isFinite(Number(rawShop.tier)) ? clamp(Math.trunc(Number(rawShop.tier)), 1, 5) : 1;
+  const baseRefreshCost = Number.isFinite(Number(rawShop.refreshCost)) ? Math.max(0, Math.trunc(Number(rawShop.refreshCost))) : 15;
+
+  if (!state.characterShops || typeof state.characterShops !== 'object' || Array.isArray(state.characterShops)) {
+    state.characterShops = {};
+  }
+
+  const owners = listShopOwners(state);
+  const validIds = new Set(owners.map((o) => o.actorId));
+
+  for (const { actorId, actor, isProtagonist } of owners) {
+    const prev = state.characterShops[actorId] && typeof state.characterShops[actorId] === 'object'
+      ? state.characterShops[actorId]
+      : (isProtagonist ? rawShop : {});
+    // 若调用方直接覆写了 state.shop.stock（单测或旧逻辑），主角货架同步采用最新 stock
+    const rawStockSource = (isProtagonist && rawShop !== prev && Array.isArray(rawShop.stock) && rawShop.stock.length > 0)
+      ? rawShop.stock
+      : prev.stock;
+
+    const meta = inferOwnerShopMeta(actor, isProtagonist, skills);
+    const tier = Number.isFinite(Number(prev.tier)) ? clamp(Math.trunc(Number(prev.tier)), 1, 5) : baseTier;
+    const refreshCost = Number.isFinite(Number(prev.refreshCost)) ? Math.max(0, Math.trunc(Number(prev.refreshCost))) : baseRefreshCost;
+    const existingStock = Array.isArray(rawStockSource)
+      ? rawStockSource.filter((s) => allowDeadRevive || s.tplId !== 'cons-soul-return-elixir')
+      : [];
+
+    const cardCharges = Number.isFinite(Number(prev.cardRefreshCharges))
+      ? Math.max(0, Math.trunc(Number(prev.cardRefreshCharges)))
+      : 0;
+    const condCharges = Number.isFinite(Number(prev.conditionRefreshCharges))
+      ? Math.max(0, Math.trunc(Number(prev.conditionRefreshCharges)))
+      : 0;
+    const voucherCharges = Number.isFinite(Number(prev.voucherRefreshCharges))
+      ? Math.max(0, Math.trunc(Number(prev.voucherRefreshCharges)))
+      : 0;
+    const turnsSinceRefresh = Number.isFinite(Number(prev.turnsSinceRefresh))
+      ? Math.max(0, Math.trunc(Number(prev.turnsSinceRefresh)))
+      : 0;
+    const lastRefreshedDay = Number.isFinite(Number(prev.lastRefreshedDay))
+      ? Math.max(1, Math.trunc(Number(prev.lastRefreshedDay)))
+      : state.worldDay;
+
+    const nextShopObj = {
+      actorId,
+      isProtagonist,
+      ownerName: meta.ownerName,
+      ownerRole: meta.ownerRole,
+      ownerLifeStatus: (actor && actor.lifeStatus) || 'active',
+      shopTitle: typeof prev.shopTitle === 'string' && prev.shopTitle.trim() && prev._customTitle
+        ? prev.shopTitle.trim()
+        : meta.shopTitle,
+      shopIcon: meta.shopIcon,
+      specialtySkills: meta.specialtySkills,
+      domainKeywords: meta.domainKeywords,
+      tier,
+      refreshCost,
+      turnsSinceRefresh,
+      lastRefreshedDay,
+      lastRefreshedAt: typeof prev.lastRefreshedAt === 'string' && prev.lastRefreshedAt ? prev.lastRefreshedAt : nowIso(),
+      cardRefreshCharges: cardCharges,
+      conditionRefreshCharges: condCharges,
+      voucherRefreshCharges: voucherCharges,
+      cardRefreshReady: Boolean(rules.refreshOnCardGain && cardCharges > 0),
+      conditionRefreshReady: Boolean(rules.refreshByItemOrCondition && condCharges > 0),
+      dayCycleReady: Boolean(rules.autoRefreshEveryDays > 0 && (state.worldDay - lastRefreshedDay) >= rules.autoRefreshEveryDays),
+      stock: existingStock.length > 0
+        ? existingStock
+        : pickShopStock(state, tier, 8, rng, {
+            actorId,
+            specialtySkills: meta.specialtySkills,
+            domainKeywords: meta.domainKeywords,
+          }),
+    };
+    if (state.characterShops[actorId] && typeof state.characterShops[actorId] === 'object') {
+      Object.assign(state.characterShops[actorId], nextShopObj);
+    } else {
+      state.characterShops[actorId] = nextShopObj;
+    }
+  }
+
+  for (const existingKey of Object.keys(state.characterShops)) {
+    if (!validIds.has(existingKey) && state.characterShops[existingKey]?.ownerLifeStatus === 'turned_hostile') {
+      delete state.characterShops[existingKey];
+    }
+  }
+
+  const pcId = owners[0] ? owners[0].actorId : 'pc';
+  const activeId = (typeof state.activeShopActorId === 'string' && state.characterShops[state.activeShopActorId])
+    ? state.activeShopActorId
+    : pcId;
+  state.activeShopActorId = activeId;
+
+  const primaryShop = state.characterShops[activeId] || state.characterShops[pcId];
+  if (primaryShop) {
+    state.shop = primaryShop;
+  }
+
+  return state.characterShops;
+}
+
+export function setActiveCharacterShop(state, actorId, rng = defaultRng) {
+  ensureRichSystems(state, rng);
+  const resolved = resolveShopActorId(state, actorId);
+  if (!state.characterShops[resolved]) {
+    const err = new Error(`找不到角色「${String(actorId)}」的专属商店。`);
+    err.code = 'CHARACTER_SHOP_NOT_FOUND';
+    throw err;
+  }
+  state.activeShopActorId = resolved;
+  state.shop = state.characterShops[resolved];
+  return {
+    activeShopActorId: resolved,
+    shop: state.shop,
+    eligibility: checkShopRefreshEligibility(state, resolved),
+  };
+}
+
+export function advanceWorldDay(state, days = 1, options = {}, rng = defaultRng) {
+  ensureRichSystems(state, rng);
+  const delta = Math.max(0, Math.trunc(Number(days) || 0));
+  state.worldDay = Math.max(1, (Number(state.worldDay) || 1) + delta);
+  const rules = getEffectiveShopRules(state);
+  const restockedActors = [];
+
+  for (const [aid, cShop] of Object.entries(state.characterShops || {})) {
+    if (!cShop) continue;
+    const due = rules.autoRefreshEveryDays > 0
+      && (state.worldDay - (cShop.lastRefreshedDay || 1)) >= rules.autoRefreshEveryDays;
+    cShop.dayCycleReady = due;
+    if (due && options.autoRestock === true) {
+      refreshShop(state, { actorId: aid, trigger: 'day-cycle' }, rng);
+      restockedActors.push(aid);
+    }
+  }
+  return {
+    worldDay: state.worldDay,
+    restockedActors,
+  };
+}
+
+export function grantShopCardRefreshCharge(state, actorId, charges = 1) {
+  if (!state || typeof state !== 'object') return null;
+  ensureCharacterShops(state);
+  const rules = getEffectiveShopRules(state);
+  if (!rules.refreshOnCardGain) return null;
+  const resolved = resolveShopActorId(state, actorId || state.activeShopActorId || 'pc');
+  const cShop = state.characterShops[resolved];
+  if (!cShop) return null;
+  const add = Math.max(1, Math.trunc(Number(charges) || 1));
+  cShop.cardRefreshCharges = (Number(cShop.cardRefreshCharges) || 0) + add;
+  cShop.cardRefreshReady = true;
+  return { actorId: resolved, cardRefreshCharges: cShop.cardRefreshCharges };
+}
+
+export function grantShopConditionRefresh(state, conditionType, actorId) {
+  if (!state || typeof state !== 'object') return [];
+  ensureCharacterShops(state);
+  const rules = getEffectiveShopRules(state);
+  if (!rules.refreshByItemOrCondition) return [];
+  if (conditionType && !rules.conditionTriggers.includes(conditionType)) return [];
+
+  const targetIds = actorId && actorId !== 'all'
+    ? [resolveShopActorId(state, actorId)]
+    : Object.keys(state.characterShops || {});
+
+  const granted = [];
+  for (const aid of targetIds) {
+    const cShop = state.characterShops[aid];
+    if (!cShop) continue;
+    cShop.conditionRefreshCharges = (Number(cShop.conditionRefreshCharges) || 0) + 1;
+    cShop.conditionRefreshReady = true;
+    granted.push(aid);
+  }
+  return granted;
+}
+
+export function checkShopRefreshEligibility(state, actorId) {
+  ensureRichSystems(state);
+  const rules = getEffectiveShopRules(state);
+  const resolved = resolveShopActorId(state, actorId || state.activeShopActorId || 'pc');
+  const cShop = state.characterShops[resolved] || state.shop;
+
+  const turnsSinceRefresh = Math.max(0, Math.trunc(Number(cShop.turnsSinceRefresh) || 0));
+  const cooldownTurns = rules.cooldownTurns;
+  const turnsRemaining = Math.max(0, cooldownTurns - turnsSinceRefresh);
+
+  const worldDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+  const lastRefreshedDay = Math.max(1, Math.trunc(Number(cShop.lastRefreshedDay) || 1));
+  const daysSinceRefresh = Math.max(0, worldDay - lastRefreshedDay);
+  const daysRemaining = rules.autoRefreshEveryDays > 0
+    ? Math.max(0, rules.autoRefreshEveryDays - daysSinceRefresh)
+    : null;
+  const dayCycleReady = Boolean(rules.autoRefreshEveryDays > 0 && daysSinceRefresh >= rules.autoRefreshEveryDays);
+
+  const cardRefreshCharges = Math.max(0, Math.trunc(Number(cShop.cardRefreshCharges) || 0));
+  const cardRefreshReady = Boolean(rules.refreshOnCardGain && cardRefreshCharges > 0);
+
+  const conditionRefreshCharges = Math.max(0, Math.trunc(Number(cShop.conditionRefreshCharges) || 0));
+  const conditionRefreshReady = Boolean(rules.refreshByItemOrCondition && conditionRefreshCharges > 0);
+
+  const invVouchers = (state.inventory || [])
+    .filter((it) => it && Number(it.qty) > 0 && (it.tplId === 'cons-refresh-voucher' || (it.effect && it.effect.grantShopRefreshCharge)))
+    .reduce((acc, it) => acc + Number(it.qty), 0);
+  const storedVouchers = Math.max(0, Math.trunc(Number(cShop.voucherRefreshCharges) || 0));
+  const voucherCount = invVouchers + storedVouchers;
+  const voucherReady = Boolean(rules.refreshByItemOrCondition && voucherCount > 0);
+
+  const goldUnlockedByTurns = Boolean(rules.allowGoldRefreshAfterCooldown && turnsRemaining === 0);
+  const refreshCost = Math.max(0, Math.trunc(Number(cShop.refreshCost) || 15));
+  const balance = state.economy.balance;
+  const goldCooldownReady = Boolean(goldUnlockedByTurns && balance >= refreshCost);
+
+  let recommendedTrigger = null;
+  if (dayCycleReady) recommendedTrigger = 'day-cycle';
+  else if (cardRefreshReady) recommendedTrigger = 'card-charge';
+  else if (conditionRefreshReady) recommendedTrigger = 'condition-charge';
+  else if (voucherReady) recommendedTrigger = 'voucher-item';
+  else if (goldCooldownReady) recommendedTrigger = 'cooldown-gold';
+
+  const canRefreshNow = recommendedTrigger !== null;
+
+  let statusBadge = '';
+  if (dayCycleReady) {
+    statusBadge = `🌅 已满 ${rules.autoRefreshEveryDays} 日周期 · 可免费补货刷新`;
+  } else if (cardRefreshReady) {
+    statusBadge = `🃏 得卡共鸣 · 可免费刷新货架（剩余 ${cardRefreshCharges} 次）`;
+  } else if (conditionRefreshReady) {
+    statusBadge = `✨ 剧情里程碑达成 · 可免费刷新货架（剩余 ${conditionRefreshCharges} 次）`;
+  } else if (voucherReady) {
+    statusBadge = `🎫 可消耗「行商刷新令」立即补货（持有 ${voucherCount}）`;
+  } else if (!rules.allowGoldRefreshAfterCooldown) {
+    statusBadge = `🔒 已禁金币强刷（需得卡 / 满 ${rules.autoRefreshEveryDays} 日 / 刷新令 / 达成里程碑）`;
+  } else if (turnsRemaining > 0) {
+    statusBadge = `⏳ 距下次常规补货还需 ${turnsRemaining} 回合（得卡或持刷新令可即刻刷新）`;
+  } else if (balance < refreshCost) {
+    statusBadge = `💰 冷却已就绪，但余额不足（需 ${refreshCost} ${state.economy.currencyName}）`;
+  } else {
+    statusBadge = `🔄 冷却已就绪 · 可花费 ${refreshCost} ${state.economy.currencyName}补货`;
+  }
+
+  cShop.cardRefreshReady = cardRefreshReady;
+  cShop.conditionRefreshReady = conditionRefreshReady;
+  cShop.dayCycleReady = dayCycleReady;
+
+  return {
+    actorId: resolved,
+    shopTitle: cShop.shopTitle || '专属货架',
+    canRefreshNow,
+    recommendedTrigger,
+    turnsSinceRefresh,
+    cooldownTurns,
+    turnsRemaining,
+    worldDay,
+    lastRefreshedDay,
+    daysSinceRefresh,
+    daysRemaining,
+    dayCycleReady,
+    cardRefreshCharges,
+    cardRefreshReady,
+    conditionRefreshCharges,
+    conditionRefreshReady,
+    voucherCount,
+    voucherReady,
+    allowGoldRefreshAfterCooldown: rules.allowGoldRefreshAfterCooldown,
+    goldUnlockedByTurns,
+    goldCooldownReady,
+    refreshCost,
+    balance,
+    statusBadge,
+  };
 }
 
 function formatLegacyItemLabel(invItem) {
@@ -2263,21 +2719,27 @@ export function ensureRichSystems(state, rng = defaultRng) {
       }));
   }
 
-  // 3) Shop (respecting worldFramework & resurrectionLaw filter)
-  const rawShop = state.shop && typeof state.shop === 'object' ? state.shop : {};
-  const shopTier = Number.isFinite(Number(rawShop.tier)) ? clamp(Math.trunc(Number(rawShop.tier)), 1, 5) : 1;
-  const allowDeadRevive = isDeadRevivalAllowed(state);
-  const filteredExistingStock = Array.isArray(rawShop.stock)
-    ? rawShop.stock.filter((s) => allowDeadRevive || s.tplId !== 'cons-soul-return-elixir')
-    : [];
-  state.shop = {
-    tier: shopTier,
-    refreshCost: Number.isFinite(Number(rawShop.refreshCost)) ? Math.max(0, Math.trunc(Number(rawShop.refreshCost))) : 15,
-    lastRefreshedAt: typeof rawShop.lastRefreshedAt === 'string' && rawShop.lastRefreshedAt ? rawShop.lastRefreshedAt : nowIso(),
-    stock: filteredExistingStock.length > 0
-      ? filteredExistingStock
-      : pickShopStock(state, shopTier, 8, rng),
+  // 3) Per-Character Personal Shops & Legacy Primary Shop Alias
+  const rawProgPre = state.progression && typeof state.progression === 'object' ? state.progression : {};
+  const level = Number.isFinite(Number(rawProgPre.level)) ? Math.max(1, Math.trunc(Number(rawProgPre.level))) : 1;
+  state.progression = {
+    level,
+    xp: Number.isFinite(Number(rawProgPre.xp)) ? Math.max(0, Math.trunc(Number(rawProgPre.xp))) : 0,
+    nextLevelXp: Number.isFinite(Number(rawProgPre.nextLevelXp)) && Number(rawProgPre.nextLevelXp) > 0
+      ? Math.trunc(Number(rawProgPre.nextLevelXp))
+      : Math.round(100 * (1 + (level - 1) * 0.35)),
+    skillPoints: Number.isFinite(Number(rawProgPre.skillPoints)) ? Math.max(0, Math.trunc(Number(rawProgPre.skillPoints))) : 4,
+    statPoints: Number.isFinite(Number(rawProgPre.statPoints)) ? Math.max(0, Math.trunc(Number(rawProgPre.statPoints))) : 1,
   };
+
+  const existingTreeSource = (state.skillTree && typeof state.skillTree === 'object')
+    ? state.skillTree
+    : (state.player && state.player.skillTree && typeof state.player.skillTree === 'object'
+      ? state.player.skillTree
+      : null);
+  state.skillTree = buildSkillTreeForState(state, existingTreeSource);
+
+  ensureCharacterShops(state, rng);
 
   // 4) Randomizers (54-card Poker + 3 TRPG card decks + Coin/Stick/Wheel)
   const rawRand = state.randomizers && typeof state.randomizers === 'object' ? state.randomizers : {};
@@ -2323,26 +2785,6 @@ export function ensureRichSystems(state, rng = defaultRng) {
     history: Array.isArray(rawRand.history) ? rawRand.history.slice(-40) : [],
   };
 
-  // 5) Progression & Dynamic Skill Tree (new characters start with 4 free skill points!)
-  const rawProg = state.progression && typeof state.progression === 'object' ? state.progression : {};
-  const level = Number.isFinite(Number(rawProg.level)) ? Math.max(1, Math.trunc(Number(rawProg.level))) : 1;
-  state.progression = {
-    level,
-    xp: Number.isFinite(Number(rawProg.xp)) ? Math.max(0, Math.trunc(Number(rawProg.xp))) : 0,
-    nextLevelXp: Number.isFinite(Number(rawProg.nextLevelXp)) && Number(rawProg.nextLevelXp) > 0
-      ? Math.trunc(Number(rawProg.nextLevelXp))
-      : Math.round(100 * (1 + (level - 1) * 0.35)),
-    skillPoints: Number.isFinite(Number(rawProg.skillPoints)) ? Math.max(0, Math.trunc(Number(rawProg.skillPoints))) : 4,
-    statPoints: Number.isFinite(Number(rawProg.statPoints)) ? Math.max(0, Math.trunc(Number(rawProg.statPoints))) : 1,
-  };
-
-  const existingTreeSource = (state.skillTree && typeof state.skillTree === 'object')
-    ? state.skillTree
-    : (state.player && state.player.skillTree && typeof state.player.skillTree === 'object'
-      ? state.player.skillTree
-      : null);
-  state.skillTree = buildSkillTreeForState(state, existingTreeSource);
-
   syncPlayerLegacyAliases(state);
   return state;
 }
@@ -2372,8 +2814,16 @@ export function syncWorldFrameworkToSystems(state, rng = defaultRng) {
   }
   state.skillTree = nextTree;
 
-  state.shop.stock = pickShopStock(state, state.shop.tier, 8, rng);
-  state.shop.lastRefreshedAt = nowIso();
+  for (const [aid, cShop] of Object.entries(state.characterShops || {})) {
+    if (!cShop) continue;
+    cShop.stock = pickShopStock(state, cShop.tier || 1, 8, rng, {
+      actorId: aid,
+      specialtySkills: cShop.specialtySkills,
+      domainKeywords: cShop.domainKeywords,
+    });
+    cShop.lastRefreshedAt = nowIso();
+  }
+  ensureCharacterShops(state, rng);
 
   for (const deckType of ['identity', 'ability', 'item']) {
     state.randomizers.decks[deckType] = buildFreshDeckState(state, deckType, rng);
@@ -2549,22 +2999,142 @@ export function grantInventoryItem(state, tplIdOrSpec, qty = 1, rng = defaultRng
 
 export function refreshShop(state, options = {}, rng = defaultRng) {
   ensureRichSystems(state, rng);
-  const free = options.free === true;
-  if (Number.isFinite(Number(options.tier))) {
-    state.shop.tier = clamp(Math.trunc(Number(options.tier)), 1, 5);
-  }
-  const cost = free ? 0 : state.shop.refreshCost;
-  if (cost > 0) {
-    adjustCurrency(state, -cost, { reason: '刷新商店货架' });
-  }
   const count = Number.isFinite(Number(options.count)) ? clamp(Math.trunc(Number(options.count)), 4, 16) : 8;
-  state.shop.stock = pickShopStock(state, state.shop.tier, count, rng);
-  state.shop.lastRefreshedAt = nowIso();
+
+  // 支持一次性强制刷新全员专属商店（如无限章节过关结算或后台运维全刷）
+  if (options.actorId === 'all' && (options.free === true || options.force === true || options.trigger === 'admin-force')) {
+    for (const [aid, cShop] of Object.entries(state.characterShops || {})) {
+      if (!cShop) continue;
+      if (Number.isFinite(Number(options.tier))) {
+        cShop.tier = clamp(Math.trunc(Number(options.tier)), 1, 5);
+      }
+      cShop.stock = pickShopStock(state, cShop.tier, count, rng, {
+        actorId: aid,
+        specialtySkills: cShop.specialtySkills,
+        domainKeywords: cShop.domainKeywords,
+      });
+      cShop.turnsSinceRefresh = 0;
+      cShop.lastRefreshedDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+      cShop.dayCycleReady = false;
+      cShop.lastRefreshedAt = nowIso();
+    }
+    return {
+      actorId: 'all',
+      triggerUsed: 'admin-force',
+      costPaid: 0,
+      tier: state.shop.tier,
+      stock: state.shop.stock,
+      characterShops: state.characterShops,
+      balance: state.economy.balance,
+    };
+  }
+
+  const resolvedId = resolveShopActorId(state, options.actorId || state.activeShopActorId || 'pc');
+  const isForceFree = options.free === true || options.force === true || options.trigger === 'admin-force';
+  const elig = checkShopRefreshEligibility(state, resolvedId);
+  const cShop = state.characterShops[resolvedId] || state.shop;
+  if (options.actorId) {
+    state.activeShopActorId = resolvedId;
+    state.shop = cShop;
+  }
+
+  if (Number.isFinite(Number(options.tier))) {
+    cShop.tier = clamp(Math.trunc(Number(options.tier)), 1, 5);
+  }
+
+  const requestedTrigger = isForceFree
+    ? 'admin-force'
+    : (typeof options.trigger === 'string' && options.trigger.trim() ? options.trigger.trim() : elig.recommendedTrigger);
+
+  let costPaid = 0;
+
+  if (requestedTrigger === 'admin-force') {
+    costPaid = 0;
+  } else if (requestedTrigger === 'day-cycle') {
+    if (!elig.dayCycleReady) {
+      const err = new Error(`尚未到达周期补货天数（还需 ${elig.daysRemaining ?? 1} 日）。`);
+      err.code = 'SHOP_DAY_CYCLE_NOT_READY';
+      throw err;
+    }
+    costPaid = 0;
+  } else if (requestedTrigger === 'card-charge') {
+    if (!elig.cardRefreshReady) {
+      const err = new Error('当前没有可用的「得卡共鸣刷新」次数，抽取或赢得新卡牌后即可解锁！');
+      err.code = 'SHOP_NO_CARD_REFRESH_CHARGE';
+      throw err;
+    }
+    cShop.cardRefreshCharges = Math.max(0, (Number(cShop.cardRefreshCharges) || 1) - 1);
+    costPaid = 0;
+  } else if (requestedTrigger === 'condition-charge') {
+    if (!elig.conditionRefreshReady) {
+      const err = new Error('当前没有可用的剧情里程碑刷新次数。');
+      err.code = 'SHOP_NO_CONDITION_REFRESH_CHARGE';
+      throw err;
+    }
+    cShop.conditionRefreshCharges = Math.max(0, (Number(cShop.conditionRefreshCharges) || 1) - 1);
+    costPaid = 0;
+  } else if (requestedTrigger === 'voucher-item') {
+    if (!elig.voucherReady) {
+      const err = new Error('背包中没有「行商刷新令」或可用刷新券。');
+      err.code = 'SHOP_NO_REFRESH_VOUCHER';
+      throw err;
+    }
+    if ((Number(cShop.voucherRefreshCharges) || 0) > 0) {
+      cShop.voucherRefreshCharges -= 1;
+    } else {
+      const vIdx = state.inventory.findIndex(
+        (it) => it && Number(it.qty) > 0 && (it.tplId === 'cons-refresh-voucher' || (it.effect && it.effect.grantShopRefreshCharge)),
+      );
+      if (vIdx !== -1) {
+        state.inventory[vIdx].qty -= 1;
+        if (state.inventory[vIdx].qty <= 0) state.inventory.splice(vIdx, 1);
+        syncPlayerLegacyAliases(state);
+      }
+    }
+    costPaid = 0;
+  } else if (requestedTrigger === 'cooldown-gold') {
+    if (!elig.allowGoldRefreshAfterCooldown) {
+      const err = new Error(elig.statusBadge);
+      err.code = 'SHOP_GOLD_REFRESH_DISABLED';
+      throw err;
+    }
+    if (elig.turnsRemaining > 0) {
+      const err = new Error(elig.statusBadge);
+      err.code = 'SHOP_REFRESH_COOLDOWN';
+      throw err;
+    }
+    costPaid = cShop.refreshCost;
+    if (costPaid > 0) {
+      adjustCurrency(state, -costPaid, { reason: `刷新「${cShop.shopTitle}」货架` });
+    }
+  } else {
+    // 无可用免费次数且常规金币刷新处于冷却或被禁
+    const err = new Error(elig.statusBadge);
+    err.code = elig.allowGoldRefreshAfterCooldown ? 'SHOP_REFRESH_COOLDOWN' : 'SHOP_GOLD_REFRESH_DISABLED';
+    throw err;
+  }
+
+  cShop.stock = pickShopStock(state, cShop.tier, count, rng, {
+    actorId: resolvedId,
+    specialtySkills: cShop.specialtySkills,
+    domainKeywords: cShop.domainKeywords,
+  });
+  cShop.turnsSinceRefresh = 0;
+  cShop.lastRefreshedDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+  cShop.lastRefreshedAt = nowIso();
+  state.characterShops[resolvedId] = cShop;
+  state.shop = state.characterShops[state.activeShopActorId] || cShop;
+
+  const nextEligibility = checkShopRefreshEligibility(state, resolvedId);
   return {
-    costPaid: cost,
-    tier: state.shop.tier,
-    stock: state.shop.stock,
+    actorId: resolvedId,
+    shopTitle: cShop.shopTitle,
+    triggerUsed: requestedTrigger,
+    costPaid,
+    tier: cShop.tier,
+    stock: cShop.stock,
     balance: state.economy.balance,
+    eligibility: nextEligibility,
   };
 }
 
@@ -2606,9 +3176,33 @@ function executeMysteryPackEffect(state, effect, sourceName, rng = defaultRng) {
 export function buyShopItem(state, shopIdOrTplId, options = {}, rng = defaultRng) {
   ensureRichSystems(state, rng);
   const qty = Math.max(1, Math.trunc(Number(options.qty) || 1));
-  const stockEntry = state.shop.stock.find(
-    (s) => s.stockId === shopIdOrTplId || s.tplId === shopIdOrTplId,
-  );
+
+  let targetActorId = resolveShopActorId(state, options.actorId || state.activeShopActorId || 'pc');
+  let targetShop = state.characterShops[targetActorId] || state.shop;
+  let stockEntry = Array.isArray(targetShop && targetShop.stock)
+    ? targetShop.stock.find((s) => s.stockId === shopIdOrTplId || s.tplId === shopIdOrTplId)
+    : null;
+
+  // 若未显式传 actorId 或传入了其他角色专属货架的唯一 stockId，自动跨全员专属商店定位
+  if (!stockEntry && !options.actorId) {
+    if (Array.isArray(state.shop && state.shop.stock)) {
+      stockEntry = state.shop.stock.find((s) => s.stockId === shopIdOrTplId || s.tplId === shopIdOrTplId) || null;
+    }
+    if (!stockEntry && state.characterShops) {
+      for (const [aid, cShop] of Object.entries(state.characterShops)) {
+        const hit = Array.isArray(cShop && cShop.stock)
+          ? cShop.stock.find((s) => s.stockId === shopIdOrTplId || s.tplId === shopIdOrTplId)
+          : null;
+        if (hit) {
+          targetActorId = aid;
+          targetShop = cShop;
+          stockEntry = hit;
+          break;
+        }
+      }
+    }
+  }
+
   if (!stockEntry) {
     const err = new Error(`当前商店货架上找不到该商品：${String(shopIdOrTplId)}`);
     err.code = 'SHOP_ITEM_NOT_FOUND';
@@ -2919,8 +3513,23 @@ function applyImmediateEffect(state, effect = {}, sourceName = '道具', options
     notes.push(`下次检定目标 DC ${Math.trunc(Number(effect.nextDcDelta))}`);
   }
 
+  if (Number(effect.grantShopRefreshCharge) > 0) {
+    const targetAid = resolveShopActorId(state, options.actorId || state.activeShopActorId || 'pc');
+    const cShop = state.characterShops[targetAid];
+    const add = Math.max(1, Math.trunc(Number(effect.grantShopRefreshCharge)));
+    if (cShop) {
+      cShop.voucherRefreshCharges = (Number(cShop.voucherRefreshCharges) || 0) + add;
+    }
+    if (options.autoRefresh === true) {
+      refreshShop(state, { actorId: targetAid, trigger: 'voucher-item' }, rng);
+      notes.push(`已使用信物立即补货刷新「${cShop ? cShop.shopTitle : '专属商店'}」`);
+    } else {
+      notes.push(`为「${cShop ? cShop.shopTitle : '专属商店'}」解锁 +${add} 次免冷却刷新机会`);
+    }
+  }
+
   if (effect.freeShopRefresh === true) {
-    refreshShop(state, { free: true }, rng);
+    refreshShop(state, { actorId: options.actorId, free: true }, rng);
     notes.push('商店货架已免费刷新');
   }
 
@@ -3126,9 +3735,15 @@ export function drawCard(state, deckType = 'ability', count = 1, rng = defaultRn
     autoActivatedIdentity = act.card;
   }
 
+  // 获得身份卡/能力卡/奇物卡时，若开启了 refreshOnCardGain，自动为当前角色商店解锁 1 次得卡共鸣刷新！
+  let grantedShopRefresh = null;
+  if (drawn.length > 0) {
+    grantedShopRefresh = grantShopCardRefreshCharge(state, state.activeShopActorId || 'pc', 1);
+  }
+
   state.randomizers.history.push({
     kind: `draw-${deckType}`,
-    summary: `抽取${DECK_LABELS[deckType]}：${drawn.map((c) => `【${c.name}】`).join('、')}`,
+    summary: `抽取${DECK_LABELS[deckType]}：${drawn.map((c) => `【${c.name}】`).join('、')}${grantedShopRefresh ? '（已激活🃏得卡商店刷新！）' : ''}`,
     time: nowIso(),
   });
 
@@ -3139,6 +3754,7 @@ export function drawCard(state, deckType = 'ability', count = 1, rng = defaultRn
     hand: deck.hand,
     remaining: deck.drawPile.length,
     autoActivatedIdentity,
+    grantedShopRefresh,
   };
 }
 
@@ -3607,4 +4223,71 @@ export function listActiveSkills(state) {
   return skills
     .map((def) => state.skillTree[def.id])
     .filter((entry) => entry && entry.level > 0);
+}
+
+export function listVerificationOptions(state) {
+  ensureRichSystems(state);
+  const { skills } = getEffectiveSkillCatalog(state);
+  const verifySkills = skills
+    .filter((def) => def.canVerifySheet)
+    .map((def) => {
+      const st = state.skillTree[def.id];
+      return {
+        skillId: def.id,
+        name: def.name,
+        categoryLabel: def.categoryLabel,
+        level: st ? st.level : 0,
+        bonus: st ? st.bonus : 0,
+      };
+    });
+  // 若某自定义世界观未匹配到关键词，兜底暴露前 2 项技能用于基础观察查验
+  if (verifySkills.length === 0 && skills.length > 0) {
+    for (const def of skills.slice(0, 2)) {
+      const st = state.skillTree[def.id];
+      verifySkills.push({
+        skillId: def.id,
+        name: def.name,
+        categoryLabel: def.categoryLabel,
+        level: st ? st.level : 0,
+        bonus: st ? st.bonus : 0,
+      });
+    }
+  }
+
+  const truthCardIds = new Set(['ab-weakness-sight', 'ab-calm-analysis', 'ab-flash-insight', 'ic-truth-mirror', 'ic-abyssal-compass']);
+  const verifyCards = [];
+  for (const deckType of ['ability', 'item']) {
+    const hand = state.randomizers && state.randomizers.decks && state.randomizers.decks[deckType]
+      ? state.randomizers.decks[deckType].hand
+      : [];
+    for (const c of hand) {
+      if (!c) continue;
+      if (c.canVerifySheet || truthCardIds.has(c.tplId) || /真|洞察|剖析|照影|灵视|读心/.test(`${c.name} ${c.effectText || ''}`)) {
+        verifyCards.push({
+          deckType,
+          cardId: c.instanceId || c.id,
+          name: c.name,
+          bonus: Math.max(2, Number(c.rollBonus) || 2),
+          effectText: c.effectText || '',
+        });
+      }
+    }
+  }
+
+  const verifyItems = (state.inventory || [])
+    .filter((it) => it && Number(it.qty) > 0 && (
+      it.tplId === 'cons-truth-incense'
+      || it.tplId === 'cons-clairvoyance-drop'
+      || it.tplId === 'eq-truesight-monocle'
+      || /真言|明视|真视|照影|测谎|灵鉴/.test(`${it.name} ${it.effectText || ''}`)
+    ))
+    .map((it) => ({
+      itemId: it.id,
+      name: it.name,
+      equipped: Boolean(it.equipped),
+      bonus: Math.max(2, Number(it.rollBonus) || 2),
+      consumable: Boolean(it.consumable),
+    }));
+
+  return { skills: verifySkills, cards: verifyCards, items: verifyItems };
 }

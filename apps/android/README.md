@@ -1,6 +1,6 @@
-# TRPG Desk · 跑团台独立安卓版 (`io.github.zekonxu.trpgdesk` v2.0.0)
+# TRPG Desk · 跑团台独立安卓版 (`io.github.zekonxu.trpgdesk` v2.2.0)
 
-完全独立于 DeepSeek Harness 运行的开源原生 Android 跑团应用。既可**手机本机离线运行完整 v2.0 巨型跑团引擎 + 直连各大模型 API**，也可**一键直连远端巨型引擎服务端（局域网 / 回家 VPN 隧道 / 公网跳板机）**单人畅玩或多人实时联机。
+完全独立于 DeepSeek Harness 运行的开源原生 Android 跑团应用。既可**手机本机离线运行完整 v2.2 巨型跑团引擎 + 直连各大模型 API**，也可**一键直连远端巨型引擎服务端（局域网 / 回家 VPN 隧道 / 公网跳板机）**单人畅玩或多人实时联机。
 
 ## 核心架构
 
@@ -12,8 +12,9 @@
      - **100% 零跨域原生 HTTP / SSE 流式代理**：`httpRequestAsync` 与 `streamChatCompletions` 基于 `java.net.HttpURLConnection` 多线程直连任意云端大模型（DeepSeek 官方、硅基流动、火山方舟、阿里云百炼、OpenRouter、Kimi）或局域网本地 Ollama / 远端联机服务端，彻底告别 WebView CORS 与 Mixed-Content 拦截。
 
 2. **内置巨型跑团引擎与自主 AI 主持人 (`web-src/` -> `app/src/main/assets/`)**
-   - `scripts/sync-assets.mjs` 自动将 `packages/dsh-trpg-desk/systems/`（`director-config.js`、`items-economy-skills.js`、`world-presets.js`）与移动端界面打包进 APK `assets/`。
-   - **20 套内置标准世界观剧本 + `＋` AI 自适应创造新剧本**（动态锻造专属属性面板、专属四大货架商城、专属技能树、同伴迷雾底牌与六大终局蓝图）。
+   - `scripts/sync-assets.mjs` 自动将 `packages/dsh-trpg-desk/systems/` 全部 5 大引擎核心模块（`director-config.js`、`items-economy-skills.js`、`world-presets.js`、`traits-werewolf.js`、`world-map.js`）与移动端界面打包进 APK `assets/`。
+   - **28 套内置标准世界观剧本（#1 默认首选《云津问剑录》精修五幕完整版 + 20 套跨题材世界 + #22–#28 七大旗舰桌游专场：狼人杀、血染钟楼、阿瓦隆、三国杀、德州梭哈×UNO、大富翁×卡坦岛、杀戮尖塔×D&D）+ 点选共创 AI 创世**，支持 12 大桌游/跑团玩法模块局中热插拔、4,010+ 特殊初始词条（含《生死相依》）、每角色专属限次刷新商店、动态前后端云端/离线无缝续接（`POST /api/sync/handshake`），以及一键删除存档与撤回本幕场景。
+   - **非线性双模世界地图看板（`🗺 世界地图`）与多视角平行旁白（`📡 平行视角旁白`）**：支持「多位面穿梭 (`multi-realm`)」与「非线性迷雾大世界 (`fog-open-world`)」双形态，支持点击已解锁地点展开深度交互操作台（前往、探索驱散迷雾、回家休整、食堂/图书馆/黑市专属互动、邀约同伴同去副本[好感/信赖/霸气/分红判定，含「生死相依」自动应允]），未同行留守同伴持续在地图自主生活并生成平行视角旁白！
    - **顶部 `⚙ 模型与账号` 配置弹窗**：默认开启 **`⚡ 关闭深度思考（极速跑团模式）`**，内置一键打开 DeepSeek 官方开放平台获取 API Key 与实时查询 DeepSeek 账号余额（充值余额 + 赠金明细）。
    - **全功能跑团面板**：总览现场可视化翻滚手动掷骰（支持能力卡助推、同伴默契援护、命运点重投）、`🎭 本拍同伴动向与发言`、战争迷雾同伴档案与感情线、54 张扑克牌桌与三大跑团卡组、命运硬币/签筒/轮盘、全景导演配置与六结局二周目重开、远端巨型服务端直连与手机直当联机房主 AI GM。
 
@@ -25,7 +26,7 @@
 # 1. 同步最新巨型引擎模块至 Android assets
 node apps/android/scripts/sync-assets.mjs
 
-# 2. 编译并使用临时/指定密钥进行 v1+v2+v3 签名，输出至 dist/dsh-trpg-desk-v2.0.0.apk
+# 2. 编译并使用临时/指定密钥进行 v1+v2+v3 签名，输出至 dist/dsh-trpg-desk-v2.2.0.apk
 node apps/android/scripts/build-apk.mjs
 
 # 3. 运行独立安卓端自动化测试与脱敏审计

@@ -12,5 +12,5 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[TRPG Desk Desktop v2.0.0] Starting local embedded Mega-Engine..."
+echo "[TRPG Desk Desktop v2.2.0] Starting local embedded Mega-Engine..."
 exec node "$HOST_SCRIPT" --host 127.0.0.1 --port 0 --open-browser "$@"

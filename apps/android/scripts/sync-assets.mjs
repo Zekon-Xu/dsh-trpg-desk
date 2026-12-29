@@ -19,6 +19,8 @@ const REQUIRED_SYSTEM_MODULES = [
   'director-config.js',
   'items-economy-skills.js',
   'world-presets.js',
+  'traits-werewolf.js',
+  'world-map.js',
 ];
 
 const WEBCRYPTO_POLYFILL_HEADER = `// Auto-injected WebCrypto browser/Node shim for Android WebView compatibility
@@ -86,6 +88,41 @@ export function compileDirectorSystemPrompt() { return ''; }
   }
   if (fileName === 'items-economy-skills.js') {
     return `export function ensureRichSystems(state) { return state; }
+`;
+  }
+  if (fileName === 'traits-werewolf.js') {
+    return `export const CURATED_SIGNATURE_TRAITS = [];
+export const WEREWOLF_ROLES = {};
+export const CHECK_PHASES = {};
+export const CHECK_METHODS = {};
+export function getTotalTraitCount() { return 0; }
+export function searchTraits() { return { total: 0, items: [] }; }
+export function rollRandomTraits() { return []; }
+export function applyCharacterTraits(state) { return { ok: true, appliedTraits: [] }; }
+export function getActorTraitEffects() { return {}; }
+export function assignSocialRoles(state) { return { ok: true }; }
+export function useWerewolfSkill() { return { ok: true }; }
+export function castSocialVote() { return { ok: true }; }
+export function resolvePokerDuelCheck() { return { ok: true }; }
+`;
+  }
+  if (fileName === 'world-map.js') {
+    return `export function ensureWorldMap(state) { return state.worldMap || { mapTopology: 'fog-open-world', locations: [], realms: [], actorLocations: {}, actorHomes: {} }; }
+export function buildWorldMapForGenre(state) { return ensureWorldMap(state); }
+export function travelToLocation(state) { return { ok: true }; }
+export function travelToRealm(state) { return { ok: true }; }
+export function unlockRealm(state) { return { ok: true }; }
+export function exploreCurrentLocation(state) { return { ok: true }; }
+export function unlockLocationFog(state) { return { ok: true }; }
+export function performLocationAction(state) { return { ok: true }; }
+export function restAtHome(state) { return { ok: true }; }
+export function registerMapLocation(state) { return { ok: true }; }
+export function inviteCompanionToDungeon(state) { return { ok: true, accepted: true }; }
+export function enterDungeon(state) { return { ok: true }; }
+export function returnFromDungeon(state) { return { ok: true }; }
+export function simulateOffscreenCompanions() { return []; }
+export function normalizeOffscreenNarratives(raw) { return Array.isArray(raw) ? raw : []; }
+export function compileWorldMapPrompt() { return ''; }
 `;
   }
   return `export const BUILT_IN_CAMPAIGNS = [];
@@ -158,7 +195,7 @@ export function syncAssets(options = {}) {
   const manifest = {
     appName: 'TRPG Desk · 跑团台独立版',
     packageName: 'io.github.zekonxu.trpgdesk',
-    version: '2.0.0',
+    version: '2.2.0',
     usingStubs,
     webFileCount: webCopied.length,
     bundledSystems,

@@ -1,10 +1,14 @@
 /**
- * TRPG Desk Desktop v2.0.0 — Top Dual-Backend Connection Bar & Seamless Mode Switcher
+ * TRPG Desk Desktop v2.2.0 — Top Dual-Backend Connection Bar, Hybrid Offline Continuity & Appearance Tuner
  *
  * Mounted automatically inside the Standalone Desktop Application window.
- * Allows switching at any time between:
- *   1. 「💻 本机独立引擎模式」 (Local Embedded Mega-Engine + Multi-Provider LLM with Thinking-OFF default)
- *   2. 「🌐 直连远端巨型服务端模式」 (Direct LAN / WireGuard VPN / Public Jump Host Mega-Engine Backend)
+ * Supports:
+ *   1. 「💻 本机独立引擎模式」 (Local Embedded Mega-Engine + DSH cordis.patch.yml auto-discovery + Thinking-OFF default)
+ *   2. 「🌐 直连远端巨型服务端模式」 with Dynamic Hybrid Continuity:
+ *      - Connect -> Auto-syncs local saves up to Server (/api/sync/handshake), Server takes over
+ *      - Disconnect -> Seamlessly falls back to local offline execution ("offline-detached")
+ *      - Reconnect -> Auto-reconnects, Server backs up old save in backups/ and adopts newer client save!
+ *   3. 「🎨 外观」 13px native system-sans high-density Starfield Glass quick tuner
  */
 (function initTrpgDesktopShell() {
   if (window.__TRPG_DESKTOP_SHELL_MOUNTED__) return;
@@ -14,13 +18,76 @@
     'Content-Type': 'application/json',
     'x-trpg-desktop-action': 'desktop-ui',
   };
+  const APPEARANCE_KEY = 'trpg_desktop_appearance_v21';
+
+  const FONT_FAMILIES = {
+    'system-sans': 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif',
+    'maple-mono': '"Maple Mono CN", "JetBrains Mono", "Cascadia Mono", Consolas, monospace',
+    'classic-serif': '"Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif',
+    'sci-mono': '"Cascadia Code", "Fira Code", Consolas, "PingFang SC", monospace',
+  };
+
+  function loadSavedAppearance() {
+    try {
+      const raw = localStorage.getItem(APPEARANCE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            fontSize: Math.min(20, Math.max(11, Number(parsed.fontSize) || 13)),
+            fontFamily: FONT_FAMILIES[parsed.fontFamily] ? parsed.fontFamily : 'system-sans',
+            density: ['compact', 'standard', 'relaxed'].includes(parsed.density) ? parsed.density : 'compact',
+            theme: ['starfield-glass', 'pure-glass', 'abyss-dark', 'parchment-gold', 'cyber-grid'].includes(parsed.theme)
+              ? parsed.theme
+              : 'starfield-glass',
+            cardAlpha: Math.min(98, Math.max(30, Number(parsed.cardAlpha) || 68)),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return {
+      fontSize: 13,
+      fontFamily: 'system-sans',
+      density: 'compact',
+      theme: 'starfield-glass',
+      cardAlpha: 68,
+    };
+  }
 
   let shellState = {
     status: null,
-    drawerMode: null, // null | 'local' | 'remote'
+    drawerMode: null, // null | 'local' | 'remote' | 'appearance'
     selectedProviderId: 'deepseek',
     feedbackText: '',
+    lastBannerTimestamp: '',
+    dismissedBannerAt: '',
+    appearance: loadSavedAppearance(),
   };
+
+  function applyAppearanceToDom() {
+    const ap = shellState.appearance;
+    const rootEl = document.documentElement;
+    const familyCss = FONT_FAMILIES[ap.fontFamily] || FONT_FAMILIES['system-sans'];
+    const alphaFloat = (ap.cardAlpha / 100).toFixed(2);
+
+    rootEl.style.setProperty('--trpg-desktop-font-size', `${ap.fontSize}px`);
+    rootEl.style.setProperty('--trpg-base-font-size', `${ap.fontSize}px`);
+    rootEl.style.setProperty('--trpg-font-size', `${ap.fontSize}px`);
+    rootEl.style.setProperty('--trpg-desktop-font-family', familyCss);
+    rootEl.style.setProperty('--trpg-font-family', familyCss);
+    rootEl.style.setProperty('--trpg-desktop-card-alpha', alphaFloat);
+    rootEl.style.setProperty('--trpg-card-alpha', alphaFloat);
+    rootEl.setAttribute('data-dt-density', ap.density);
+    rootEl.setAttribute('data-dt-theme', ap.theme);
+
+    try {
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(ap));
+    } catch {
+      // Ignore
+    }
+  }
 
   async function desktopFetchJson(url, options = {}) {
     const resp = await fetch(url, {
@@ -59,7 +126,6 @@
   }
 
   function triggerMainAppRefresh() {
-    // Click the console/refresh controls if present so room list & health indicator reload immediately
     const refreshBtn = document.getElementById('btn-refresh-console');
     if (refreshBtn) {
       try {
@@ -79,7 +145,7 @@
       root.innerHTML = `
         <div class="trpg-desktop-bar__inner">
           <div class="trpg-desktop-brand">
-            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.0.0</span>
+            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.2.0</span>
             <span>正在连接桌面双模宿主引擎…</span>
           </div>
         </div>
@@ -88,26 +154,68 @@
     }
 
     const isRemote = st.mode === 'remote';
+    const isDetached = isRemote && st.syncStatus === 'offline-detached';
     const llm = (st.localEngine && st.localEngine.llm) || {};
     const thinkingFast = llm.thinkingMode !== 'on';
     const remoteUrl = (st.remoteEngine && st.remoteEngine.httpBase) || '';
     const lastProbe = st.remoteEngine && st.remoteEngine.lastProbe;
+    const continuity = st.continuity || {};
+    const dirtyCount = continuity.dirtyOfflineCount || 0;
+    const banner = continuity.lastReconnectBanner;
 
-    const statusPillHtml = isRemote
-      ? `<span class="trpg-desktop-pill trpg-desktop-pill--remote" title="当前直连远端巨型服务端">
-           🌐 远端引擎：${escapeHtml(remoteUrl || '未配置')}${lastProbe ? ` · ${lastProbe.latencyMs}ms` : ''}
-         </span>`
-      : `<span class="trpg-desktop-pill" title="本机内置引擎模型">
-           🤖 ${escapeHtml(llm.model || 'deepseek-chat')} ${llm.hasApiKey ? `(${escapeHtml(llm.apiKeyMasked)})` : '(待配 Key / 或用 Ollama)'}
-         </span>
-         <span class="trpg-desktop-pill ${thinkingFast ? 'trpg-desktop-pill--fast' : ''}">
-           ${thinkingFast ? '⚡ 默认关思考·极速出戏' : '🧠 深度思考已开启'}
-         </span>`;
+    let statusPillHtml = '';
+    if (isRemote) {
+      if (isDetached) {
+        statusPillHtml = `
+          <span class="trpg-desktop-pill trpg-desktop-pill--offline" title="远端暂不可达，已自动无缝降级至本机续玩">
+            🟠 离线本地运行中${dirtyCount > 0 ? ` · ${dirtyCount} 个存档待回传` : ''}（重连自动备份云端并续接）
+          </span>
+          <button type="button" class="trpg-desktop-btn trpg-desktop-btn--amber" data-desktop-act="manual-resync">
+            🔄 立即重连并同步
+          </button>
+        `;
+      } else {
+        statusPillHtml = `
+          <span class="trpg-desktop-pill trpg-desktop-pill--remote" title="已自动同步本地存档并由远端巨型服务端托管运行">
+            🟢 云端挂载中 · ${escapeHtml(remoteUrl || '服务端托管')}${lastProbe ? ` (${lastProbe.latencyMs}ms)` : ''}
+          </span>
+        `;
+      }
+    } else {
+      statusPillHtml = `
+        <span class="trpg-desktop-pill" title="本机内置引擎模型">
+          🤖 ${escapeHtml(llm.model || 'deepseek-v4.1-flash-1214')} ${llm.hasApiKey ? `(${escapeHtml(llm.apiKeyMasked)})` : ''}
+        </span>
+        <span class="trpg-desktop-pill ${thinkingFast ? 'trpg-desktop-pill--fast' : ''}">
+          ${thinkingFast ? '⚡ 关思考极速' : '🧠 思考开启'}
+        </span>
+      `;
+    }
+
+    const showBanner = banner && banner.message && banner.at !== shellState.dismissedBannerAt;
+    const bannerHtml = showBanner
+      ? `<div class="trpg-desktop-banner ${banner.detached ? 'trpg-desktop-banner--detached' : ''}">
+           <span>${escapeHtml(banner.message)}</span>
+           <div class="trpg-desktop-row">
+             ${banner.detached ? '<button type="button" class="trpg-desktop-btn trpg-desktop-btn--amber" data-desktop-act="manual-resync">🔄 立即尝试重连</button>' : ''}
+             <button type="button" class="trpg-desktop-btn" data-desktop-act="dismiss-banner">知道了</button>
+           </div>
+         </div>`
+      : '';
+
+    let drawerBodyHtml = '';
+    if (shellState.drawerMode === 'remote') {
+      drawerBodyHtml = renderRemoteDrawerHtml(st);
+    } else if (shellState.drawerMode === 'appearance') {
+      drawerBodyHtml = renderAppearanceDrawerHtml();
+    } else if (shellState.drawerMode === 'local') {
+      drawerBodyHtml = renderLocalDrawerHtml(st);
+    }
 
     root.innerHTML = `
       <div class="trpg-desktop-bar__inner">
         <div class="trpg-desktop-brand">
-          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.0.0')}</span>
+          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.2.0')}</span>
         </div>
 
         <div class="trpg-desktop-seg" role="tablist" aria-label="引擎后端运行模式切换">
@@ -117,7 +225,7 @@
             💻 本机独立引擎模式
           </button>
           <button type="button"
-            class="trpg-desktop-seg__btn ${isRemote ? 'is-active is-remote' : ''}"
+            class="trpg-desktop-seg__btn ${isRemote ? (isDetached ? 'is-active is-detached' : 'is-active is-remote') : ''}"
             data-desktop-act="open-remote-drawer">
             🌐 直连远端巨型服务端模式
           </button>
@@ -125,18 +233,66 @@
 
         <div class="trpg-desktop-tools">
           ${statusPillHtml}
+          <button type="button" class="trpg-desktop-btn" data-desktop-act="toggle-appearance-drawer" title="字号、字体与星空毛玻璃通透度调节">
+            🎨 外观 (${shellState.appearance.fontSize}px)
+          </button>
           <button type="button" class="trpg-desktop-btn" data-desktop-act="toggle-config-drawer">
-            ${isRemote ? '🔌 远端地址与测速' : '⚙ 本机模型与独立存档'}
+            ${isRemote ? '🔌 远端地址与同步' : '⚙ 本机模型与存档'}
           </button>
         </div>
       </div>
-
+      ${bannerHtml}
       <div class="trpg-desktop-drawer ${shellState.drawerMode ? '' : 'is-hidden'}" id="trpg-desktop-drawer">
-        ${shellState.drawerMode === 'remote' ? renderRemoteDrawerHtml(st) : renderLocalDrawerHtml(st)}
+        ${drawerBodyHtml}
       </div>
     `;
 
     bindBarEvents(root);
+  }
+
+  function renderAppearanceDrawerHtml() {
+    const ap = shellState.appearance;
+    return `
+      <div class="trpg-desktop-drawer__grid">
+        <div class="trpg-desktop-card">
+          <h4>
+            <span>🎨 跑团台桌面外观与毛玻璃通透调节（默认 13px 原生清晰无衬线）</span>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="close-drawer">收起</button>
+          </h4>
+          <div class="trpg-desktop-field">
+            <label>基准字号：<strong>${ap.fontSize}px</strong>（快捷档位：紧凑 12px / 标准 13px [默认] / 适中 15px / 大字 17px）</label>
+            <input id="dt-ap-fontsize" type="range" min="11" max="20" step="1" value="${ap.fontSize}" />
+            <div class="trpg-desktop-chips">
+              ${[12, 13, 15, 17].map((sz) => `<button type="button" class="trpg-desktop-chip ${ap.fontSize === sz ? 'is-selected' : ''}" data-ap-size="${sz}">${sz === 13 ? '标准 13px (默认)' : `${sz}px`}</button>`).join('')}
+            </div>
+          </div>
+          <div class="trpg-desktop-field">
+            <label>字体风格</label>
+            <div class="trpg-desktop-chips">
+              ${[
+                ['system-sans', '原生清晰无衬线 (默认推荐)'],
+                ['maple-mono', 'Maple Mono CN 等宽体'],
+                ['classic-serif', '古典宋刻衬线'],
+                ['sci-mono', '科幻终端等宽'],
+              ].map(([k, lbl]) => `<button type="button" class="trpg-desktop-chip ${ap.fontFamily === k ? 'is-selected' : ''}" data-ap-font="${k}">${lbl}</button>`).join('')}
+            </div>
+          </div>
+          <div class="trpg-desktop-field">
+            <label>卡片毛玻璃不透明度：<strong>${ap.cardAlpha}%</strong>（默认 68%，透出星空极光背景）</label>
+            <input id="dt-ap-alpha" type="range" min="30" max="98" step="2" value="${ap.cardAlpha}" />
+            <div class="trpg-desktop-chips">
+              ${[
+                ['starfield-glass', '透出星空极光毛玻璃 (默认)'],
+                ['pure-glass', '纯透极简 (42%)'],
+                ['abyss-dark', '深渊纯黑高对比 (94%)'],
+                ['parchment-gold', '古卷暗金羊皮'],
+                ['cyber-grid', '赛博霓虹网格'],
+              ].map(([k, lbl]) => `<button type="button" class="trpg-desktop-chip ${ap.theme === k ? 'is-selected' : ''}" data-ap-theme="${k}">${lbl}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   function renderLocalDrawerHtml(st) {
@@ -145,7 +301,7 @@
     const activePresetId = shellState.selectedProviderId || llm.providerPreset || 'deepseek';
     const preset = findProviderPreset(catalog, activePresetId);
     const dataDir = (st.localEngine && st.localEngine.dataDir) || '';
-    const presetCount = (st.localEngine && st.localEngine.presetCount) || 20;
+    const presetCount = (st.localEngine && st.localEngine.presetCount) || 28;
 
     const providerChips = catalog.map((p) => `
       <button type="button"
@@ -160,8 +316,27 @@
       : (llm.baseUrl || (preset && preset.baseUrl) || 'https://api.deepseek.com/v1');
     const displayModel = (preset && preset.id !== llm.providerPreset)
       ? preset.defaultModel
-      : (llm.model || (preset && preset.defaultModel) || 'deepseek-chat');
+      : (llm.model || (preset && preset.defaultModel) || 'deepseek-v4.1-flash-1214');
     const thinkingOff = llm.thinkingMode !== 'on';
+    const discovered = Array.isArray(llm.discoveredProviders) ? llm.discoveredProviders : [];
+
+    const discoveredHtml = discovered.length > 0
+      ? `<div class="trpg-desktop-note" style="color:#8be0ff;margin-bottom:4px;">
+           🔗 已自动识别本机 DSH <code>cordis.patch.yml</code> 模型列表（点击一键填入）：
+         </div>
+         <div class="trpg-desktop-chips">
+           ${discovered.flatMap((dp) => (Array.isArray(dp.models) ? dp.models : []).map((m) => {
+             const mid = typeof m === 'string' ? m : m.id;
+             const mname = (typeof m === 'object' && m && m.name) ? m.name : mid;
+             return `<button type="button" class="trpg-desktop-chip ${llm.model === mid ? 'is-selected' : ''}"
+               data-discovered-provider="${escapeHtml(dp.id || '')}"
+               data-discovered-base="${escapeHtml(dp.baseURL || dp.baseUrl || '')}"
+               data-discovered-model="${escapeHtml(mid || '')}">
+               ${escapeHtml(dp.displayName || dp.id || 'DSH')} · ${escapeHtml(mname || mid)}
+             </button>`;
+           })).join('')}
+         </div>`
+      : '';
 
     return `
       <div class="trpg-desktop-drawer__grid">
@@ -170,7 +345,8 @@
             <span>💻 本机内置巨型引擎 · 大模型接口配置</span>
             <button type="button" class="trpg-desktop-btn" data-desktop-act="close-drawer">收起</button>
           </h4>
-          <div class="trpg-desktop-note">一键选择常用大模型供应商模板（完全脱离 DeepSeek Harness 独立运行）：</div>
+          ${discoveredHtml}
+          <div class="trpg-desktop-note">常用大模型供应商预设（支持 DeepSeek-V4.1-Flash-1214 / Kimi-K2.7-Code / Qwen3.8-27b / GLM-5.3-Flash）：</div>
           <div class="trpg-desktop-chips">${providerChips}</div>
 
           <div class="trpg-desktop-field">
@@ -184,7 +360,7 @@
           </div>
 
           <div class="trpg-desktop-field">
-            <label for="dt-llm-key">API Key（本地加密掩码存储，留空则保持已存密钥 ${llm.hasApiKey ? escapeHtml(llm.apiKeyMasked) : '未配置'}）</label>
+            <label for="dt-llm-key">API Key（本地掩码保存 ${llm.hasApiKey ? escapeHtml(llm.apiKeyMasked) : '未配置'}）</label>
             <input id="dt-llm-key" class="trpg-desktop-input" type="password" placeholder="${llm.hasApiKey ? `已配置 ${escapeHtml(llm.apiKeyMasked)}（不修改请留空）` : '粘贴 sk-...（Ollama 离线模式可留空）'}" />
           </div>
 
@@ -208,18 +384,18 @@
         </div>
 
         <div class="trpg-desktop-card">
-          <h4><span>📂 独立桌面版数据隔离与内置剧本库</span></h4>
+          <h4><span>📂 独立桌面版数据隔离与 28 套剧本库</span></h4>
           <div class="trpg-desktop-note">
-            当前内置标准剧本库：<strong>${escapeHtml(String(presetCount))} 套完整动态世界观剧本</strong> + AI 自适应创世锻造引擎。<br/>
-            所有存档、房间记录与模型配置均独立保存在操作系统用户数据目录，与 DSH 零耦合：
+            当前内置标准剧本库：<strong>${escapeHtml(String(presetCount))} 套带时长标签与大世界文本地图的动态世界观剧本（#1 默认旗舰《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》+ 20 套跨题材世界 + #22–#28 七大桌游豪华专场）</strong> + 🗺 自由探索与副本邀约判定 + 📡 多视角平行旁白 + 12 大热插拔桌游模块 + 4,010+ 词条 + 改名/删除存档与单幕撤回。<br/>
+            存档独立保存在操作系统用户数据目录（连接远端服务端时自动上云托管，断网自动回退本地续玩）：
           </div>
-          <div class="trpg-desktop-field" style="margin-top:10px;">
+          <div class="trpg-desktop-field" style="margin-top:8px;">
             <label>本机独立持久化目录</label>
             <input class="trpg-desktop-input" type="text" readonly value="${escapeHtml(dataDir)}" />
           </div>
           <div class="trpg-desktop-row">
-            <button type="button" class="trpg-desktop-btn" data-desktop-act="open-data-dir">📂 在资源管理器打开存档目录</button>
-            <button type="button" class="trpg-desktop-btn" data-desktop-act="switch-remote-view">🌐 切换到远端服务端直连配置</button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="open-data-dir">📂 打开本地存档目录</button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="switch-remote-view">🌐 切换到远端服务端直连与云同步</button>
           </div>
           ${shellState.feedbackText ? `<div class="trpg-desktop-status-msg">${escapeHtml(shellState.feedbackText)}</div>` : ''}
         </div>
@@ -231,6 +407,8 @@
     const remote = st.remoteEngine || {};
     const saved = Array.isArray(remote.savedTargets) ? remote.savedTargets : [];
     const probe = remote.lastProbe;
+    const continuity = st.continuity || {};
+    const lastSync = continuity.lastSyncSummary;
 
     const savedChips = saved.length > 0
       ? `<div class="trpg-desktop-chips">
@@ -242,7 +420,7 @@
       <div class="trpg-desktop-drawer__grid">
         <div class="trpg-desktop-card">
           <h4>
-            <span>🌐 直连远端巨型服务端模式（局域网 / WireGuard 回家隧道 / 公网跳板）</span>
+            <span>🌐 直连远端巨型服务端 & 离线分离无缝续接（局域网 / WireGuard / 公网跳板）</span>
             <button type="button" class="trpg-desktop-btn" data-desktop-act="close-drawer">收起</button>
           </h4>
           <div class="trpg-desktop-field">
@@ -257,16 +435,20 @@
               ⚡ 测试连接与延迟
             </button>
             <button type="button" class="trpg-desktop-btn trpg-desktop-btn--primary" data-desktop-act="connect-remote">
-              🌐 立即直连远端巨型服务端
+              🌐 连接并自动同步存档上云托管
+            </button>
+            <button type="button" class="trpg-desktop-btn" data-desktop-act="manual-resync">
+              🔄 立即重连并同步最新进度
             </button>
             <button type="button" class="trpg-desktop-btn" data-desktop-act="switch-local">
-              💻 切回本机独立引擎
+              💻 切回纯本机模式
             </button>
           </div>
           <div class="trpg-desktop-note">
-            直连开启后，桌面窗口内的单人跑团、20 套剧本开房、AI 自适应创世与多人小队 WebSocket 实时同步将直接运行在远端服务端上，随时可在桌面与手机 APK 间无缝接力云端存档。
+            <strong>动态前后端无缝续接机制</strong>：① 连上服务端自动将本地存档同步上云并交由服务端托管运行（本地实时镜像热备）；② 若网络中断，自动无缝切回本机离线续玩不卡顿；③ 重连恢复时，服务端<strong>先自动备份云端旧档</strong>至 <code>backups/</code>，再采用本机离线最新进度无缝接管续跑！
           </div>
-          ${probe ? `<div class="trpg-desktop-status-msg">✅ 最近测速：${escapeHtml(probe.httpBase)} · 延迟 ${probe.latencyMs}ms · 版本 v${escapeHtml(probe.version)} · 活跃房间 ${probe.roomCount} · 在线玩家 ${probe.onlinePlayers}</div>` : ''}
+          ${probe ? `<div class="trpg-desktop-status-msg">✅ 最近测速：${escapeHtml(probe.httpBase)} · 延迟 ${probe.latencyMs}ms · 版本 v${escapeHtml(probe.version)} · 活跃房间 ${probe.roomCount}</div>` : ''}
+          ${lastSync ? `<div class="trpg-desktop-status-msg">🔄 最近云同步：已同步 ${lastSync.totalSynced} 个跑团存档（离线续接覆盖 ${lastSync.adoptedOfflineCount || 0} 个）</div>` : ''}
           ${shellState.feedbackText ? `<div class="trpg-desktop-status-msg">${escapeHtml(shellState.feedbackText)}</div>` : ''}
         </div>
       </div>
@@ -274,6 +456,65 @@
   }
 
   function bindBarEvents(root) {
+    const sizeRange = root.querySelector('#dt-ap-fontsize');
+    if (sizeRange) {
+      sizeRange.addEventListener('input', () => {
+        shellState.appearance.fontSize = Number(sizeRange.value) || 13;
+        applyAppearanceToDom();
+        renderBar(root);
+      });
+    }
+
+    const alphaRange = root.querySelector('#dt-ap-alpha');
+    if (alphaRange) {
+      alphaRange.addEventListener('input', () => {
+        shellState.appearance.cardAlpha = Number(alphaRange.value) || 68;
+        applyAppearanceToDom();
+        renderBar(root);
+      });
+    }
+
+    root.querySelectorAll('[data-ap-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        shellState.appearance.fontSize = Number(btn.getAttribute('data-ap-size')) || 13;
+        applyAppearanceToDom();
+        renderBar(root);
+      });
+    });
+
+    root.querySelectorAll('[data-ap-font]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        shellState.appearance.fontFamily = btn.getAttribute('data-ap-font') || 'system-sans';
+        applyAppearanceToDom();
+        renderBar(root);
+      });
+    });
+
+    root.querySelectorAll('[data-ap-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const theme = btn.getAttribute('data-ap-theme') || 'starfield-glass';
+        shellState.appearance.theme = theme;
+        if (theme === 'pure-glass') shellState.appearance.cardAlpha = 42;
+        else if (theme === 'abyss-dark') shellState.appearance.cardAlpha = 94;
+        else if (theme === 'starfield-glass') shellState.appearance.cardAlpha = 68;
+        applyAppearanceToDom();
+        renderBar(root);
+      });
+    });
+
+    root.querySelectorAll('[data-discovered-model]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pId = btn.getAttribute('data-discovered-provider') || '';
+        const bUrl = btn.getAttribute('data-discovered-base') || '';
+        const mId = btn.getAttribute('data-discovered-model') || '';
+        if (pId) shellState.selectedProviderId = pId;
+        const baseInput = root.querySelector('#dt-llm-base');
+        const modelInput = root.querySelector('#dt-llm-model');
+        if (baseInput && bUrl) baseInput.value = bUrl;
+        if (modelInput && mId) modelInput.value = mId;
+      });
+    });
+
     root.querySelectorAll('[data-provider-chip]').forEach((btn) => {
       btn.addEventListener('click', () => {
         shellState.selectedProviderId = btn.getAttribute('data-provider-chip');
@@ -295,6 +536,20 @@
         try {
           if (act === 'close-drawer') {
             shellState.drawerMode = null;
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'dismiss-banner') {
+            const b = shellState.status && shellState.status.continuity && shellState.status.continuity.lastReconnectBanner;
+            if (b && b.at) shellState.dismissedBannerAt = b.at;
+            renderBar(root);
+            return;
+          }
+
+          if (act === 'toggle-appearance-drawer') {
+            // If server's native appearance button exists, allow user to use either; toggle our sleek bar drawer
+            shellState.drawerMode = shellState.drawerMode === 'appearance' ? null : 'appearance';
             renderBar(root);
             return;
           }
@@ -326,6 +581,19 @@
             return;
           }
 
+          if (act === 'manual-resync') {
+            shellState.feedbackText = '正在探测远端服务端并同步离线最新存档…';
+            renderBar(root);
+            const res = await desktopFetchJson('/api/desktop/resync', {
+              method: 'POST',
+              body: '{}',
+            });
+            shellState.feedbackText = (res.banner && res.banner.message) || '✅ 已成功重连并同步至远端巨型服务端！';
+            await refreshDesktopStatus(root);
+            triggerMainAppRefresh();
+            return;
+          }
+
           if (act === 'probe-remote') {
             const urlInput = root.querySelector('#dt-remote-url');
             const remoteUrl = urlInput ? urlInput.value.trim() : '';
@@ -351,7 +619,7 @@
               method: 'POST',
               body: JSON.stringify({ mode: 'remote', remoteUrl }),
             });
-            shellState.feedbackText = `已直连远端巨型服务端：${res.httpBase}`;
+            shellState.feedbackText = `🟢 已直连并同步存档至远端巨型服务端：${res.httpBase}`;
             shellState.drawerMode = null;
             await refreshDesktopStatus(root);
             triggerMainAppRefresh();
@@ -431,21 +699,33 @@
 
   async function refreshDesktopStatus(root) {
     try {
+      const prevSyncStatus = shellState.status && shellState.status.syncStatus;
       const status = await desktopFetchJson('/api/desktop/status', { method: 'GET' });
       shellState.status = status;
       if (status.localEngine && status.localEngine.llm && status.localEngine.llm.providerPreset) {
         shellState.selectedProviderId = status.localEngine.llm.providerPreset;
       }
       renderBar(root);
+      if (prevSyncStatus && prevSyncStatus !== status.syncStatus) {
+        triggerMainAppRefresh();
+      }
     } catch {
       // Non-fatal
     }
   }
 
   function boot() {
+    applyAppearanceToDom();
     const root = createBarRoot();
     renderBar(root);
     refreshDesktopStatus(root);
+
+    // Poll continuity status every 5s when remote mode is active so auto-reconnect & detach banners update live
+    setInterval(() => {
+      if (shellState.status && shellState.status.mode === 'remote') {
+        refreshDesktopStatus(root);
+      }
+    }, 5000);
 
     // Lightweight heartbeat every 20s for launcher liveness tracking
     setInterval(() => {

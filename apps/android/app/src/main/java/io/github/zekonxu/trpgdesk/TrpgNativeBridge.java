@@ -191,15 +191,15 @@ public final class TrpgNativeBridge {
         try {
             JSONObject info = new JSONObject();
             info.put("packageName", activity.getPackageName());
-            info.put("versionName", "2.0.0");
-            info.put("versionCode", 20000);
+            info.put("versionName", "2.2.0");
+            info.put("versionCode", 20200);
             info.put("platform", "android");
             info.put("sdkInt", Build.VERSION.SDK_INT);
             info.put("manufacturer", Build.MANUFACTURER);
             info.put("model", Build.MODEL);
             return info.toString();
         } catch (Exception e) {
-            return "{\"platform\":\"android\",\"versionName\":\"2.0.0\"}";
+            return "{\"platform\":\"android\",\"versionName\":\"2.2.0\"}";
         }
     }
 
@@ -374,7 +374,7 @@ public final class TrpgNativeBridge {
         conn.setRequestMethod(method);
         conn.setUseCaches(false);
         conn.setRequestProperty("Accept", "application/json, text/event-stream, */*");
-        conn.setRequestProperty("User-Agent", "TRPGDesk-Standalone-Android/2.0.0");
+        conn.setRequestProperty("User-Agent", "TRPGDesk-Standalone-Android/2.1.0");
 
         JSONObject headers = req.optJSONObject("headers");
         if (headers != null) {

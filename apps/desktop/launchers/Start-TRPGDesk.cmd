@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul 2>&1
-title TRPG Desk Desktop v2.0.0
+title TRPG Desk Desktop v2.2.0
 
 set "ROOT_DIR=%~dp0"
 if exist "%ROOT_DIR%TRPGDesk.exe" (

@@ -1,5 +1,15 @@
 /**
- * TRPG Desk · 跑团台独立版 v2.0.0 — Main Mobile UI Controller (`app.js`)
+ * TRPG Desk · 跑团台独立版 v2.1.0 — Main Mobile UI Controller (`app.js`)
+ *
+ * Includes all v2.1.0 capabilities:
+ * - 21 Built-in Standard Campaigns (#1 Default Featured《云津问剑录》) + Duration Tags & Filters
+ * - Option-First + Custom Input Co-Creation UX (clickable chips + 🎲 随机换一批灵感 + optional custom twist)
+ * - Campaign Deletion, Scene Beat Rollback (`⏪ 撤回本幕`), and Single Entry Deletion (`🗑`)
+ * - Top-Bar `🎨 外观` Modal (default `13px` system-sans + `68%` Starfield Glassmorphism, font slider 11-20px, 4 fonts, 3 densities, 5 themes)
+ * - Top-Bar `⚙ 模型` Modal (DeepSeek-V4.1-Flash-1214 / V4.1-Flash / Kimi-K2.7-Code / Qwen3.8-27b / GLM-5.3-Flash, `thinking: { type: "disabled" }` default ON, `📋 粘贴 DSH cordis.patch.yml 一键导入`, `🔄 从网关拉取 /v1/models 列表`, DeepSeek Official Balance)
+ * - Per-Character Personal Shops (`characterShops[actorId]`) & Multi-Rule Gated Refresh (`shopRules`: cooldown turns, day cycle, `🃏 得卡共鸣刷新`, `🎫 行商刷新令`)
+ * - Live Hot-Adjustable Duration Engine (`short-sprint` `🏆 完赛综合评分排行榜` & `endless-chapters` infinite chapters)
+ * - Dynamic Hybrid Online/Offline Continuity (`POST /api/sync/handshake`: connect auto-sync -> disconnect auto-fallback to local offline -> reconnect server backup + adopt latest local save)
  */
 import {
   exportJsonShare,
@@ -10,29 +20,72 @@ import {
   storageSetJson,
 } from './bridge.js';
 import {
+  DURATION_MODE_META,
   DirectorMod,
   EconomyMod,
   RESURRECTION_LAWS,
+  TraitsMod,
+  advanceStandaloneStageOrChapter,
+  applyWorldMapActionInApp,
+  assignCharacterTraits,
+  assignWerewolfRolesInApp,
   buildCustomWorldForgePrompt,
+  buyFromCharacterPersonalShop,
+  calculateStandaloneScoreboard,
+  castSocialVoteInApp,
+  collectLocalCampaignsForHandshake,
   createCustomWorldCampaign,
   deleteStandaloneCampaign,
+  deleteStandaloneEntry,
+  enterDungeonInApp,
+  executeBoardGameModuleActionInApp,
+  exploreCurrentLocationInApp,
+  getActorTraitEffectsInApp,
   getCharacterLifeBadge,
+  getCharacterShopEligibility,
+  getDefaultPresetId,
+  getSceneSnapshotCount,
   getStandaloneCampaign,
+  getTotalTraitsCount,
+  getWorldMapOverviewInApp,
+  grantCardRefreshChargeOnDraw,
   hubExchangeReviveCharacter,
   hydrateCampaignState,
   importStandaloneCampaignJson,
+  inviteCompanionToDungeonInApp,
   launchPresetCampaign,
+  listBoardGameModulesInApp,
   listBuiltInPresets,
+  listShopOwners,
   listStandaloneCampaigns,
   maskStateForPlayer,
+  mirrorRemoteStateToLocalStandby,
+  performLocationActionInApp,
   performPlayerManualRoll,
   recordPlayerChoice,
+  refreshCharacterPersonalShop,
+  renameStandaloneCampaign,
   resetRunKeepEndings,
+  resolvePokerDuelCheckInApp,
+  restAtHomeInApp,
+  returnToBaseInApp,
+  rollCharacterTraits,
+  rollbackStandaloneScene,
   saveStandaloneCampaign,
+  searchCharacterTraits,
   setActiveStandaloneCampaign,
+  simulateOffscreenCompanionsInApp,
+  toggleBoardGameModuleInApp,
+  travelToLocationInApp,
+  travelToRealmInApp,
+  useWerewolfSkillInApp,
+  verifyCompanionSheetInApp,
 } from './standalone-engine.js';
 import {
   PROVIDER_PRESETS,
+  fetchGatewayModels,
+  getAllAvailableProviders,
+  importCordisPatchYamlToConfig,
   loadLlmConfig,
   openDeepSeekPlatformConsole,
   queryDeepSeekBalance,
@@ -40,16 +93,125 @@ import {
   runAutonomousGmTurn,
   saveLlmConfig,
 } from './ai-gm-runner.js';
-import { createMultiplayerClient, formatMultiplayerBatchPrompt } from './mp-client.js';
+import {
+  createMultiplayerClient,
+  formatMultiplayerBatchPrompt,
+  isNetworkUnreachableError,
+} from './mp-client.js';
 
 const CHAT_STORAGE_PREFIX = 'chat_history_';
+const APPEARANCE_STORAGE_KEY = 'ui_appearance_v21';
+
+/* -------------------------------------------------------------------------- */
+/* Option-First Co-Creation Inspiration Pools (#54)                           */
+/* -------------------------------------------------------------------------- */
+
+const FORGE_WORLD_HOOK_POOL = [
+  { title: '深海蒸汽潜艇：第七海沟遗民', genre: '深海悬疑 · 蒸汽潜航', concept: '地面沉没百年后，你们驾驶老旧的七号蒸汽潜艇潜入万米海沟打捞旧文明信标，声呐里却传来失踪旗舰的摩斯敲击声。', law: 'realistic-no-resurrection' },
+  { title: '午夜四号便利店：规则怪谈夜班', genre: '规则怪谈 · 都市灵异', concept: '每逢零点起雾，街角便利店便会迎来不属于阳间的顾客；收银台下压着一张被涂改过半截的夜班守则。', law: 'mystic-revival' },
+  { title: '浮空炼金学园：星轨失重社', genre: '学院奇幻 · 青春群像', concept: '悬浮在云海之上的炼金学园即将举行百社星轨试炼，你们的废柴社团意外捡到了一枚会说话的古代星核。', law: 'story-armor' },
+  { title: '霓虹灵脉局：赛博修仙缉妖录', genre: '赛博修仙 · 都市异能', concept: '巨企用灵石反应堆点亮不夜城，义体剑修与电子符师在霓虹雨巷追查一段失控渡劫的AI剑灵。', law: 'hub-exchange-revive' },
+  { title: '绿洲方舟列车：沙海温室守望者', genre: '末世经营 · 公路求生', concept: '永昼沙暴吞没旧大陆，你们守着最后一节搭载生态温室的装甲列车沿废弃铁轨寻找净水绿洲。', law: 'realistic-no-resurrection' },
+  { title: '大唐不良司：鬼市灯笼奇案', genre: '古风探案 · 盛唐诡事', concept: '上元灯会前夕，长安地下鬼市流出能买断明日寿数的红纸灯笼，大理寺与江湖暗桩齐聚西市。', law: 'realistic-no-resurrection' },
+  { title: '群星流放号：失忆舰桥苏醒', genre: '太空歌剧 · 星舰解谜', concept: '冷冻舱警报将你们从深空航行中提前唤醒，星图显示飞船已偏离航道三千光年，舰桥留着未发出的警告。', law: 'hub-exchange-revive' },
+  { title: '云海牧龙岛：退休魔王的烘焙屋', genre: '田园养老 · 治愈经营', concept: '卸下戎装隐居在四季如春的浮空小岛开面包房，来店里赊账的客人却全是微服私访的勇者与幼龙。', law: 'story-armor' },
+  { title: '红雾回廊：十二神明赌局', genre: '无限流 · 智斗闯关', concept: '钟声敲响即被拉入风格迥异的箱庭副本，通关评级可在中枢黑市兑换血统神装与复活契约。', law: 'hub-exchange-revive' },
+  { title: '穿成必死反派后的好感破局书', genre: '穿书逆袭 · 权谋轻喜', concept: '睁眼成了原著第三章就会领便当的恶役少主，必须靠谋略与真诚扭转三位关键主角的杀意旗标。', law: 'story-armor' },
+  { title: '雾都发条侦探社：蒸汽飞艇劫案', genre: '蒸汽朋克 · 推理冒险', concept: '皇家以太飞艇首航夜失窃了帝国差分机核心，齿轮雾都的各方势力把目光投向你们的小侦探社。', law: 'realistic-no-resurrection' },
+  { title: '青岚灵茶山：一壶长生岁月', genre: '修仙种田 · 慢热长生', concept: '不争秘境杀伐，只在云雾半山腰种灵茶、养灵宠、招待过往剑仙，于烟火日常里感悟大道。', law: 'mystic-revival' },
+];
+
+const FORGE_PROTAG_POOL = [
+  { role: '表面散漫实则藏着底牌的破局者', name: '林澈' },
+  { role: '能听见旧物残存记忆的鉴宝师', name: '沈清河' },
+  { role: '带着半册无字秘卷的年轻社长', name: '顾行舟' },
+  { role: '算无遗策但总心软护短的战术参谋', name: '陆沉' },
+  { role: '刚退休只想过安稳日子的前任王牌', name: '江牧' },
+  { role: '精通机关巧手与黑市议价的游商向导', name: '苏野' },
+  { role: '直觉敏锐、擅长在修罗场圆场的交涉专家', name: '许知远' },
+  { role: '身负微弱异常共鸣体质的新晋调查员', name: '陈暮' },
+  { role: '料理与急救满点的可靠小队主心骨', name: '温叙' },
+];
+
+const FORGE_PARTY_VIBE_POOL = [
+  '1主角 + 3位性格反差鲜明女主（傲娇护短 / 冷静腹黑 / 元气直球），纯粹合作无背叛，好感自然升温',
+  '欢喜冤家轻喜剧群像：队友嘴上互相拆台吐槽、关键时刻默契拉满，偶有微妙吃醋小修罗场',
+  '双人宿命搭档 + 沿途结识神秘新同伴：高默契深度羁绊，彼此藏着与主线相连的往事底牌',
+  '5～8人迷雾悬疑群像：有人可拉拢入队、有人暗藏第三方阵营使命，需试探甄别真假盟友',
+  '纯粹热血战友情群像：无恋爱锁线，专注战术配合、生死托付与高燃群像破局',
+  '治愈温馨邻里小队：重日常烟火、夜聊美食与细腻心事，全员免死保护安心慢玩',
+];
+
+function getDefaultAppearance() {
+  return {
+    fontSize: 13,
+    fontFamily: 'system-sans', // 'system-sans' | 'maple-mono' | 'classic-serif' | 'sci-terminal'
+    density: 'compact', // 'compact' | 'standard' | 'relaxed'
+    theme: 'starfield-glass', // 'starfield-glass' | 'pure-minimal' | 'abyss-contrast' | 'parchment-gold' | 'cyber-grid'
+    cardAlphaPct: 68,
+    enableBlur: true,
+  };
+}
+
+function loadAppearance() {
+  const saved = storageGetJson(APPEARANCE_STORAGE_KEY, null);
+  return { ...getDefaultAppearance(), ...(saved || {}) };
+}
+
+function saveAppearance(patch = {}) {
+  const next = { ...loadAppearance(), ...patch };
+  next.fontSize = Math.max(11, Math.min(20, Number(next.fontSize) || 13));
+  next.cardAlphaPct = Math.max(30, Math.min(98, Number(next.cardAlphaPct) || 68));
+  storageSetJson(APPEARANCE_STORAGE_KEY, next);
+  applyAppearanceToDom(next);
+  return next;
+}
+
+function applyAppearanceToDom(appCfg) {
+  const cfg = appCfg || loadAppearance();
+  const rootEl = document.documentElement;
+  const shellEl = document.getElementById('app-root');
+  if (rootEl) {
+    rootEl.style.setProperty('--trpg-font-size', `${cfg.fontSize}px`);
+    rootEl.style.setProperty('--trpg-card-alpha', (cfg.cardAlphaPct / 100).toFixed(2));
+    rootEl.style.setProperty('--trpg-blur', cfg.enableBlur ? '12px' : '0px');
+  }
+  if (shellEl) {
+    shellEl.dataset.font = cfg.fontFamily || 'system-sans';
+    shellEl.dataset.density = cfg.density || 'compact';
+    shellEl.dataset.theme = cfg.theme || 'starfield-glass';
+  }
+}
 
 const ui = {
   mobilePane: 'desk', // 'desk' | 'chat'
   deskTab: 'overview', // 'overview' | 'player' | 'party' | 'shop' | 'cards' | 'skills' | 'director' | 'mp'
-  modal: null, // null | 'campaigns' | 'llm'
+  modal: null, // null | 'campaigns' | 'llm' | 'appearance' | 'scoreboard'
   campaignModalTab: 'presets', // 'presets' | 'forge' | 'saves'
   presetSearch: '',
+  presetDurationFilter: 'all', // 'all' | 'short-sprint' | 'feature-4h' | 'multi-day' | 'endless-chapters'
+  presetDurationOverride: '',
+  forgeChipSeed: 0,
+  selectedHookIdx: 0,
+  selectedProtagIdx: 0,
+  selectedVibeIdx: 0,
+  selectedForgeDuration: 'feature-4h',
+  forgeCustomIdea: '',
+  forgeCustomName: '',
+  activeShopActorId: 'pc',
+  latestScoreboard: null,
+  lastVerifyResultByActor: {},
+  traitsModalActor: 'pc',
+  traitsSearchQuery: '',
+  rolledTraitsPreview: [],
+  lastWerewolfResult: null,
+  mapZoneFilter: 'all',
+  selectedMapLocationId: '',
+  mapInviteApproach: 'affinity',
+  mapInviteGoldOffer: 20,
+  lastMapFeedback: '',
+  lastMapPrompt: '',
+  renameTargetCampaignId: '',
   selectedMultiChoices: new Set(),
   customChoiceDraft: '',
   chatInputDraft: '',
@@ -65,7 +227,9 @@ const ui = {
   adHocRollOpen: false,
   balanceLoading: false,
   balanceResult: null,
-  remoteLlmInfo: null,
+  fetchingModels: false,
+  yamlImportOpen: false,
+  yamlImportDraft: '',
   mpRoomsList: [],
   mpLoading: false,
   toastText: '',
@@ -76,11 +240,47 @@ let localState = null;
 let chatMessages = [];
 
 const mpClient = createMultiplayerClient({
+  getLocalHandshakePayload() {
+    return collectLocalCampaignsForHandshake();
+  },
+  onSyncHandshakeCompleted(_res, activeRes, snap) {
+    if (activeRes && activeRes.state) {
+      localState = mirrorRemoteStateToLocalStandby(activeRes.state, {
+        campaignId: activeRes.campaignId,
+        roomCode: activeRes.roomCode,
+        serverUrl: snap.serverUrl,
+      });
+      loadChatForCurrentCampaign(localState?.campaign?.id || '');
+      if (activeRes.action === 'backed_up_server_and_adopted_client') {
+        showToast(
+          `✅ 已重连服务端：云端旧档已备份，已用本地最新进度（修订 #${activeRes.revision}）无缝接管至服务端继续运行！`,
+          4200,
+        );
+      } else if (activeRes.action === 'uploaded_new') {
+        showToast(`🟢 本地存档已自动上传挂载至云端房间 ${activeRes.roomCode}！`);
+      } else {
+        showToast(`🟢 已同步连接云端最新进度（房间 ${activeRes.roomCode} · 修订 #${activeRes.revision}）！`);
+      }
+    }
+    renderApp();
+  },
+  onOfflineDetached() {
+    if (localState) {
+      localState = saveStandaloneCampaign(localState, { bumpRevision: false, markOfflineDirty: true });
+    }
+    showToast('🟠 服务端连接中断：已无缝切换至手机本地离线续玩模式（重连后自动备份云端并续接）！', 4200);
+    renderApp();
+  },
   onStatusChange(_snap, reason) {
     if (reason !== 'poll') renderApp();
   },
-  onRemoteStateUpdated(newState) {
+  onRemoteStateUpdated(newState, room) {
     hydrateCampaignState(newState);
+    localState = mirrorRemoteStateToLocalStandby(newState, {
+      campaignId: newState?.campaign?.id,
+      roomCode: room?.roomCode || mpClient.getSnapshot().activeRoom?.roomCode,
+      serverUrl: mpClient.getSnapshot().serverUrl,
+    });
     renderApp();
   },
   onRemoteGmStream(msg) {
@@ -162,16 +362,27 @@ async function persistActiveStateMutation(mutatedState, source = 'mobile-ui') {
   const mpSnap = mpClient.getSnapshot();
   if (mpSnap.inRoom) {
     if (mpSnap.isHost) {
-      await mpClient.pushAuthoritativeState(mutatedState, source);
+      try {
+        await mpClient.pushAuthoritativeState(mutatedState, source);
+        localState = mirrorRemoteStateToLocalStandby(mutatedState, {
+          campaignId: mutatedState?.campaign?.id,
+          roomCode: mpSnap.activeRoom?.roomCode,
+          serverUrl: mpSnap.serverUrl,
+        });
+        return;
+      } catch (err) {
+        if (!isNetworkUnreachableError(err)) throw err;
+        // Network dropped mid-push -> fall through to offline-dirty local save!
+      }
+    } else {
+      return;
     }
-    return;
   }
-  localState = saveStandaloneCampaign(mutatedState);
+  const isOfflineDetached = mpClient.getSnapshot().hybridMode === 'offline-detached';
+  localState = saveStandaloneCampaign(mutatedState, {
+    markOfflineDirty: isOfflineDetached ? true : undefined,
+  });
 }
-
-/* -------------------------------------------------------------------------- */
-/* Hardware Back Button Handler (`MainActivity.onBackPressed`)                */
-/* -------------------------------------------------------------------------- */
 
 window.__trpgHandleBack = () => {
   if (ui.modal) {
@@ -239,6 +450,12 @@ async function triggerLocalAiGmTurn(userPrompt, options = {}) {
         renderApp();
       },
       async onStateMutated(updatedState, meta) {
+        // Advance shop cooldown counters on scene updates
+        if (meta.toolName === 'trpg_update' && meta.args?.action === 'scene') {
+          for (const cShop of Object.values(updatedState.characterShops || {})) {
+            cShop.turnsSinceRefresh = (Number(cShop.turnsSinceRefresh) || 0) + 1;
+          }
+        }
         await persistActiveStateMutation(updatedState, `gm-${meta.toolName}`);
       },
     });
@@ -248,7 +465,7 @@ async function triggerLocalAiGmTurn(userPrompt, options = {}) {
       content: result.assistantText,
       tools: ui.streamingTools.slice(),
     });
-    if (options.pushToMpRoom) {
+    if (options.pushToMpRoom && mpClient.getSnapshot().inRoom) {
       await mpClient.pushAuthoritativeState(targetState, 'mobile-host-gm');
     }
     if (result.pausedForManualRoll) {
@@ -285,7 +502,11 @@ function scheduleStreamDomPatch() {
     streamRafPending = false;
     const el = document.getElementById('live-stream-bubble');
     if (el) {
-      el.textContent = ui.streamingText || (ui.streamingReasoning ? `💭 思考中：${ui.streamingReasoning.slice(-160)}` : '⚡ AI 主持人正在组织剧场分镜与工具调用…');
+      el.textContent =
+        ui.streamingText ||
+        (ui.streamingReasoning
+          ? `💭 思考中：${ui.streamingReasoning.slice(-160)}`
+          : '⚡ AI 主持人正在组织剧场分镜与工具调用…');
       const box = document.getElementById('chat-scroll-box');
       if (box) box.scrollTop = box.scrollHeight;
     } else {
@@ -300,27 +521,40 @@ function scheduleStreamDomPatch() {
 
 function renderHeader(rawState, mpSnap, llmCfg) {
   const eff = resolveEffectiveModelAndThinking(llmCfg);
-  const shortModel = (eff.effectiveModel || 'deepseek-chat').split('/').pop().slice(0, 16);
+  const shortModel = (eff.effectiveModel || 'v4.1-flash').split('/').pop().slice(0, 14);
   const title = rawState?.campaign?.title || '选择或创建跑团剧本';
-  const sub = mpSnap.inRoom
-    ? `🌐 房间 ${mpSnap.activeRoom.roomCode} · ${mpSnap.roomInfo?.gmMode === 'server-engine' ? '服务端引擎' : (mpSnap.isHost ? '手机房主GM' : '联机队员')}`
-    : `${rawState?.campaign?.episode || '本机离线巨型引擎'} · 修订 #${rawState?.revision ?? 0}`;
+
+  let sub = `${rawState?.campaign?.episode || '本机离线引擎'} · 修订 #${rawState?.revision ?? 0}`;
+  let hybridBtnText = '📱 本机';
+  let hybridBtnClass = '';
+  if (mpSnap.hybridMode === 'cloud-hosted') {
+    sub = `🟢 云端托管 ${mpSnap.activeRoom.roomCode} · 修订 #${rawState?.revision ?? 0}`;
+    hybridBtnText = `🟢 ${esc(mpSnap.activeRoom.roomCode)}`;
+    hybridBtnClass = 'remote-on';
+  } else if (mpSnap.hybridMode === 'offline-detached') {
+    sub = `🟠 离线续玩中 (重连自动备份续接) · 修订 #${rawState?.revision ?? 0}`;
+    hybridBtnText = '🟠 离线·重连';
+  }
 
   return `
     <header class="top-header">
       <div class="brand-group">
-        <div class="brand-logo" title="TRPG Desk v2.0.0">🎲</div>
+        <div class="brand-logo" title="TRPG Desk v2.2.0">🎲</div>
         <button class="campaign-picker-btn" data-action="open-campaigns-modal">
           <span class="campaign-picker-title">📚 ${esc(title)} ▾</span>
           <span class="campaign-picker-sub">${esc(sub)}</span>
         </button>
+        ${rawState ? `<button class="pill-btn" data-action="open-rename-modal" data-id="${esc(rawState.campaign?.id || '')}" title="重命名当前跑团">✏️</button>` : ''}
       </div>
       <div class="header-actions">
-        <button class="pill-btn ${mpSnap.inRoom ? 'remote-on' : ''}" data-action="jump-mp-tab">
-          ${mpSnap.inRoom ? `🌐 ${esc(mpSnap.activeRoom.roomCode)}` : '📱 本机 / 联机'}
+        <button class="pill-btn ${hybridBtnClass}" data-action="${mpSnap.hybridMode === 'offline-detached' ? 'mp-reconnect-now' : 'jump-mp-tab'}">
+          ${hybridBtnText}
+        </button>
+        <button class="pill-btn" data-action="open-appearance-modal" title="外观字号与星空通透度">
+          🎨 外观
         </button>
         <button class="pill-btn accent" data-action="open-llm-modal">
-          ⚙ ${esc(shortModel)} · ${llmCfg.disableThinking ? '⚡关思考' : '🧠开思考'}
+          ⚙ ${esc(shortModel)} · ${llmCfg.disableThinking ? '⚡关' : '🧠开'}
         </button>
       </div>
     </header>
@@ -333,69 +567,95 @@ function renderManualDiceRollerCard(rawState, mpSnap) {
   const fateLeft = rawState.directorConfig?.rollConfig?.fateRerolls?.current ?? 2;
   const fateMax = rawState.directorConfig?.rollConfig?.fateRerolls?.max ?? 2;
   const abilityHand = rawState.randomizers?.decks?.ability?.hand || [];
-  const assistAllies = (rawState.party || []).filter((m) => m.lifeStatus === 'active' && (m.relationship?.assistBonus || 0) > 0);
+  const assistAllies = (rawState.party || []).filter(
+    (m) => m.lifeStatus === 'active' && ((m.relationship?.assistBonus || 0) > 0 || DirectorMod.getCompanionAssistBonus?.(m) > 0),
+  );
+  const dur = rawState.directorConfig?.duration || { mode: 'feature-4h', currentNode: 1, targetNodes: 3, chapterIndex: 1 };
+  const durTag =
+    dur.mode === 'short-sprint'
+      ? `⚡ 速通关卡 ${dur.currentNode}/${dur.targetNodes}`
+      : dur.mode === 'endless-chapters'
+        ? `♾ 无限第 ${dur.chapterIndex || 1} 章`
+        : DURATION_MODE_META[dur.mode]?.shortLabel || '🎬 黄金剧场';
 
   const topStrip = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:5px">
       <div class="tag-row">
-        <span class="badge gold">✨ 命运重投点 ${fateLeft}/${fateMax}</span>
-        ${lastRoll ? `<span class="badge ${lastRoll.success ? 'emerald' : 'rose'}">最近：${esc(lastRoll.label)} = ${esc(lastRoll.total)} (${esc(lastRoll.outcomeLabel || (lastRoll.success ? '成功' : '失败'))})</span>` : '<span class="badge slate">本幕尚无掷骰记录</span>'}
+        <span class="badge cyan">${esc(durTag)}</span>
+        <span class="badge gold">✨ 命运重投 ${fateLeft}/${fateMax}</span>
+        ${lastRoll ? `<span class="badge ${lastRoll.success ? 'emerald' : 'rose'}">最近：${esc(lastRoll.label)} = ${esc(lastRoll.total)} (${esc(lastRoll.outcomeLabel || (lastRoll.success ? '成功' : '失败'))})</span>` : ''}
       </div>
-      ${!pending ? `<button class="btn sm" data-action="toggle-adhoc-roll">${ui.adHocRollOpen ? '收起自由掷骰' : '🎲 自由检定'}</button>` : ''}
+      <div style="display:flex;gap:5px;flex-wrap:wrap">
+        <button class="btn sm gold" data-action="open-scoreboard">🏆 战绩榜</button>
+        <button class="btn sm primary" data-action="execute-poker-duel" ${ui.gmRunning ? 'disabled' : ''}>🃏 扑克对决检定</button>
+        ${!pending ? `<button class="btn sm" data-action="toggle-adhoc-roll">${ui.adHocRollOpen ? '收起掷骰' : '🎲 自由检定'}</button>` : ''}
+      </div>
     </div>
   `;
 
-  if (!pending && !ui.adHocRollOpen && !rawState.lastManualRoll) {
+  if (!pending && !ui.adHocRollOpen && !rawState.lastManualRoll && !rawState.lastPokerDuel) {
     return `<div class="hud-card">${topStrip}</div>`;
   }
 
+  const phaseLabels = {
+    pre_action: '行动前先置检定',
+    mid_exchange: '交锋中即时对抗',
+    post_consequence: '行动后结算检定',
+  };
+
   return `
     <div class="hud-card ${pending ? 'glow-gold' : 'glow-cyan'}">
-      ${topStrip}
+      <div style="margin-bottom:7px">${topStrip}</div>
       ${pending ? `
         <div class="section-title">
           <span>🎲 待亲手检定：${esc(pending.label)}</span>
-          <span class="badge gold">目标 DC ${esc(pending.dc)} · ${esc(String(pending.diceSystem || 'd20').toUpperCase())}</span>
+          <div class="tag-row">
+            ${pending.checkPhase ? `<span class="badge purple">${esc(phaseLabels[pending.checkPhase] || pending.checkPhase)}</span>` : ''}
+            <span class="badge gold">${pending.checkMethod === 'poker_duel' ? '🃏 扑克比手牌' : `DC ${esc(pending.dc)} · ${esc(String(pending.diceSystem || 'd20').toUpperCase())}`}</span>
+          </div>
         </div>
-        <div class="tag-row" style="margin-bottom:8px">
+        <div class="tag-row" style="margin-bottom:7px">
           <span class="badge cyan">执行者：${esc(pending.actor)}</span>
-          ${pending.skillName ? `<span class="badge emerald">匹配技能：${esc(pending.skillName)} Lv.${pending.skillLevel} (+${pending.skillBonus})</span>` : ''}
-          ${pending.equipmentBonus ? `<span class="badge purple">装备修正 +${pending.equipmentBonus}</span>` : ''}
+          ${pending.skillName ? `<span class="badge emerald">${esc(pending.skillName)} Lv.${pending.skillLevel} (+${pending.skillBonus})</span>` : ''}
+          ${pending.equipmentBonus ? `<span class="badge purple">装备 +${pending.equipmentBonus}</span>` : ''}
         </div>
         ${pending.stakesSuccess || pending.stakesFail ? `
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">
+          <div style="font-size:0.9em;color:var(--text-muted);margin-bottom:7px">
             ${pending.stakesSuccess ? `<div>✅ 成功预期：${esc(pending.stakesSuccess)}</div>` : ''}
             ${pending.stakesFail ? `<div>⚠️ 失败风险：${esc(pending.stakesFail)}</div>` : ''}
           </div>
         ` : ''}
       ` : ui.adHocRollOpen ? `
         <div class="section-title"><span>🎲 发起自由可视化检定</span></div>
-        <div style="display:grid;grid-template-columns:1fr 90px;gap:6px;margin-bottom:8px">
-          <input id="adhoc-roll-label" class="input" placeholder="检定名（如：洞察微表情 / 破门）" value="自由行动检定" />
+        <div style="display:grid;grid-template-columns:1fr 84px;gap:6px;margin-bottom:7px">
+          <input id="adhoc-roll-label" class="input" placeholder="检定名（如：洞察微表情）" value="自由行动检定" />
           <input id="adhoc-roll-dc" class="input" type="number" min="2" max="95" value="${rawState.directorConfig?.rollConfig?.baseDc || 12}" placeholder="DC" />
         </div>
       ` : ''}
 
       ${(pending || ui.adHocRollOpen) ? `
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:7px">
           <div>
-            <label style="font-size:11px;color:var(--text-muted)">🃏 打出能力卡助推</label>
+            <label style="font-size:0.84em;color:var(--text-muted)">🃏 打出能力卡助推</label>
             <select id="roll-ability-select" class="select">
               <option value="">不使用能力卡</option>
               ${abilityHand.map((c) => `<option value="${esc(c.instanceId || c.id)}" ${ui.selectedAbilityCardId === (c.instanceId || c.id) ? 'selected' : ''}>${esc(c.name)} (${esc(c.effectText || `+${c.rollBonus || 0}`)})</option>`).join('')}
             </select>
           </div>
           <div>
-            <label style="font-size:11px;color:var(--text-muted)">💕 同伴默契援护</label>
+            <label style="font-size:0.84em;color:var(--text-muted)">💕 同伴默契援护</label>
             <select id="roll-assist-select" class="select">
               <option value="">单人独立检定</option>
-              ${assistAllies.map((a) => `<option value="${esc(a.id)}" ${ui.selectedAssistActorId === a.id ? 'selected' : ''}>${esc(a.name)} 援护 (+${a.relationship.assistBonus})</option>`).join('')}
+              ${assistAllies.map((a) => {
+                const bVal = a.relationship?.assistBonus ?? DirectorMod.getCompanionAssistBonus?.(a) ?? 1;
+                return `<option value="${esc(a.id)}" ${ui.selectedAssistActorId === a.id ? 'selected' : ''}>${esc(a.name)} (+${bVal})</option>`;
+              }).join('')}
             </select>
           </div>
         </div>
         <div class="dice-stage">
           <div class="dice-cube ${ui.diceRolling ? 'rolling' : ''}">${esc(ui.dicePreviewFace)}</div>
-          <button class="btn gold block" style="margin-top:10px;font-size:15px;padding:11px" data-action="execute-visual-roll" ${ui.diceRolling ? 'disabled' : ''}>
+          <button class="btn gold block" style="margin-top:8px;padding:9px" data-action="execute-visual-roll" ${ui.diceRolling ? 'disabled' : ''}>
             ${ui.diceRolling ? '🎲 骰子翻滚判定中…' : '🎲 亲手掷骰！'}
           </button>
         </div>
@@ -407,14 +667,13 @@ function renderManualDiceRollerCard(rawState, mpSnap) {
           <div class="roll-outcome-banner ${esc(rawState.lastManualRoll.outcomeTier || 'success')}">
             【${esc(rawState.lastManualRoll.outcomeLabel)}】 ${esc(rawState.lastManualRoll.label)}
           </div>
-          <div style="font-size:12px;color:#cbd5e1;margin-top:7px;text-align:center">
+          <div style="font-size:0.9em;color:#cbd5e1;margin-top:6px;text-align:center">
             ${esc(rawState.lastManualRoll.formulaText)}
-            ${rawState.lastManualRoll.assistNote ? `<div style="color:var(--accent-pink);margin-top:3px">💕 ${esc(rawState.lastManualRoll.assistNote)}</div>` : ''}
           </div>
-          <div style="display:flex;gap:8px;width:100%;margin-top:10px">
+          <div style="display:flex;gap:7px;width:100%;margin-top:8px">
             ${fateLeft > 0 ? `
               <button class="btn" style="flex:1" data-action="reroll-with-fate" ${ui.diceRolling || ui.gmRunning ? 'disabled' : ''}>
-                ✨ 消耗命运点重投 (${fateLeft})
+                ✨ 命运重投 (${fateLeft})
               </button>
             ` : ''}
             ${(!mpSnap.inRoom || mpSnap.isHost) ? `
@@ -425,6 +684,23 @@ function renderManualDiceRollerCard(rawState, mpSnap) {
           </div>
         </div>
       ` : ''}
+
+      ${rawState.lastPokerDuel ? `
+        <div class="dice-stage" style="margin-top:8px">
+          <div style="font-weight:700;color:var(--accent-gold);margin-bottom:4px">🃏 扑克比手牌对决结果</div>
+          <div class="roll-outcome-banner ${esc(rawState.lastPokerDuel.outcomeTier || 'success')}">
+            【${esc(rawState.lastPokerDuel.outcomeLabel || '对决完成')}】
+          </div>
+          <div style="font-size:0.88em;color:#cbd5e1;margin-top:6px;text-align:center">
+            ${esc(rawState.lastPokerDuel.summaryText || '')}
+          </div>
+          ${(!mpSnap.inRoom || mpSnap.isHost) && rawState.lastPokerDuel.followupPrompt ? `
+            <button class="btn sm primary" style="margin-top:7px" data-action="send-poker-duel-to-gm" ${ui.gmRunning ? 'disabled' : ''}>
+              ⚡ 确认扑克对决结果并推进剧情
+            </button>
+          ` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -433,28 +709,71 @@ function renderOverviewTab(rawState, maskedState, mpSnap) {
   const sc = maskedState.scene || {};
   const choices = Array.isArray(sc.choices) ? sc.choices : [];
   const partyBeats = Array.isArray(sc.partyBeats) ? sc.partyBeats : [];
+  const offscreenNarratives = Array.isArray(sc.offscreenNarratives) ? sc.offscreenNarratives : [];
   const isMulti = sc.selectionMode === 'multiple';
   const boss = maskedState.directorConfig?.boss;
   const triggeredEvent = maskedState.directorConfig?.events?.lastEvent;
+  const snapCount = !mpSnap.inRoom ? getSceneSnapshotCount(rawState?.campaign?.id) : 0;
+  const mapOverview = getWorldMapOverviewInApp(rawState);
 
   return `
+    ${mpSnap.hybridMode === 'offline-detached' ? `
+      <div class="hud-card glow-gold" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span style="font-size:0.92em;color:#fde68a">🟠 当前处于<b>离线本地续玩模式</b>（所有推进已实时存盘，重连后将自动备份云端旧档并用本机最新进度接管）</span>
+        <button class="btn sm gold" data-action="mp-reconnect-now">🔄 立即重连并同步</button>
+      </div>
+    ` : ''}
+
+    ${mapOverview?.currentLocation ? `
+      <div class="hud-card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px">
+        <div class="tag-row">
+          <span class="badge cyan">📍 ${esc(mapOverview.currentLocation.name)}</span>
+          ${mapOverview.currentRealm ? `<span class="badge purple">🌌 ${esc(mapOverview.currentRealm.name)}</span>` : ''}
+          <span class="badge emerald">🗺 迷雾 ${mapOverview.explorationStats?.unlockedCount ?? mapOverview.explorationStats?.unlocked ?? 0}/${mapOverview.explorationStats?.totalCount ?? mapOverview.explorationStats?.total ?? 0} (${mapOverview.explorationStats?.percent || 0}%)</span>
+        </div>
+        <button class="btn sm primary" data-action="set-tab" data-tab="map">🗺 世界地图看板</button>
+      </div>
+    ` : ''}
+
+    ${maskedState.squadTopology && maskedState.squadTopology.mode && maskedState.squadTopology.mode !== 'united' ? `
+      <div class="hud-card glow-gold">
+        <div class="section-title">
+          <span>📍 当前分队 / 阵营编组：${maskedState.squadTopology.mode === 'faction-standoff' ? '⚔ 突发阵营对峙' : '🧭 分头行动编组'}</span>
+          <span class="badge gold">${(maskedState.squadTopology.groups || []).length} 组</span>
+        </div>
+        ${maskedState.squadTopology.reason ? `<div style="font-size:0.88em;color:#fde68a;margin-bottom:5px">${esc(maskedState.squadTopology.reason)}</div>` : ''}
+        <div class="tag-row">
+          ${(maskedState.squadTopology.groups || []).map((g) => `
+            <span class="badge ${g.isPlayerGroup ? 'cyan' : (g.alignment === 'hostile' ? 'rose' : 'amber')}">
+              ${esc(g.name || g.id)} @ ${esc(g.location || '未知区域')} (${(g.memberIds || []).length}人)
+            </span>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+
     ${renderManualDiceRollerCard(rawState, mpSnap)}
 
     <div class="hud-card">
       <div class="section-title">
         <span>🎬 ${esc(sc.act ? `${sc.act} · ` : '')}${esc(sc.title || '当前场面')}</span>
-        <span class="badge cyan">${esc(sc.state || '进行中')}</span>
+        <div style="display:flex;align-items:center;gap:5px">
+          <button class="btn sm danger" data-action="rollback-scene" title="撤回本幕回退至上一拍" ${ui.gmRunning ? 'disabled' : ''}>
+            ⏪ 撤回本幕${snapCount > 0 ? ` (${snapCount})` : ''}
+          </button>
+          <span class="badge cyan">${esc(sc.state || '进行中')}</span>
+        </div>
       </div>
-      ${sc.goal ? `<div style="font-size:12px;color:var(--accent-gold);margin-bottom:8px">🎯 当前目标：${esc(sc.goal)}</div>` : ''}
+      ${sc.goal ? `<div style="font-size:0.92em;color:var(--accent-gold);margin-bottom:7px">🎯 当前目标：${esc(sc.goal)}</div>` : ''}
       ${triggeredEvent && triggeredEvent.turn === maskedState.directorConfig?.turn ? `
-        <div style="padding:8px 10px;border-radius:8px;background:rgba(168,85,247,0.18);border:1px solid rgba(168,85,247,0.45);margin-bottom:9px;font-size:12.5px">
+        <div style="padding:7px 9px;border-radius:7px;background:rgba(168,85,247,0.16);border:1px solid rgba(168,85,247,0.42);margin-bottom:8px;font-size:0.94em">
           ⚡ <b>突发事件【${esc(triggeredEvent.categoryLabel)}】《${esc(triggeredEvent.title)}》</b>：${esc(triggeredEvent.hook)}
         </div>
       ` : ''}
       <div class="scene-context-text">${esc(sc.context || sc.summary || '故事等待揭幕…')}</div>
 
       ${maskedState.clock || (boss && boss.enabled) ? `
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-top:11px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:10px">
           ${maskedState.clock ? `
             <div class="stat-bar-wrap">
               <div class="stat-bar-head"><span>⏱ ${esc(maskedState.clock.label)}</span><span>${maskedState.clock.value}/${maskedState.clock.max}</span></div>
@@ -479,12 +798,31 @@ function renderOverviewTab(rawState, maskedState, mpSnap) {
         </div>
         ${partyBeats.map((b) => `
           <div class="party-beat-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:700;color:#f9a8d4">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.95em;font-weight:600;color:#f9a8d4">
               <span>${esc(b.name)}</span>
               <span class="badge pink">${esc(b.mood || '在场')}</span>
             </div>
-            ${b.action ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px">*${esc(b.action)}*</div>` : ''}
-            ${b.line ? `<div style="font-size:13.5px;color:#f8fafc;margin-top:3px">${esc(b.line)}</div>` : ''}
+            ${b.action ? `<div style="font-size:0.88em;color:var(--text-muted);margin-top:2px">*${esc(b.action)}*</div>` : ''}
+            ${b.line ? `<div style="font-size:0.98em;color:#f8fafc;margin-top:2px">${esc(b.line)}</div>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    ` : ''}
+
+    ${offscreenNarratives.length > 0 ? `
+      <div class="hud-card glow-cyan">
+        <div class="section-title">
+          <span>📡 平行视角旁白 · 此时另一边……</span>
+          <span class="badge cyan">留守同伴动态</span>
+        </div>
+        ${offscreenNarratives.map((ov) => `
+          <div class="party-beat-card" style="border-left-color:var(--accent-cyan)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.92em;font-weight:600;color:#67e8f9">
+              <span>📍 ${esc(ov.locationName || ov.locationId || '别处')} · ${esc((ov.actorNames || []).join('、') || '留守同伴')}</span>
+              ${ov.activityTag ? `<span class="badge cyan">${esc(ov.activityTag)}</span>` : ''}
+            </div>
+            <div style="font-size:0.95em;color:#e2e8f0;margin-top:3px">${esc(ov.narration || '')}</div>
+            ${ov.clueOrImpact ? `<div style="font-size:0.86em;color:#fde68a;margin-top:3px">↳ ${esc(ov.clueOrImpact)}</div>` : ''}
           </div>
         `).join('')}
       </div>
@@ -496,10 +834,10 @@ function renderOverviewTab(rawState, maskedState, mpSnap) {
         ${ui.gmRunning ? '<span class="badge gold">⚡ AI 推演中…</span>' : ''}
       </div>
       ${choices.length === 0 ? `
-        <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">
+        <div style="font-size:0.94em;color:var(--text-muted);margin-bottom:9px">
           当前场景尚未生成固定选项，可在下方输入你的开场指令或点击召唤 AI 主持人推进！
         </div>
-        <button class="btn primary block" style="margin-bottom:10px" data-action="kickoff-opening" ${ui.gmRunning ? 'disabled' : ''}>
+        <button class="btn primary block" style="margin-bottom:9px" data-action="kickoff-opening" ${ui.gmRunning ? 'disabled' : ''}>
           ⚡ 召唤 AI 主持人生成开场 / 下一幕选项
         </button>
       ` : choices.map((ch, idx) => {
@@ -507,19 +845,239 @@ function renderOverviewTab(rawState, maskedState, mpSnap) {
         const hint = sc.choiceContexts?.[idx] || '';
         return `
           <button class="choice-btn ${selected ? 'selected' : ''}" data-action="click-choice" data-idx="${idx}" ${ui.gmRunning ? 'disabled' : ''}>
-            <div style="font-weight:700;font-size:13.5px">${idx + 1}. ${esc(ch)}</div>
+            <div style="font-weight:600">${idx + 1}. ${esc(ch)}</div>
             ${hint ? `<span class="choice-hint">↳ ${esc(hint)}</span>` : ''}
           </button>
         `;
       }).join('')}
 
-      <div style="margin-top:8px;display:flex;gap:7px">
-        <input id="overview-custom-input" class="input" placeholder="或输入自定义破局行动 / 对同伴说的话…" value="${esc(ui.customChoiceDraft)}" />
+      <div style="margin-top:7px;display:flex;gap:6px">
+        <input id="overview-custom-input" class="input" placeholder="或者直接输入你的自定义行动 / 对同伴说的话…" value="${esc(ui.customChoiceDraft)}" />
         <button class="btn primary" data-action="submit-custom-or-multi" ${ui.gmRunning ? 'disabled' : ''}>
-          发送行动
+          发送
         </button>
       </div>
     </div>
+  `;
+}
+
+function renderMapTab(rawState) {
+  const ov = getWorldMapOverviewInApp(rawState);
+  const rawStats = ov.explorationStats || {};
+  const stats = {
+    unlocked: rawStats.unlockedCount ?? rawStats.unlocked ?? 0,
+    total: rawStats.totalCount ?? rawStats.total ?? 0,
+    percent: rawStats.percent ?? 0,
+  };
+  const unlocked = Array.isArray(ov.unlockedLocations) ? ov.unlockedLocations : [];
+  const rumored = Array.isArray(ov.rumoredLocations) ? ov.rumoredLocations : [];
+  const realms = Array.isArray(ov.realms) ? ov.realms : [];
+  const exp = ov.activeExpedition;
+  const zoneLabels = {
+    home: '🏠 居住地',
+    daily: '☕ 日常场所',
+    hub: '🏛 枢纽/坊市',
+    dungeon: '⚔ 副本禁区',
+    secret: '🔮 隐秘区域',
+  };
+
+  const selectedId = ui.selectedMapLocationId || ov.currentLocationId || unlocked[0]?.id || '';
+  const selectedLoc = unlocked.find((l) => l.id === selectedId) || ov.currentLocation || unlocked[0] || null;
+  const allKnownById = new Map([...unlocked, ...rumored].map((l) => [l.id, l]));
+
+  const actorsAt = (locId) => (ov.actorWhereabouts || []).filter((w) => w.locationId === locId);
+  const filteredCards = ui.mapZoneFilter === 'rumored'
+    ? rumored
+    : unlocked.filter((l) => ui.mapZoneFilter === 'all' || l.zoneType === ui.mapZoneFilter);
+
+  const dungeonTargetId =
+    (selectedLoc && (selectedLoc.zoneType === 'dungeon' || selectedLoc.dangerStars > 0) ? selectedLoc.id : '') ||
+    unlocked.find((l) => l.zoneType === 'dungeon')?.id ||
+    selectedLoc?.id ||
+    '';
+  const dungeonTargetLoc = allKnownById.get(dungeonTargetId) || selectedLoc;
+  const allies = (rawState.party || []).filter((m) => m && m.lifeStatus !== 'dead' && m.lifeStatus !== 'turned_hostile');
+
+  return `
+    <div class="hud-card glow-cyan">
+      <div class="section-title">
+        <span>🗺 已解锁世界地图看板（${ov.mapTopology === 'multi-realm' ? '🌌 多位面穿梭' : '🌫 非线性迷雾大世界'}）</span>
+        <span class="badge emerald">已解锁 ${stats.unlocked}/${stats.total} · ${stats.percent}%</span>
+      </div>
+      <div class="stat-bar-wrap" style="margin-bottom:8px">
+        <div class="stat-bar-head">
+          <span>📍 当前位于：<b>${esc(ov.currentLocation?.name || '未知')}</b></span>
+          <span>🌫 传闻 ${rumored.length} · ⬛ 深层未知 ${ov.hiddenCount || 0}</span>
+        </div>
+        <div class="stat-bar-track"><div class="stat-bar-fill" style="width:${Math.min(100, stats.percent || 0)}%"></div></div>
+      </div>
+
+      ${ov.mapTopology === 'multi-realm' && realms.length > 0 ? `
+        <div style="margin-bottom:8px">
+          <div style="font-size:0.86em;color:var(--text-muted);margin-bottom:4px">🌌 位面/副本世界切换器：</div>
+          <div class="tag-row">
+            ${realms.map((rm) => `
+              <button class="btn sm ${ov.currentRealm?.id === rm.id ? 'gold' : (rm.unlocked ? 'primary' : '')}" data-action="map-realm-jump" data-realm="${esc(rm.id)}">
+                ${rm.unlocked ? '🌌' : '🔒'} ${esc(rm.name)} ${rm.badge ? `(${esc(rm.badge)})` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+        <button class="btn sm primary" data-action="map-explore" data-loc="${esc(ov.currentLocationId || '')}">🧭 实地探索驱散迷雾</button>
+        <button class="btn sm emerald" data-action="map-rest-home">🏠 回家休整回血</button>
+        ${exp && exp.status === 'in_dungeon'
+          ? `<button class="btn sm gold" data-action="map-return-base">🏕 结束远征返回据点</button>`
+          : (dungeonTargetLoc ? `<button class="btn sm gold" data-action="map-enter-dungeon" data-loc="${esc(dungeonTargetLoc.id)}">⚔ 率队踏入「${esc(dungeonTargetLoc.name)}」</button>` : '')}
+      </div>
+
+      ${exp ? `
+        <div style="padding:7px 9px;border-radius:7px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);font-size:0.88em;margin-bottom:8px">
+          <b>⚔ 当前远征编队（${esc(exp.status === 'in_dungeon' ? '副本推进中' : '集结中')}）：</b>
+          目标「${esc(exp.destinationName || exp.destinationId)}」(${'★'.repeat(Math.max(1, exp.dangerStars || 1))}) ·
+          同队 ${(exp.squadIds || ['pc']).length} 人
+        </div>
+      ` : ''}
+
+      ${ui.lastMapFeedback ? `
+        <div style="padding:7px 9px;border-radius:7px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);font-size:0.88em;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>${esc(ui.lastMapFeedback)}</span>
+          ${ui.lastMapPrompt ? `<button class="btn sm primary" data-action="map-send-feedback-gm" ${ui.gmRunning ? 'disabled' : ''}>⚡ 发给 AI 主持人演绎</button>` : ''}
+        </div>
+      ` : ''}
+
+      <div class="tag-row">
+        ${[
+          ['all', `全部已解锁 (${unlocked.length})`],
+          ['home', '🏠 居住地'],
+          ['daily', '☕ 日常场所'],
+          ['hub', '🏛 枢纽'],
+          ['dungeon', '⚔ 副本禁区'],
+          ['rumored', `🌫 迷雾传闻 (${rumored.length})`],
+        ].map(([k, lbl]) => `
+          <button class="btn sm ${ui.mapZoneFilter === k ? 'primary' : ''}" data-action="map-filter" data-zone="${k}">${lbl}</button>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:10px">
+      ${filteredCards.length === 0
+        ? '<div class="hud-card" style="color:var(--text-muted)">此分类下暂无已解锁地点，试试先「🧭 实地探索驱散迷雾」！</div>'
+        : filteredCards.map((loc) => {
+            const isHere = loc.id === ov.currentLocationId;
+            const isSel = selectedLoc && loc.id === selectedLoc.id;
+            const present = actorsAt(loc.id);
+            const stars = loc.dangerStars > 0 ? '★'.repeat(loc.dangerStars) : '安全';
+            if (loc.fogState === 'rumored') {
+              return `
+                <div class="hud-card" style="padding:10px;border-style:dashed;opacity:0.9">
+                  <div class="tag-row" style="margin-bottom:4px">
+                    <span class="badge amber">🌫 迷雾传闻</span>
+                    <span class="badge purple">${esc(zoneLabels[loc.zoneType] || loc.zoneType)}</span>
+                  </div>
+                  <div style="font-weight:700">${esc(loc.name)}</div>
+                  <div style="font-size:0.86em;color:var(--text-muted);margin:4px 0 8px">${esc(loc.rumorText || loc.rumor || loc.description || '隐约听闻此处藏着未知机缘。')}</div>
+                  <button class="btn sm gold block" data-action="map-unlock-rumor" data-loc="${esc(loc.id)}">🔓 实地查证并驱散迷雾</button>
+                </div>
+              `;
+            }
+            return `
+              <div class="hud-card ${isSel ? 'glow-gold' : (isHere ? 'glow-cyan' : '')}" style="padding:10px;cursor:pointer" data-action="map-select-loc" data-loc="${esc(loc.id)}">
+                <div class="tag-row" style="margin-bottom:4px">
+                  ${isHere ? '<span class="badge cyan">📍 当前所在</span>' : ''}
+                  <span class="badge purple">${esc(zoneLabels[loc.zoneType] || loc.zoneType)}</span>
+                  <span class="badge ${loc.dangerStars >= 3 ? 'rose' : (loc.dangerStars > 0 ? 'amber' : 'emerald')}">${esc(stars)}</span>
+                </div>
+                <div style="font-weight:700;color:#f8fafc">${esc(loc.name)}</div>
+                <div style="font-size:0.84em;color:var(--text-muted);margin:3px 0">${esc((loc.description || '').slice(0, 68))}</div>
+                <div class="tag-row" style="margin-top:4px">
+                  ${loc.travelTimeLabel ? `<span class="badge">${esc(loc.travelTimeLabel)}</span>` : ''}
+                  ${present.map((w) => `<span class="badge ${w.actorId === 'pc' ? 'cyan' : 'pink'}">${esc(w.name)}</span>`).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+    </div>
+
+    ${selectedLoc ? `
+      <div class="hud-card glow-gold">
+        <div class="section-title">
+          <span>📍 地点深度交互操作台：${esc(selectedLoc.name)}</span>
+          ${selectedLoc.id !== ov.currentLocationId
+            ? `<button class="btn sm primary" data-action="map-travel" data-loc="${esc(selectedLoc.id)}">🚶 立即前往此地</button>`
+            : '<span class="badge cyan">你正身处此处</span>'}
+        </div>
+        <div style="font-size:0.93em;color:#e2e8f0;margin-bottom:6px">${esc(selectedLoc.description || '')}</div>
+        ${selectedLoc.atmosphere ? `<div style="font-size:0.86em;color:var(--text-muted);margin-bottom:6px">✨ 氛围：${esc(selectedLoc.atmosphere)}</div>` : ''}
+
+        <div class="tag-row" style="margin-bottom:8px">
+          <span style="font-size:0.86em;color:var(--text-muted)">在场人物：</span>
+          ${actorsAt(selectedLoc.id).length === 0
+            ? '<span class="badge">暂时无人</span>'
+            : actorsAt(selectedLoc.id).map((w) => `<span class="badge ${w.actorId === 'pc' ? 'cyan' : 'pink'}">${esc(w.name)}</span>`).join('')}
+        </div>
+
+        ${Array.isArray(selectedLoc.actions) && selectedLoc.actions.length > 0 ? `
+          <div style="margin-bottom:10px">
+            <div style="font-size:0.86em;color:var(--accent-gold);margin-bottom:5px">⚡ 地点专属深度操作：</div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px">
+              ${selectedLoc.actions.map((act) => `
+                <button class="btn sm" style="text-align:left;padding:7px 9px" data-action="map-loc-action" data-loc="${esc(selectedLoc.id)}" data-act="${esc(act.id)}">
+                  <div style="font-weight:600">${esc(act.label)}${act.costGold ? ` (-${act.costGold}💰)` : ''}</div>
+                  <div style="font-size:0.82em;color:var(--text-muted)">${esc(act.desc || '')}</div>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${Array.isArray(selectedLoc.connectedIds) && selectedLoc.connectedIds.length > 0 ? `
+          <div style="margin-bottom:10px">
+            <div style="font-size:0.86em;color:var(--text-muted);margin-bottom:4px">🧭 连通路线：</div>
+            <div class="tag-row">
+              ${selectedLoc.connectedIds.map((cid) => {
+                const nb = allKnownById.get(cid);
+                if (!nb) return `<span class="badge">⬛ 未知通道</span>`;
+                if (nb.fogState === 'rumored') {
+                  return `<button class="btn sm" data-action="map-unlock-rumor" data-loc="${esc(nb.id)}">🌫 查证「${esc(nb.name)}」</button>`;
+                }
+                return `<button class="btn sm primary" data-action="map-travel" data-loc="${esc(nb.id)}">➡️ 前往「${esc(nb.name)}」</button>`;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${allies.length > 0 && dungeonTargetLoc ? `
+          <div style="padding-top:8px;border-top:1px solid var(--border-subtle)">
+            <div class="section-title" style="margin-bottom:6px">
+              <span>🤝 邀约同伴同去「${esc(dungeonTargetLoc.name)}」</span>
+              <span class="badge gold">DC ${10 + (dungeonTargetLoc.dangerStars || 1) * 2} · 生死相依自动同意</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:7px">
+              <select id="map-invite-approach" class="select" style="max-width:170px">
+                <option value="affinity" ${ui.mapInviteApproach === 'affinity' ? 'selected' : ''}>💕 凭好感邀约</option>
+                <option value="trust" ${ui.mapInviteApproach === 'trust' ? 'selected' : ''}>🛡 凭信赖邀约</option>
+                <option value="aura" ${ui.mapInviteApproach === 'aura' ? 'selected' : ''}>👑 凭霸气/威望感召</option>
+                <option value="reward" ${ui.mapInviteApproach === 'reward' ? 'selected' : ''}>💰 悬赏分红招募</option>
+              </select>
+              ${ui.mapInviteApproach === 'reward' ? `<input id="map-invite-gold" class="input" type="number" min="0" max="500" value="${ui.mapInviteGoldOffer}" style="width:90px" placeholder="分红金额" />` : ''}
+            </div>
+            <div class="tag-row">
+              ${allies.map((ally) => {
+                const inSquad = Boolean(exp?.squadIds?.includes(ally.id));
+                return `
+                  <button class="btn sm ${inSquad ? 'emerald' : 'gold'}" data-action="map-invite-companion" data-target="${esc(ally.id)}" data-loc="${esc(dungeonTargetLoc.id)}">
+                    ${inSquad ? '✅ 已入远征队' : '🤝 邀约'} ${esc(ally.name)}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    ` : ''}
   `;
 }
 
@@ -542,11 +1100,17 @@ function renderPlayerTab(rawState) {
         <span>🛡 ${esc(p.name)} · ${esc(p.role || '主角')}</span>
         <span class="badge ${esc(life.color)}">${esc(life.label)}</span>
       </div>
-      <div class="tag-row" style="margin-bottom:10px">
+      <div class="tag-row" style="margin-bottom:8px">
         <span class="badge gold">Lv.${rawState.progression?.level || 1} (XP ${rawState.progression?.xp || 0}/${rawState.progression?.nextLevelXp || 100})</span>
         <span class="badge cyan">钱包 ${rawState.economy?.balance || 0} ${esc(rawState.economy?.currencyName || '金币')}</span>
         ${activeId ? `<span class="badge purple">身份卡：${esc(activeId.name)}</span>` : ''}
+        <button class="btn sm gold" data-action="open-traits-modal" data-actor="pc">✨ 词条库 (${getTotalTraitsCount()}+)</button>
       </div>
+      ${Array.isArray(p.traits) && p.traits.length > 0 ? `
+        <div class="tag-row" style="margin-bottom:8px">
+          ${p.traits.map((tr) => `<span class="badge ${tr.id === 'life-and-death-bond' ? 'pink' : 'purple'}">✨ ${esc(tr.name || tr.id)}</span>`).join('')}
+        </div>
+      ` : ''}
 
       ${customStats.map((st) => {
         const max = st.max || Math.max(10, st.value || 10);
@@ -560,16 +1124,16 @@ function renderPlayerTab(rawState) {
       }).join('')}
 
       ${(fwAttrs.length > 0 || Object.keys(attrs).length > 0) ? `
-        <div style="margin-top:12px">
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px">
+        <div style="margin-top:10px">
+          <div style="font-size:0.88em;color:var(--text-muted);margin-bottom:5px">
             🌐 世界观专属属性 ${rawState.progression?.statPoints > 0 ? `<span class="badge gold">可分配属性点: ${rawState.progression.statPoints}</span>` : ''}
           </div>
           <div class="attr-grid">
             ${(fwAttrs.length > 0 ? fwAttrs : Object.keys(attrs).map((k) => ({ key: k, label: k }))).map((a) => `
               <div class="attr-box">
-                <div style="font-size:11.5px;color:var(--text-muted)">${esc(a.label)}</div>
+                <div style="font-size:0.86em;color:var(--text-muted)">${esc(a.label)}</div>
                 <div class="attr-val">${esc(attrs[a.key] ?? a.defaultVal ?? 10)}</div>
-                ${rawState.progression?.statPoints > 0 ? `<button class="btn sm primary" style="margin-top:4px" data-action="alloc-stat" data-key="${esc(a.key)}">+1 强化</button>` : ''}
+                ${rawState.progression?.statPoints > 0 ? `<button class="btn sm primary" style="margin-top:3px" data-action="alloc-stat" data-key="${esc(a.key)}">+1</button>` : ''}
               </div>
             `).join('')}
           </div>
@@ -580,21 +1144,42 @@ function renderPlayerTab(rawState) {
     <div class="hud-card">
       <div class="section-title"><span>🔎 线索簿 (${rawState.clues?.length || 0})</span></div>
       ${(rawState.clues || []).length === 0
-        ? '<div style="font-size:12.5px;color:var(--text-muted)">暂未发现关键线索。</div>'
+        ? '<div style="font-size:0.92em;color:var(--text-muted)">暂未发现关键线索。</div>'
         : rawState.clues.map((c) => `
-          <div style="padding:8px 0;border-bottom:1px solid rgba(148,163,184,0.12)">
-            <div style="font-weight:700;color:var(--accent-cyan)">📌 ${esc(c.title)} <span class="badge">${esc(c.status || '线索')}</span></div>
-            <div style="font-size:12.5px;color:#cbd5e1;margin-top:3px">${esc(c.detail)}</div>
+          <div style="padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.12);display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div>
+              <div style="font-weight:600;color:var(--accent-cyan)">📌 ${esc(c.title)} <span class="badge">${esc(c.status || '线索')}</span></div>
+              <div style="font-size:0.92em;color:#cbd5e1;margin-top:2px">${esc(c.detail)}</div>
+            </div>
+            <button class="btn sm danger" data-action="del-entry" data-kind="clue" data-id="${esc(c.id || '')}" data-title="${esc(c.title || '')}">🗑</button>
           </div>
         `).join('')}
     </div>
 
     <div class="hud-card">
-      <div class="section-title"><span>📜 最近战报记录</span></div>
+      <div class="section-title"><span>🧭 选择记录 (${rawState.choiceHistory?.length || 0})</span></div>
+      ${(rawState.choiceHistory || []).length === 0
+        ? '<div style="font-size:0.92em;color:var(--text-muted)">暂无点选记录。</div>'
+        : (rawState.choiceHistory || []).slice(-8).reverse().map((ch) => `
+          <div style="padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.1);font-size:0.92em;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div>
+              <span class="badge cyan">#${ch.seq}</span> <b>${esc(ch.sceneTitle || ch.act || '')}</b>
+              <div style="color:#cbd5e1;margin-top:2px">${esc(ch.text)}</div>
+            </div>
+            <button class="btn sm danger" data-action="del-entry" data-kind="choice" data-id="${esc(ch.id || '')}" data-seq="${esc(ch.seq)}">🗑</button>
+          </div>
+        `).join('')}
+    </div>
+
+    <div class="hud-card">
+      <div class="section-title"><span>📜 最近战报记录 (${rawState.log?.length || 0})</span></div>
       ${(rawState.log || []).slice(-10).reverse().map((l) => `
-        <div style="padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.1);font-size:12.5px">
-          <span class="badge">#${l.seq} ${esc(l.kind)}</span> <b>${esc(l.title || '')}</b>
-          <div style="color:#cbd5e1;margin-top:3px">${esc(l.text)}</div>
+        <div style="padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.1);font-size:0.92em;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div>
+            <span class="badge">#${l.seq} ${esc(l.kind)}</span> <b>${esc(l.title || '')}</b>
+            <div style="color:#cbd5e1;margin-top:2px">${esc(l.text)}</div>
+          </div>
+          <button class="btn sm danger" data-action="del-entry" data-kind="log" data-seq="${esc(l.seq)}">🗑</button>
         </div>
       `).join('')}
     </div>
@@ -606,13 +1191,42 @@ function renderPartyTab(rawState, maskedState) {
   const lawKey = rawState.directorConfig?.mortalityAndReturn?.resurrectionLaw || 'realistic-no-resurrection';
   const law = RESURRECTION_LAWS[lawKey] || RESURRECTION_LAWS['realistic-no-resurrection'];
   const ecology = rawState.directorConfig?.partyEcology || 'pure-coop';
+  const effectiveSkills = typeof EconomyMod.getEffectiveSkillCatalog === 'function'
+    ? (EconomyMod.getEffectiveSkillCatalog(rawState)?.skills || [])
+    : (EconomyMod.SKILL_CATALOG || []);
+  const verifySkills = effectiveSkills.filter(
+    (s) => s.canVerifySheet || /侦查|洞察|逻辑|推理|灵视|读心|感知|鉴微|审讯|识微/.test(`${s.name || ''} ${s.desc || ''}`),
+  );
+  const topo = maskedState.squadTopology;
+  const bgMods = rawState.directorConfig?.boardGameModules || {};
+  const werewolfEnabled = Boolean(bgMods.werewolfExile?.enabled);
+  const activeBgMods = listBoardGameModulesInApp().filter((m) => bgMods[m.id]?.enabled);
 
   return `
     <div class="hud-card">
-      <div class="tag-row">
+      <div class="tag-row" style="margin-bottom:${werewolfEnabled || activeBgMods.length ? '7px' : '0'}">
         <span class="badge cyan">队伍生态：${ecology === 'pure-coop' ? '纯粹合作探求' : (ecology === 'fog-recruitment' ? '迷雾甄别与整合拉拢' : '多阵营潜伏对抗')}</span>
         <span class="badge purple">生死法则：${esc(law.label)}</span>
+        ${topo && topo.mode !== 'united' ? `<span class="badge gold">📍 ${topo.mode === 'faction-standoff' ? '阵营对峙中' : '异地分队中'}</span>` : ''}
       </div>
+      ${werewolfEnabled ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm primary" data-action="assign-werewolf-roles">🐺 分配狼人杀心理博弈身份</button>
+          <button class="btn sm danger" data-action="cast-social-vote">🗳 发起放逐公投</button>
+        </div>
+      ` : ''}
+      ${activeBgMods.length > 0 ? `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+          ${activeBgMods.map((mod) => `
+            <button class="btn sm gold" data-action="run-bg-module" data-mod="${esc(mod.id)}">🧩 触发 ${esc(mod.shortLabel || mod.label || mod.id)}</button>
+          `).join('')}
+        </div>
+      ` : ''}
+      ${ui.lastWerewolfResult ? `
+        <div style="margin-top:7px;padding:7px 9px;border-radius:7px;background:rgba(15,23,42,0.72);border:1px solid var(--border-bright);font-size:0.88em">
+          🎲 ${esc(ui.lastWerewolfResult)}
+        </div>
+      ` : ''}
     </div>
 
     ${party.length === 0 ? `
@@ -624,19 +1238,26 @@ function renderPartyTab(rawState, maskedState) {
       const showNumbers = !rel.masked && !rel.numericMasked;
       const attitudeDisplay = m.attitudeTag || rel.attitudeTag || '态度友善';
       const assistVal = rel.assistBonus ?? (typeof DirectorMod.getCompanionAssistBonus === 'function' ? DirectorMod.getCompanionAssistBonus(rawMember) : 0);
+      const traitEff = getActorTraitEffectsInApp(rawMember);
+      const hasLifeDeathBond = Boolean(traitEff.skipVerificationNeeded || (rawMember.traits || []).some((t) => (t.id || t) === 'life-and-death-bond'));
       const canHubRevive = law.allowHubRevive && (rawMember.lifeStatus === 'dead' || rawMember.lifeStatus === 'incapacitated' || rawMember.lifeStatus === 'mia_exited');
 
       return `
         <div class="hud-card glow-pink">
           <div class="section-title">
             <span>👤 ${esc(m.name)} · <span style="font-weight:500;color:var(--accent-cyan)">${esc(m.publicRole || m.role || '同伴')}</span></span>
-            <span class="badge ${esc(life.color)}">${esc(life.label)}</span>
+            <div style="display:flex;gap:5px;align-items:center">
+              <button class="btn sm" data-action="open-traits-modal" data-actor="${esc(rawMember.id)}">✨ 词条</button>
+              <span class="badge ${esc(life.color)}">${esc(life.label)}</span>
+            </div>
           </div>
-          <div class="tag-row" style="margin-bottom:8px">
+          <div class="tag-row" style="margin-bottom:7px">
+            ${hasLifeDeathBond ? '<span class="badge pink">💞 生死相依 · 免验真无保留</span>' : ''}
             <span class="badge pink">💕 阶段：${esc(rel.stage || '初识')}</span>
             <span class="badge emerald">🎲 默契援护 +${assistVal}</span>
             <span class="badge">${esc(attitudeDisplay)}</span>
             ${(m.apparentFaction || m.factionLabel) ? `<span class="badge amber">${esc(m.apparentFaction || m.factionLabel)}</span>` : ''}
+            ${Array.isArray(rawMember.traits) ? rawMember.traits.filter((t) => (t.id || t) !== 'life-and-death-bond').map((t) => `<span class="badge purple">✨ ${esc(t.name || t.id || t)}</span>`).join('') : ''}
           </div>
 
           ${showNumbers ? `
@@ -651,12 +1272,12 @@ function renderPartyTab(rawState, maskedState) {
           ` : ''}
 
           ${Array.isArray(m.hiddenSecrets) && m.hiddenSecrets.length > 0 ? `
-            <div style="margin-top:10px">
-              <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-bottom:4px">🕵️ 迷雾档案与身份线索</div>
+            <div style="margin-top:8px">
+              <div style="font-size:0.9em;font-weight:600;color:#cbd5e1;margin-bottom:4px">🕵️ 迷雾档案与身份线索</div>
               ${m.hiddenSecrets.map((s) => `
-                <div style="padding:7px 9px;border-radius:8px;background:rgba(7,16,32,0.75);border:1px solid rgba(148,163,184,0.18);margin-bottom:5px;font-size:12px">
+                <div style="padding:6px 8px;border-radius:7px;background:rgba(7,16,32,0.65);border:1px solid rgba(148,163,184,0.16);margin-bottom:4px;font-size:0.9em">
                   ${s.revealed
-                    ? `<div style="color:var(--accent-gold);font-weight:700">🔓 已揭晓底牌：${esc(s.truth)}</div>`
+                    ? `<div style="color:var(--accent-gold);font-weight:600">🔓 已揭晓底牌：${esc(s.truth)}</div>`
                     : `<div style="color:var(--text-muted)">${esc(s.maskedLabel || '🔒 未知底牌')}</div><div style="color:#e2e8f0;margin-top:2px">微弱疑点：${esc(s.hint)}</div>`}
                 </div>
               `).join('')}
@@ -664,14 +1285,63 @@ function renderPartyTab(rawState, maskedState) {
           ` : ''}
 
           ${Array.isArray(rel.memories) && rel.memories.length > 0 ? `
-            <div style="margin-top:9px;font-size:12px">
-              <div style="color:var(--accent-pink);font-weight:700">💭 她记住的瞬间：</div>
+            <div style="margin-top:8px;font-size:0.9em">
+              <div style="color:var(--accent-pink);font-weight:600">💭 她记住的瞬间：</div>
               ${rel.memories.slice(-4).map((mem) => `<div style="color:#cbd5e1;margin-top:2px">· ${esc(mem)}</div>`).join('')}
             </div>
           ` : ''}
 
+          ${m.sheetLockState ? `
+            <div style="margin-top:8px;padding:7px 9px;border-radius:7px;background:rgba(7,16,32,0.58);border:1px solid rgba(56,189,248,0.22);font-size:0.86em">
+              <div style="font-weight:600;color:var(--accent-cyan);margin-bottom:4px">🔐 信赖度分层档案解锁进度</div>
+              <div class="tag-row">
+                <span class="badge ${m.sheetLockState.statsLocked ? 'slate' : 'emerald'}">${m.sheetLockState.statsLocked ? `🔒 属性数值 (需信赖≥${m.sheetLockState.requiredTrust?.stats ?? 25})` : '🔓 属性已解锁'}</span>
+                <span class="badge ${m.sheetLockState.itemsLocked ? 'slate' : 'emerald'}">${m.sheetLockState.itemsLocked ? `🔒 随身物品 (需信赖≥${m.sheetLockState.requiredTrust?.items ?? 45})` : '🔓 随身物品已可见'}</span>
+                <span class="badge ${m.sheetLockState.abilitiesLocked ? 'slate' : 'emerald'}">${m.sheetLockState.abilitiesLocked ? `🔒 核心能力 (需信赖≥${m.sheetLockState.requiredTrust?.abilities ?? 65})` : '🔓 能力已解锁'}</span>
+              </div>
+            </div>
+          ` : ''}
+
+          ${Array.isArray(m.items) && m.items.length > 0 ? `
+            <div style="margin-top:7px;font-size:0.88em;color:#cbd5e1">
+              🎒 <b>可见随身物品：</b>${esc(m.items.join('、'))}
+            </div>
+          ` : ''}
+
+          <div style="margin-top:9px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.16)">
+            <div style="font-size:0.86em;color:var(--accent-gold);font-weight:600;margin-bottom:5px">🔍 主动技能验真 / 🐺 狼人杀身份技能对目标施放</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:5px">
+              <select id="verify-aspect-${esc(rawMember.id)}" class="select">
+                <option value="items">查验随身道具 (看是否藏私)</option>
+                <option value="stats">查验真实属性战力</option>
+                <option value="allegiance">读心查验身份立场</option>
+              </select>
+              <select id="verify-skill-${esc(rawMember.id)}" class="select">
+                ${verifySkills.length > 0
+                  ? verifySkills.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} Lv.${rawState.skillTree?.[s.id]?.level || 0}</option>`).join('')
+                  : '<option value="perception">侦查感知</option>'}
+              </select>
+              <button class="btn sm gold" data-action="verify-sheet" data-actor="${esc(rawMember.id)}">🔍 验真</button>
+            </div>
+            ${werewolfEnabled ? `
+              <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+                <button class="btn sm" data-action="cast-werewolf-skill" data-skill="seer_check" data-target="${esc(rawMember.id)}">🔮 预言查验</button>
+                <button class="btn sm danger" data-action="cast-werewolf-skill" data-skill="knight_duel" data-target="${esc(rawMember.id)}">⚔ 骑士当众决斗</button>
+                <button class="btn sm emerald" data-action="cast-werewolf-skill" data-skill="guard_protect" data-target="${esc(rawMember.id)}">🛡 守卫暗夜守护</button>
+              </div>
+            ` : ''}
+            ${ui.lastVerifyResultByActor[rawMember.id] ? `
+              <div style="margin-top:6px;padding:7px 9px;border-radius:7px;background:rgba(15,23,42,0.75);border:1px solid ${ui.lastVerifyResultByActor[rawMember.id].verdict === 'deception_exposed' ? 'var(--accent-rose)' : 'var(--accent-emerald)'};font-size:0.88em">
+                <div>${esc(ui.lastVerifyResultByActor[rawMember.id].message || '')}</div>
+                ${ui.lastVerifyResultByActor[rawMember.id].promptForGm ? `
+                  <button class="btn sm danger" style="margin-top:5px" data-action="confront-verify" data-actor="${esc(rawMember.id)}">💬 当面对质并推进剧情</button>
+                ` : ''}
+              </div>
+            ` : ''}
+          </div>
+
           ${canHubRevive ? `
-            <button class="btn emerald block" style="margin-top:10px" data-action="hub-revive" data-actor="${esc(rawMember.id)}">
+            <button class="btn emerald block" style="margin-top:9px" data-action="hub-revive" data-actor="${esc(rawMember.id)}">
               ✨ 中枢空间兑换修复/召回 (${law.hubReviveCost || 120} ${esc(rawState.economy?.currencyName || '货币')})
             </button>
           ` : ''}
@@ -683,7 +1353,17 @@ function renderPartyTab(rawState, maskedState) {
 
 function renderShopTab(rawState) {
   const eco = rawState.economy || { balance: 0, currencyName: '金币', currencySymbol: 'G', tokens: 0, tokenName: '徽章' };
-  const stock = rawState.shop?.stock || [];
+  const owners = listShopOwners(rawState);
+  if (!owners.some((o) => o.actorId === ui.activeShopActorId)) {
+    ui.activeShopActorId = owners[0]?.actorId || 'pc';
+  }
+  const activeActorId = ui.activeShopActorId;
+  const perChar = rawState.directorConfig?.shopRules?.perCharacterShops !== false;
+  const activeCharShop = perChar && rawState.characterShops?.[activeActorId]
+    ? rawState.characterShops[activeActorId]
+    : rawState.shop;
+  const stock = activeCharShop?.stock || rawState.shop?.stock || [];
+  const elig = getCharacterShopEligibility(rawState, activeActorId);
   const inv = rawState.inventory || [];
   const catNames = {
     consumable: '🧪 补给消耗品',
@@ -696,13 +1376,45 @@ function renderShopTab(rawState) {
     <div class="hud-card glow-gold">
       <div class="section-title">
         <span>💰 ${esc(eco.balance)} ${esc(eco.currencyName)} (${esc(eco.currencySymbol)})</span>
-        <span class="badge gold">🏅 ${esc(eco.tokens)} ${esc(eco.tokenName)}</span>
+        <div class="tag-row">
+          <span class="badge cyan">📅 第 ${rawState.worldDay || 1} 天</span>
+          <span class="badge gold">🏅 ${esc(eco.tokens)} ${esc(eco.tokenName)}</span>
+        </div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn sm gold" data-action="shop-refresh">🔄 刷新货架 (${rawState.shop?.refreshCost || 15} ${esc(eco.currencySymbol)})</button>
-        ${Object.keys(EconomyMod.CURRENCY_PRESETS || {}).map((k) => `
-          <button class="btn sm" data-action="set-currency" data-preset="${esc(k)}">${esc(EconomyMod.CURRENCY_PRESETS[k].currencyName)}</button>
-        `).join('')}
+
+      ${perChar && owners.length > 0 ? `
+        <div style="margin:6px 0 8px">
+          <div style="font-size:0.85em;color:var(--text-muted);margin-bottom:4px">切换角色个人专属货架：</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            ${owners.map((o) => `
+              <button class="btn sm ${o.actorId === activeActorId ? 'primary' : ''}" data-action="switch-char-shop" data-actor="${esc(o.actorId)}">
+                ${o.isPc ? '🧑' : '👤'} ${esc(o.shopLabel)}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        ${elig.cardRefreshCharges > 0 ? `
+          <button class="btn sm emerald" data-action="shop-refresh" data-trigger="card-charge">
+            🃏 得卡共鸣免费刷新 (×${elig.cardRefreshCharges})
+          </button>
+        ` : ''}
+        ${elig.hasVoucherItem || elig.conditionRefreshCharges > 0 ? `
+          <button class="btn sm primary" data-action="shop-refresh" data-trigger="voucher-item">
+            🎫 使用刷新令/条件补货
+          </button>
+        ` : ''}
+        ${rawState.directorConfig?.shopRules?.allowGoldRefreshAfterCooldown === false ? `
+          <span class="badge slate">🔒 已禁金币强刷（限按天数/抽卡共鸣/刷新令补货）</span>
+        ` : elig.turnsRemaining > 0 ? `
+          <button class="btn sm" disabled>⏳ 距常规补货还需 ${elig.turnsRemaining} 回合</button>
+        ` : `
+          <button class="btn sm gold" data-action="shop-refresh" data-trigger="cooldown-gold">
+            🔄 常规补货 (${activeCharShop?.refreshCost || 15} ${esc(eco.currencySymbol)})
+          </button>
+        `}
       </div>
     </div>
 
@@ -714,13 +1426,13 @@ function renderShopTab(rawState) {
           <div class="section-title"><span>${catNames[cat]}</span></div>
           <div class="grid-2">
             ${items.map((it) => `
-              <div style="padding:9px;border-radius:10px;background:rgba(7,16,32,0.75);border:1px solid var(--border-subtle)">
-                <div style="display:flex;justify-content:space-between;font-weight:700">
+              <div style="padding:8px;border-radius:9px;background:rgba(7,16,32,0.62);border:1px solid var(--border-subtle)">
+                <div style="display:flex;justify-content:space-between;font-weight:600">
                   <span>${esc(it.name)}</span>
                   <span class="badge gold">${it.price} ${esc(eco.currencySymbol)}</span>
                 </div>
-                <div style="font-size:11.5px;color:var(--text-muted);margin:4px 0">${esc(it.effectText || '')} ${it.rollBonus ? `(检定+${it.rollBonus})` : ''}</div>
-                <button class="btn sm primary block" data-action="shop-buy" data-id="${esc(it.shopId || it.tplId)}" ${(it.stock !== undefined && it.stock <= 0) ? 'disabled' : ''}>
+                <div style="font-size:0.86em;color:var(--text-muted);margin:3px 0 6px">${esc(it.effectText || '')} ${it.rollBonus ? `(检定+${it.rollBonus})` : ''}</div>
+                <button class="btn sm primary block" data-action="shop-buy" data-id="${esc(it.shopId || it.tplId)}" data-actor="${esc(activeActorId)}" ${(it.stock !== undefined && it.stock <= 0) ? 'disabled' : ''}>
                   ${it.stock !== undefined && it.stock <= 0 ? '已售罄' : `购买 (余 ${it.stock ?? 1})`}
                 </button>
               </div>
@@ -732,16 +1444,16 @@ function renderShopTab(rawState) {
 
     <div class="hud-card">
       <div class="section-title"><span>🎒 随身背包 (${inv.length})</span></div>
-      ${inv.length === 0 ? '<div style="font-size:12.5px;color:var(--text-muted)">背包空空如也。</div>' : `
+      ${inv.length === 0 ? '<div style="font-size:0.92em;color:var(--text-muted)">背包空空如也。</div>' : `
         <div class="grid-2">
           ${inv.map((it) => `
-            <div style="padding:9px;border-radius:10px;background:rgba(7,16,32,0.75);border:1px solid ${it.equipped ? 'var(--accent-emerald)' : 'var(--border-subtle)'}">
-              <div style="display:flex;justify-content:space-between;font-weight:700">
+            <div style="padding:8px;border-radius:9px;background:rgba(7,16,32,0.62);border:1px solid ${it.equipped ? 'var(--accent-emerald)' : 'var(--border-subtle)'}">
+              <div style="display:flex;justify-content:space-between;font-weight:600">
                 <span>${esc(it.name)} ×${it.qty}</span>
                 ${it.equipped ? '<span class="badge emerald">已穿戴</span>' : ''}
               </div>
-              <div style="font-size:11.5px;color:var(--text-muted);margin:4px 0">${esc(it.effectText || '')}</div>
-              <div style="display:flex;gap:6px;margin-top:6px">
+              <div style="font-size:0.86em;color:var(--text-muted);margin:3px 0 6px">${esc(it.effectText || '')}</div>
+              <div style="display:flex;gap:5px">
                 ${it.equipSlot ? `<button class="btn sm emerald" style="flex:1" data-action="inv-equip" data-id="${esc(it.id)}">${it.equipped ? '卸下' : '穿戴'}</button>` : ''}
                 ${it.consumable ? `<button class="btn sm primary" style="flex:1" data-action="inv-use" data-id="${esc(it.id)}">使用</button>` : ''}
                 <button class="btn sm danger" data-action="inv-sell" data-id="${esc(it.id)}">出售</button>
@@ -766,28 +1478,28 @@ function renderCardsTab(rawState) {
         <span>🃏 54 张标准扑克命运牌桌</span>
         <span class="badge cyan">牌堆余 ${poker.drawPile?.length || 0} 张</span>
       </div>
-      <div style="display:flex;gap:7px;flex-wrap:wrap">
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm primary" data-action="poker-draw" data-count="1">抽 1 张</button>
         <button class="btn sm gold" data-action="poker-draw" data-count="5">五张凑牌</button>
         <button class="btn sm" data-action="poker-shuffle">洗牌重置</button>
       </div>
       <div class="poker-hand-row">
         ${(poker.hand || []).length === 0
-          ? '<span style="font-size:12px;color:var(--text-muted)">点击上方抽牌抽取命运手牌（点击牌面可单张弃牌）</span>'
+          ? '<span style="font-size:0.9em;color:var(--text-muted)">点击上方抽牌抽取命运手牌（点击牌面可单张弃牌）</span>'
           : poker.hand.map((c) => {
               const isRed = c.suit === '♥' || c.suit === '♦' || c.rank === 'Red Joker';
               return `<div class="playing-card ${isRed ? 'red' : ''}" data-action="poker-discard" data-id="${esc(c.id)}">${esc(c.label || `${c.suit || ''}${c.rank || ''}`)}</div>`;
             }).join('')}
       </div>
       ${evalInfo && poker.hand?.length > 0 ? `
-        <div style="font-size:12.5px;color:var(--accent-gold)">✨ 牌型解读：<b>${esc(evalInfo.label || evalInfo.rankName || '散牌')}</b> — ${esc(evalInfo.fortune || evalInfo.desc || '')}</div>
+        <div style="font-size:0.92em;color:var(--accent-gold)">✨ 牌型解读：<b>${esc(evalInfo.label || evalInfo.rankName || '散牌')}</b> — ${esc(evalInfo.fortune || evalInfo.desc || '')}</div>
       ` : ''}
     </div>
 
     ${[
-      { key: 'identity', title: '🪪 身份觉醒卡组', btn: '抽取身份卡' },
-      { key: 'ability', title: '⚡ 战术能力助推卡组', btn: '抽取能力卡' },
-      { key: 'item', title: '🔮 奇物遗物卡组', btn: '抽取奇物卡' },
+      { key: 'identity', title: '🪪 身份觉醒卡组', btn: '抽身份卡 (+商店共鸣)' },
+      { key: 'ability', title: '⚡ 战术能力助推卡组', btn: '抽能力卡 (+商店共鸣)' },
+      { key: 'item', title: '🔮 奇物遗物卡组', btn: '抽奇物卡 (+商店共鸣)' },
     ].map((d) => {
       const deck = decks[d.key] || { hand: [], drawPile: [] };
       return `
@@ -797,11 +1509,11 @@ function renderCardsTab(rawState) {
             <button class="btn sm primary" data-action="deck-draw" data-deck="${d.key}">${d.btn}</button>
           </div>
           ${(deck.hand || []).length === 0
-            ? '<div style="font-size:12px;color:var(--text-muted)">暂无手牌，点击右上角抽取。</div>'
+            ? '<div style="font-size:0.9em;color:var(--text-muted)">暂无手牌，抽卡不仅能获得卡牌，还会解锁角色专属商店 1 次得卡共鸣刷新！</div>'
             : `<div class="grid-2">${deck.hand.map((c) => `
-                <div style="padding:8px;border-radius:9px;background:rgba(7,16,32,0.75);border:1px solid var(--border-subtle)">
-                  <div style="font-weight:700;color:var(--accent-cyan)">${esc(c.name)}</div>
-                  <div style="font-size:11.5px;color:#cbd5e1;margin:4px 0">${esc(c.effectText || c.desc || '')}</div>
+                <div style="padding:8px;border-radius:8px;background:rgba(7,16,32,0.62);border:1px solid var(--border-subtle)">
+                  <div style="font-weight:600;color:var(--accent-cyan)">${esc(c.name)}</div>
+                  <div style="font-size:0.86em;color:#cbd5e1;margin:3px 0 6px">${esc(c.effectText || c.desc || '')}</div>
                   <button class="btn sm gold block" data-action="deck-play" data-deck="${d.key}" data-id="${esc(c.instanceId || c.id)}">
                     ${d.key === 'identity' ? '装备此身份' : '打出/激活'}
                   </button>
@@ -813,15 +1525,15 @@ function renderCardsTab(rawState) {
 
     <div class="hud-card">
       <div class="section-title"><span>🎡 命运硬币 · 签筒 · 危机轮盘</span></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:7px">
         <button class="btn sm primary" data-action="tool-coin">🪙 抛命运硬币</button>
         <button class="btn sm gold" data-action="tool-stick">🎋 摇签筒求签</button>
         <button class="btn sm danger" data-action="tool-wheel">🎡 转动危机轮盘</button>
       </div>
-      <div style="font-size:12.5px;color:#e2e8f0">
-        ${rand.lastCoin ? `<div>🪙 硬币：<b>${esc(rand.lastCoin.label || rand.lastCoin.face)}</b> — ${esc(rand.lastCoin.effectText || '')}</div>` : ''}
+      <div style="font-size:0.92em;color:#e2e8f0">
+        ${rand.lastCoin ? `<div>🪙 硬币：<b>${esc(rand.lastCoin.label || rand.lastCoin.face)}</b> — ${esc(rand.lastCoin.summary || rand.lastCoin.effectText || '')}</div>` : ''}
         ${rand.lastFortuneStick ? `<div>🎋 灵签：<b>${esc(rand.lastFortuneStick.tierLabel || rand.lastFortuneStick.title)}</b> — ${esc(rand.lastFortuneStick.poem || rand.lastFortuneStick.effectText || '')}</div>` : ''}
-        ${rand.lastWheel ? `<div>🎡 轮盘：<b>${esc(rand.lastWheel.label || rand.lastWheel.outcome)}</b> — ${esc(rand.lastWheel.desc || rand.lastWheel.effectText || '')}</div>` : ''}
+        ${rand.lastWheel ? `<div>🎡 轮盘：<b>${esc(rand.lastWheel.label || rand.lastWheel.outcome)}</b> — ${esc(rand.lastWheel.outcome || rand.lastWheel.desc || '')}</div>` : ''}
       </div>
     </div>
   `;
@@ -833,9 +1545,8 @@ function renderSkillsTab(rawState) {
     ? EconomyMod.getEffectiveSkillCatalog(rawState)
     : null;
   const tree = rawState.skillTree || {};
-
-  let categories = effective?.categories || EconomyMod.SKILL_CATEGORIES || [];
-  let catalog = effective?.skills || EconomyMod.SKILL_CATALOG || [];
+  const categories = effective?.categories || EconomyMod.SKILL_CATEGORIES || [];
+  const catalog = effective?.skills || EconomyMod.SKILL_CATALOG || [];
 
   return `
     <div class="hud-card glow-gold">
@@ -861,12 +1572,12 @@ function renderSkillsTab(rawState) {
               const node = tree[sk.id] || { level: 0 };
               const lv = Number(node.level) || 0;
               return `
-                <div style="padding:9px;border-radius:10px;background:rgba(7,16,32,0.75);border:1px solid ${lv > 0 ? 'var(--accent-cyan)' : 'var(--border-subtle)'}">
+                <div style="padding:8px;border-radius:9px;background:rgba(7,16,32,0.62);border:1px solid ${lv > 0 ? 'var(--accent-cyan)' : 'var(--border-subtle)'}">
                   <div style="display:flex;justify-content:space-between;align-items:center">
                     <b>${esc(sk.name)}</b>
                     <span class="badge ${lv > 0 ? 'cyan' : 'slate'}">Lv.${lv}/5 (+${lv})</span>
                   </div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin:4px 0">${esc(sk.desc || '')}</div>
+                  <div style="font-size:0.86em;color:var(--text-muted);margin:3px 0 6px">${esc(sk.desc || '')}</div>
                   <button class="btn sm ${prog.skillPoints > 0 && lv < 5 ? 'primary' : ''} block" data-action="skill-up" data-id="${esc(sk.id)}" ${prog.skillPoints <= 0 || lv >= 5 ? 'disabled' : ''}>
                     ${lv >= 5 ? '已满级 MAX' : '＋ 点亮升级 (1技能点)'}
                   </button>
@@ -883,25 +1594,67 @@ function renderSkillsTab(rawState) {
 function renderDirectorTab(rawState) {
   const cfg = rawState.directorConfig || {};
   const bp = rawState.blueprint || { endings: [], unlockedEndings: [] };
+  const dur = cfg.duration || { mode: 'feature-4h', targetNodes: 3, currentNode: 1, chapterIndex: 1 };
+  const sRules = cfg.shopRules || {};
 
   return `
+    <div class="hud-card glow-cyan">
+      <div class="section-title">
+        <span>⏱ 游玩时长与赛制模式（热切换实时生效）</span>
+        <span class="badge gold">${esc(DURATION_MODE_META[dur.mode]?.shortLabel || '黄金剧场')}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 96px;gap:7px;margin-bottom:8px">
+        <select id="dir-duration-mode" class="select" data-action="dir-change">
+          ${Object.values(DURATION_MODE_META).map((m) => `<option value="${esc(m.id)}" ${dur.mode === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+        </select>
+        <input id="dir-sprint-nodes" class="input" type="number" min="2" max="10" value="${dur.targetNodes || 3}" title="速通目标关卡数" data-action="dir-change" />
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <button class="btn sm emerald" data-action="advance-stage-chapter">
+          ⏭ ${dur.mode === 'short-sprint' ? `推进速通节点 (${dur.currentNode}/${dur.targetNodes})` : `完结本章并开启第 ${(dur.chapterIndex || 1) + 1} 章`}
+        </button>
+        <button class="btn sm gold" data-action="open-scoreboard">🏆 查看 / 结算完赛综合排行榜</button>
+      </div>
+    </div>
+
+    <div class="hud-card">
+      <div class="section-title"><span>🏪 角色专属商店与补货刷新规则 (shopRules)</span></div>
+      <div style="display:grid;gap:7px">
+        <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.92em">
+          <label><input id="dir-shop-perchar" type="checkbox" ${sRules.perCharacterShops !== false ? 'checked' : ''} data-action="dir-change" /> 每名角色独立专属商店</label>
+          <label><input id="dir-shop-cardgain" type="checkbox" ${sRules.refreshOnCardGain !== false ? 'checked' : ''} data-action="dir-change" /> 🃏 得卡解锁免费共鸣刷新</label>
+          <label><input id="dir-shop-allowgold" type="checkbox" ${sRules.allowGoldRefreshAfterCooldown !== false ? 'checked' : ''} data-action="dir-change" /> 允许冷却后金币补货</label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:7px;align-items:end">
+          <div>
+            <label style="font-size:0.84em;color:var(--text-muted)">常规补货冷却回合 (${sRules.cooldownTurns ?? 4})</label>
+            <input id="dir-shop-cooldown" type="range" min="0" max="15" value="${sRules.cooldownTurns ?? 4}" style="width:100%" data-action="dir-change" />
+          </div>
+          <div>
+            <label style="font-size:0.84em;color:var(--text-muted)">自动换季天数 (${sRules.autoRefreshEveryDays ?? 3}天)</label>
+            <input id="dir-shop-days" type="range" min="1" max="15" value="${sRules.autoRefreshEveryDays ?? 3}" style="width:100%" data-action="dir-change" />
+          </div>
+          <button class="btn sm gold" data-action="dir-force-restock">⚡ 强制全员补货</button>
+        </div>
+      </div>
+    </div>
+
     <div class="hud-card glow-gold">
       <div class="section-title">
         <span>📜 剧本六大终局图鉴（第 ${bp.playthrough || 1} 周目）</span>
         <span class="badge gold">已收集 ${bp.unlockedEndings?.length || 0}/${bp.endings?.length || 6}</span>
       </div>
-      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">核心冲突：${esc(bp.centralConflict || '')}</div>
       ${(bp.endings || []).map((e) => `
-        <div style="padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.12)">
-          <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700">
+        <div style="padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.12)">
+          <div style="display:flex;justify-content:space-between;font-size:0.95em;font-weight:600">
             <span>${e.unlocked ? '🏆' : '🔒'} ${esc(e.title || e.label)}</span>
             <span class="badge ${e.unlocked ? 'gold' : 'cyan'}">收敛度 ${e.convergence}%</span>
           </div>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">${esc(e.unlocked && e.epilogue ? e.epilogue : e.hint)}</div>
-          <div class="stat-bar-track" style="margin-top:4px"><div class="stat-bar-fill ${e.unlocked ? 'gold' : ''}" style="width:${e.convergence}%"></div></div>
+          <div style="font-size:0.86em;color:var(--text-muted);margin-top:2px">${esc(e.unlocked && e.epilogue ? e.epilogue : e.hint)}</div>
+          <div class="stat-bar-track" style="margin-top:3px"><div class="stat-bar-fill ${e.unlocked ? 'gold' : ''}" style="width:${e.convergence}%"></div></div>
         </div>
       `).join('')}
-      <button class="btn gold block" style="margin-top:10px" data-action="ngplus-reset">
+      <button class="btn gold block" style="margin-top:9px" data-action="ngplus-reset">
         🔄 保留已解锁结局图鉴 · 开启新周目探索其他路线
       </button>
     </div>
@@ -916,93 +1669,74 @@ function renderDirectorTab(rawState) {
     </div>
 
     <div class="hud-card">
-      <div class="section-title"><span>🌐 世界铺开 · 阵营生态 · 生死复活法则</span></div>
-      <div style="display:grid;gap:9px">
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">世界铺开节奏模式</label>
+      <div class="section-title"><span>🌐 世界铺开 · 阵营生态 · 生死法则 · 迷雾与检定</span></div>
+      <div style="display:grid;gap:8px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
           <select id="dir-reveal-style" class="select" data-action="dir-change">
             ${Object.entries(DirectorMod.REVEAL_STYLES || {}).map(([k, v]) => `<option value="${esc(k)}" ${cfg.worldAndPacing?.revealStyle === k ? 'selected' : ''}>${esc(v.label || k)}</option>`).join('')}
           </select>
-        </div>
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">剧情推进倍速 (${cfg.worldAndPacing?.pacingSpeed || 3}/5 档)</label>
-          <input id="dir-pacing-speed" type="range" min="1" max="5" value="${cfg.worldAndPacing?.pacingSpeed || 3}" style="width:100%" data-action="dir-change" />
-        </div>
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">队伍阵营生态 (partyEcology)</label>
           <select id="dir-party-ecology" class="select" data-action="dir-change">
-            <option value="pure-coop" ${cfg.partyEcology === 'pure-coop' ? 'selected' : ''}>纯粹合作探求（全员可信零背叛）</option>
-            <option value="fog-recruitment" ${cfg.partyEcology === 'fog-recruitment' ? 'selected' : ''}>迷雾甄别与整合拉拢（5-12人群像）</option>
-            <option value="faction-pvp" ${cfg.partyEcology === 'faction-pvp' ? 'selected' : ''}>多阵营潜伏与对抗博弈</option>
+            <option value="pure-coop" ${cfg.partyEcology === 'pure-coop' ? 'selected' : ''}>纯粹合作探求</option>
+            <option value="fog-recruitment" ${cfg.partyEcology === 'fog-recruitment' ? 'selected' : ''}>迷雾甄别与拉拢</option>
+            <option value="faction-pvp" ${cfg.partyEcology === 'faction-pvp' ? 'selected' : ''}>多阵营潜伏对抗</option>
           </select>
         </div>
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">世界观退场与死亡复活法则 (resurrectionLaw)</label>
-          <select id="dir-resurrection-law" class="select" data-action="dir-change">
-            ${Object.values(RESURRECTION_LAWS).map((l) => `<option value="${esc(l.id)}" ${cfg.mortalityAndReturn?.resurrectionLaw === l.id ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+        <select id="dir-resurrection-law" class="select" data-action="dir-change">
+          ${Object.values(RESURRECTION_LAWS).map((l) => `<option value="${esc(l.id)}" ${cfg.mortalityAndReturn?.resurrectionLaw === l.id ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+        </select>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+          <select id="dir-roll-trigger" class="select" data-action="dir-change">
+            <option value="manual" ${cfg.rollConfig?.triggerMode === 'manual' ? 'selected' : ''}>玩家亲手掷骰 (推荐)</option>
+            <option value="semi-auto" ${cfg.rollConfig?.triggerMode === 'semi-auto' ? 'selected' : ''}>半自动检定</option>
+            <option value="auto" ${cfg.rollConfig?.triggerMode === 'auto' ? 'selected' : ''}>AI 全自动掷骰</option>
           </select>
+          <select id="dir-dice-sys" class="select" data-action="dir-change">
+            ${Object.entries(DirectorMod.DICE_SYSTEMS || {}).map(([k, v]) => `<option value="${esc(k)}" ${cfg.rollConfig?.diceSystem === k ? 'selected' : ''}>${esc(v.label || k)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.92em">
+          <label><input id="dir-fog-secrets" type="checkbox" ${cfg.fogOfWar?.maskHiddenSecrets !== false ? 'checked' : ''} data-action="dir-change" /> 🔒 迷雾遮蔽隐藏底牌</label>
+          <label><input id="dir-fog-affinity" type="checkbox" ${cfg.fogOfWar?.maskExactAffinity !== false ? 'checked' : ''} data-action="dir-change" /> 🎭 隐藏精确好感数值</label>
+          <label><input id="dir-fog-trustgate" type="checkbox" ${cfg.fogOfWar?.trustGatedSheet !== false ? 'checked' : ''} data-action="dir-change" /> 🔐 信赖度分层解锁档案</label>
+          <button class="btn sm gold" data-action="dir-test-event">⚡ 抽取突发事件</button>
         </div>
       </div>
     </div>
 
-    <div class="hud-card">
-      <div class="section-title"><span>🎲 检定机制 · 迷雾隐藏 · 突发事件</span></div>
-      <div style="display:grid;gap:9px">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div>
-            <label style="font-size:12px;color:var(--text-muted)">掷骰触发方式</label>
-            <select id="dir-roll-trigger" class="select" data-action="dir-change">
-              <option value="manual" ${cfg.rollConfig?.triggerMode === 'manual' ? 'selected' : ''}>玩家亲手点击掷骰 (推荐)</option>
-              <option value="semi-auto" ${cfg.rollConfig?.triggerMode === 'semi-auto' ? 'selected' : ''}>半自动（关键检定手动）</option>
-              <option value="auto" ${cfg.rollConfig?.triggerMode === 'auto' ? 'selected' : ''}>AI 全自动掷骰</option>
-            </select>
-          </div>
-          <div>
-            <label style="font-size:12px;color:var(--text-muted)">骰制系统</label>
-            <select id="dir-dice-sys" class="select" data-action="dir-change">
-              ${Object.entries(DirectorMod.DICE_SYSTEMS || {}).map(([k, v]) => `<option value="${esc(k)}" ${cfg.rollConfig?.diceSystem === k ? 'selected' : ''}>${esc(v.label || k)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-
-        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px">
-          <label><input id="dir-fog-secrets" type="checkbox" ${cfg.fogOfWar?.maskHiddenSecrets !== false ? 'checked' : ''} data-action="dir-change" /> 🔒 迷雾遮蔽同伴隐藏底牌</label>
-          <label><input id="dir-fog-affinity" type="checkbox" ${cfg.fogOfWar?.maskExactAffinity !== false ? 'checked' : ''} data-action="dir-change" /> 🎭 隐藏精确好感数值（显示态度观察）</label>
-        </div>
-
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">突发事件频率：每 ${cfg.events?.frequencyTurns || 3} 拍 · 触发率 ${cfg.events?.triggerChance ?? 65}%</label>
-          <div style="display:flex;gap:8px;margin-top:4px">
-            <input id="dir-event-freq" type="range" min="1" max="10" value="${cfg.events?.frequencyTurns || 3}" style="flex:1" data-action="dir-change" />
-            <button class="btn sm gold" data-action="dir-test-event">⚡ 立即抽取突发事件</button>
-          </div>
-        </div>
+    <div class="hud-card glow-cyan">
+      <div class="section-title">
+        <span>🧩 12 大桌游 / 跑团玩法模块自由热插拔（局中随时可开关）</span>
+        <span class="badge cyan">已启用 ${listBoardGameModulesInApp().filter((m) => cfg.boardGameModules?.[m.id]?.enabled).length} 项</span>
+      </div>
+      <div style="font-size:0.86em;color:var(--text-muted);margin-bottom:7px">
+        未开启的模块零界面打扰；狼人杀昼夜放逐仅在 #22 狼人杀专场默认开启，任意剧本均可在局中随时开启或关闭！
+      </div>
+      <div class="grid-2">
+        ${listBoardGameModulesInApp().map((mod) => {
+          const isOn = Boolean(cfg.boardGameModules?.[mod.id]?.enabled);
+          return `
+            <label style="display:flex;align-items:flex-start;gap:7px;padding:7px 8px;border-radius:8px;background:rgba(7,16,32,0.62);border:1px solid ${isOn ? 'var(--accent-cyan)' : 'var(--border-subtle)'};cursor:pointer">
+              <input type="checkbox" data-action="toggle-bg-mod" data-mod="${esc(mod.id)}" ${isOn ? 'checked' : ''} style="margin-top:2px" />
+              <div>
+                <div style="font-weight:600;color:${isOn ? '#f0f9ff' : '#cbd5e1'}">${esc(mod.label || mod.name || mod.id)}</div>
+                <div style="font-size:0.82em;color:var(--text-muted)">${esc(mod.desc || mod.summary || '')}</div>
+              </div>
+            </label>
+          `;
+        }).join('')}
       </div>
     </div>
 
     <div class="hud-card glow-pink">
-      <div class="section-title"><span>💕 感情线与群像修罗场参数 · 👁 大 Boss 设定</span></div>
-      <div style="display:grid;gap:9px">
-        <div>
-          <label style="font-size:12px;color:var(--text-muted)">感情线模式</label>
-          <select id="dir-romance-mode" class="select" data-action="dir-change">
-            <option value="free-organic" ${cfg.romanceAndParty?.romanceMode === 'free-organic' ? 'selected' : ''}>自由多线自然生长（默认推荐）</option>
-            <option value="single-lock" ${cfg.romanceAndParty?.romanceMode === 'single-lock' ? 'selected' : ''}>纯爱单线专注收束</option>
-            <option value="shuraba-comedy" ${cfg.romanceAndParty?.romanceMode === 'shuraba-comedy' ? 'selected' : ''}>高互动轻喜剧修罗场 / 吃醋交锋</option>
-            <option value="platonic-only" ${cfg.romanceAndParty?.romanceMode === 'platonic-only' ? 'selected' : ''}>纯热血战友情（无恋爱线）</option>
-          </select>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div>
-            <label style="font-size:11.5px;color:var(--text-muted)">感情细腻度 ${cfg.romanceAndParty?.romanceWeight ?? 55}%</label>
-            <input id="dir-romance-weight" type="range" min="0" max="100" value="${cfg.romanceAndParty?.romanceWeight ?? 55}" style="width:100%" data-action="dir-change" />
-          </div>
-          <div>
-            <label style="font-size:11.5px;color:var(--text-muted)">同伴自主抢戏度 ${cfg.romanceAndParty?.partyAutonomy ?? 70}%</label>
-            <input id="dir-party-autonomy" type="range" min="0" max="100" value="${cfg.romanceAndParty?.partyAutonomy ?? 70}" style="width:100%" data-action="dir-change" />
-          </div>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 90px;gap:8px">
+      <div class="section-title"><span>💕 感情线与群像互动 · 👁 大 Boss 设定</span></div>
+      <div style="display:grid;gap:8px">
+        <select id="dir-romance-mode" class="select" data-action="dir-change">
+          <option value="free-organic" ${cfg.romanceAndParty?.romanceMode === 'free-organic' ? 'selected' : ''}>自由多线自然生长（默认推荐）</option>
+          <option value="single-lock" ${cfg.romanceAndParty?.romanceMode === 'single-lock' ? 'selected' : ''}>纯爱单线专注收束</option>
+          <option value="shuraba-comedy" ${cfg.romanceAndParty?.romanceMode === 'shuraba-comedy' ? 'selected' : ''}>高互动轻喜剧修罗场</option>
+          <option value="platonic-only" ${cfg.romanceAndParty?.romanceMode === 'platonic-only' ? 'selected' : ''}>纯热血战友情（无恋爱线）</option>
+        </select>
+        <div style="display:grid;grid-template-columns:1fr 80px;gap:7px">
           <input id="dir-boss-name" class="input" value="${esc(cfg.boss?.name || '未知幕后主宰')}" placeholder="终局大Boss名称" data-action="dir-change" />
           <input id="dir-boss-phases" class="input" type="number" min="1" max="4" value="${cfg.boss?.phases || 2}" title="Boss阶段数" data-action="dir-change" />
         </div>
@@ -1015,20 +1749,25 @@ function renderMpTab(rawState, mpSnap) {
   return `
     <div class="hud-card glow-cyan">
       <div class="section-title">
-        <span>🌐 直连远端巨型引擎 / 多人联机大厅</span>
-        <span class="badge ${mpSnap.connectedHealth ? 'emerald' : 'slate'}">${mpSnap.connectedHealth ? `在线 v${esc(mpSnap.connectedHealth.version || '2.0')}` : '未连接'}</span>
+        <span>🔄 动态前后端云端托管 & 多人联机大厅</span>
+        <span class="badge ${mpSnap.hybridMode === 'cloud-hosted' ? 'emerald' : mpSnap.hybridMode === 'offline-detached' ? 'gold' : 'slate'}">
+          ${mpSnap.hybridMode === 'cloud-hosted' ? '🟢 云端挂载运行中' : mpSnap.hybridMode === 'offline-detached' ? '🟠 离线本地运行中' : '📱 纯本地独立运行'}
+        </span>
       </div>
-      <div style="font-size:12px;color:var(--text-muted);margin-bottom:9px">
-        可连接家里局域网服务端、回家 VPN/WireGuard 隧道地址，或公网跳板机地址，即刻游玩服务端巨型引擎或与好友实时联机！
+      <div style="font-size:0.9em;color:var(--text-muted);margin-bottom:8px">
+        连接远端服务端后，本机存档将<b>自动上传并交由服务端托管运行</b>；若断网自动无缝切回手机本地续玩，重连后服务端自动先备份云端旧档，再用你手机上的最新进度无缝续接！
       </div>
-      <div style="display:grid;gap:8px">
+      <div style="display:grid;gap:7px">
         <input id="mp-server-url" class="input" placeholder="例如 203.0.113.10:19680 或 http://203.0.113.10/trpg-hub" value="${esc(mpSnap.serverUrl)}" />
-        <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
-          <input id="mp-nickname" class="input" placeholder="你的联机昵称" value="${esc(mpSnap.nickname)}" />
-          <button class="btn primary" data-action="mp-connect" ${ui.mpLoading ? 'disabled' : ''}>⚡ 测试并连接</button>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:7px">
+          <input id="mp-nickname" class="input" placeholder="你的昵称" value="${esc(mpSnap.nickname)}" />
+          <button class="btn primary" data-action="mp-connect" ${ui.mpLoading ? 'disabled' : ''}>⚡ 连接并自动同步上云</button>
         </div>
+        ${mpSnap.hybridMode === 'offline-detached' ? `
+          <button class="btn gold block" data-action="mp-reconnect-now">🔄 立即重连服务端（备份云端旧档并上传本地最新进度）</button>
+        ` : ''}
         ${mpSnap.serverUrl ? `
-          <button class="btn sm" data-action="mp-open-web">🌐 在系统浏览器打开服务端 Web 控制台</button>
+          <button class="btn sm" data-action="mp-open-web">🌐 在系统浏览器打开服务端 Web 管理台</button>
         ` : ''}
       </div>
     </div>
@@ -1036,18 +1775,18 @@ function renderMpTab(rawState, mpSnap) {
     ${mpSnap.inRoom ? `
       <div class="hud-card glow-gold">
         <div class="section-title">
-          <span>🏠 已在房间：${esc(mpSnap.activeRoom.roomCode)}</span>
+          <span>🏠 云端房间：${esc(mpSnap.activeRoom.roomCode)}</span>
           <span class="badge ${mpSnap.wsConnected ? 'emerald' : 'cyan'}">${mpSnap.wsConnected ? 'WS 实时同步' : 'HTTP 轮询同步'}</span>
         </div>
-        <div class="tag-row" style="margin-bottom:8px">
-          <span class="badge gold">${mpSnap.roomInfo?.gmMode === 'server-engine' ? '🖥 服务端巨型引擎主持' : (mpSnap.isHost ? '📱 本手机担任房主 AI GM' : '👥 联机队员')}</span>
+        <div class="tag-row" style="margin-bottom:7px">
+          <span class="badge gold">${mpSnap.roomInfo?.gmMode === 'server-engine' ? '🖥 服务端巨型引擎托管' : (mpSnap.isHost ? '📱 本手机担任房主 AI GM' : '👥 联机队员')}</span>
           <span class="badge cyan">模式：${mpSnap.roomInfo?.turnMode === 'instant' ? '单人即点即推' : '全员表态结算'}</span>
         </div>
 
-        <div style="font-size:12.5px;margin-bottom:10px">
+        <div style="font-size:0.92em;margin-bottom:8px">
           <b>在线小队成员 (${mpSnap.roomInfo?.members?.length || 1})：</b>
           ${(mpSnap.roomInfo?.members || []).map((m) => `
-            <div style="padding:4px 0;color:#cbd5e1">
+            <div style="padding:3px 0;color:#cbd5e1">
               · ${esc(m.nickname)} ${m.role === 'host' ? '<span class="badge gold">房主</span>' : ''}
               ${m.claimedActorName ? `<span class="badge cyan">扮演：${esc(m.claimedActorName)}</span>` : ''}
               <span class="badge ${m.submitted ? 'emerald' : 'slate'}">${m.submitted ? '✓ 已表态' : '思考中'}</span>
@@ -1060,20 +1799,21 @@ function renderMpTab(rawState, mpSnap) {
           <button class="btn sm emerald" data-action="mp-create-char">认领/建卡</button>
         </div>
 
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;gap:7px;flex-wrap:wrap">
           ${mpSnap.isHost ? `
             <button class="btn sm gold" data-action="mp-force-settle">⚡ 立即结算本拍</button>
             <button class="btn sm" data-action="mp-toggle-mode">切换回合模式</button>
+            <button class="btn sm danger" data-action="mp-delete-room">🗑 删除此跑团房间</button>
           ` : ''}
-          <button class="btn sm danger" data-action="mp-leave">断开退出房间</button>
+          <button class="btn sm danger" data-action="mp-leave">断开切回纯本地</button>
         </div>
       </div>
     ` : mpSnap.connectedHealth ? `
       <div class="hud-card">
-        <div class="section-title"><span>🚀 在服务端开启新跑团房间</span></div>
-        <div style="display:grid;gap:8px">
+        <div class="section-title"><span>🚀 手动新建独立联机房间</span></div>
+        <div style="display:grid;gap:7px">
           <button class="btn emerald block" data-action="mp-create-server-room">
-            🌐 服务端巨型引擎托管建房（把当前选中剧本交由服务端 AI 主持）
+            🌐 服务端巨型引擎托管建房（把当前存档交由服务端 AI 主持）
           </button>
           <button class="btn primary block" data-action="mp-create-phone-host-room">
             📱 把当前手机存档开成联机房（由本手机内置 AI GM 当房主主持）
@@ -1086,16 +1826,16 @@ function renderMpTab(rawState, mpSnap) {
           <span>📋 服务端活跃房间列表 (${ui.mpRoomsList.length})</span>
           <button class="btn sm" data-action="mp-refresh-rooms">刷新</button>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 90px auto;gap:6px;margin-bottom:8px">
+        <div style="display:grid;grid-template-columns:1fr 84px auto;gap:6px;margin-bottom:7px">
           <input id="mp-join-code" class="input" placeholder="输入房间号" />
           <input id="mp-join-pin" class="input" placeholder="口令(可选)" />
           <button class="btn sm primary" data-action="mp-join-code-btn">加入</button>
         </div>
         ${ui.mpRoomsList.map((r) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid rgba(148,163,184,0.12)">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,0.12)">
             <div>
               <b>[${esc(r.roomCode)}] ${esc(r.campaignTitle || '跑团房间')}</b>
-              <div style="font-size:11.5px;color:var(--text-muted)">在线 ${r.onlineCount}/${r.memberCount} · ${r.hasPin ? '🔒需口令' : '公开房'}</div>
+              <div style="font-size:0.86em;color:var(--text-muted)">在线 ${r.onlineCount}/${r.memberCount} · ${r.hasPin ? '🔒需口令' : '公开房'}</div>
             </div>
             <button class="btn sm primary" data-action="mp-quick-join" data-code="${esc(r.roomCode)}">加入</button>
           </div>
@@ -1105,14 +1845,14 @@ function renderMpTab(rawState, mpSnap) {
   `;
 }
 
-function renderChatPane(rawState) {
+function renderChatPane() {
   return `
     <section class="pane-chat">
       <div id="chat-scroll-box" class="chat-messages">
         ${chatMessages.length === 0 ? `
           <div class="hud-card" style="margin:auto 0;text-align:center">
-            <div style="font-size:15px;font-weight:700;color:var(--accent-cyan)">💬 内置自主 AI 跑团主持人已就绪</div>
-            <div style="font-size:12.5px;color:var(--text-muted);margin-top:6px">
+            <div style="font-size:1.08em;font-weight:600;color:var(--accent-cyan)">💬 内置自主 AI 跑团主持人已就绪</div>
+            <div style="font-size:0.92em;color:var(--text-muted);margin-top:5px">
               你可以在「⚔ 跑团面板 · 总览」直接点击选项推进剧情，也可以在这里自由向 AI 主持人提问、扮演角色对话或微调剧情走向。
             </div>
           </div>
@@ -1136,7 +1876,7 @@ function renderChatPane(rawState) {
       </div>
 
       <div class="chat-composer">
-        <input id="chat-free-input" class="input" placeholder="直接对 AI 主持人说话（如：我悄悄观察苏晚的神情…）" value="${esc(ui.chatInputDraft)}" />
+        <input id="chat-free-input" class="input" placeholder="直接对 AI 主持人说话…" value="${esc(ui.chatInputDraft)}" />
         ${ui.gmRunning
           ? '<button class="btn danger" data-action="abort-gm">⏹ 停止</button>'
           : '<button class="btn primary" data-action="send-chat">发送</button>'}
@@ -1145,55 +1885,246 @@ function renderChatPane(rawState) {
   `;
 }
 
+function renderAppearanceModal() {
+  const appCfg = loadAppearance();
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.08em">🎨 界面字号 · 字体 · 星空极光毛玻璃通透度</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body">
+          <div class="hud-card glow-cyan">
+            <div class="section-title">
+              <span>🔠 基准字号：${appCfg.fontSize}px（默认推荐 13px 高密度）</span>
+              <button class="btn sm" data-action="reset-appearance">恢复默认</button>
+            </div>
+            <input id="app-font-slider" type="range" min="11" max="20" value="${appCfg.fontSize}" style="width:100%" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">
+              ${[
+                { size: 12, label: '紧凑 12px' },
+                { size: 13, label: '标准 13px (默认)' },
+                { size: 15, label: '适中 15px' },
+                { size: 17, label: '大字 17px' },
+              ].map((p) => `
+                <button class="btn sm ${appCfg.fontSize === p.size ? 'primary' : ''}" data-action="set-font-size" data-size="${p.size}">${p.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="hud-card">
+            <div class="section-title"><span>✒️ 字体风格与排版密度</span></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+              ${[
+                { id: 'system-sans', label: '原生清晰无衬线 (默认推荐)' },
+                { id: 'maple-mono', label: 'Maple Mono 等宽风' },
+                { id: 'classic-serif', label: '古典宋刻衬线' },
+                { id: 'sci-terminal', label: '科幻终端等宽' },
+              ].map((f) => `
+                <button class="btn sm ${appCfg.fontFamily === f.id ? 'primary' : ''}" data-action="set-font-family" data-font="${f.id}">${f.label}</button>
+              `).join('')}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${[
+                { id: 'compact', label: '紧凑高密度 (默认)' },
+                { id: 'standard', label: '标准均衡' },
+                { id: 'relaxed', label: '宽松舒展' },
+              ].map((d) => `
+                <button class="btn sm ${appCfg.density === d.id ? 'gold' : ''}" data-action="set-density" data-density="${d.id}">${d.label}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="hud-card">
+            <div class="section-title"><span>🌌 背景主题与卡片毛玻璃通透度 (${appCfg.cardAlphaPct}%)</span></div>
+            <input id="app-alpha-slider" type="range" min="30" max="98" value="${appCfg.cardAlphaPct}" style="width:100%;margin-bottom:8px" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+              ${[
+                { id: 'starfield-glass', label: '透出星空极光毛玻璃 (默认)' },
+                { id: 'pure-minimal', label: '纯透极简' },
+                { id: 'abyss-contrast', label: '深渊纯黑高对比' },
+                { id: 'parchment-gold', label: '古卷暗金羊皮' },
+                { id: 'cyber-grid', label: '赛博霓虹网格' },
+              ].map((t) => `
+                <button class="btn sm ${appCfg.theme === t.id ? 'primary' : ''}" data-action="set-theme" data-theme="${t.id}">${t.label}</button>
+              `).join('')}
+            </div>
+            <label style="font-size:0.92em;cursor:pointer">
+              <input id="app-blur-chk" type="checkbox" ${appCfg.enableBlur ? 'checked' : ''} /> 开启卡片背景毛玻璃模糊 (backdrop-filter)
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTraitsModal(rawState) {
+  const total = getTotalTraitsCount();
+  const searchRes = searchCharacterTraits({ query: ui.traitsSearchQuery, limit: 18 });
+  const items = ui.rolledTraitsPreview.length > 0 && !ui.traitsSearchQuery ? ui.rolledTraitsPreview : searchRes.items;
+  const targetActorName =
+    ui.traitsModalActor === 'pc'
+      ? (rawState?.player?.name || '主角')
+      : ((rawState?.party || []).find((m) => m.id === ui.traitsModalActor)?.name || ui.traitsModalActor);
+
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.08em">✨ 特殊初始词条库 (共 ${total} 条) · 赋予「${esc(targetActorName)}」</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <input id="traits-search-input" class="input" style="flex:1" placeholder="搜索 生死相依 / 读心 / 神探 / 赌徒 / 商道…" value="${esc(ui.traitsSearchQuery)}" />
+            <button class="btn sm gold" data-action="roll-random-traits">🎲 随机抽取 3 条</button>
+            <button class="btn sm primary" data-action="apply-trait-to-actor" data-id="life-and-death-bond">💞 一键赋予【生死相依】</button>
+          </div>
+          <div class="grid-2">
+            ${(items || []).map((t) => `
+              <div class="hud-card" style="padding:9px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+                  <b>${esc(t.name)}</b>
+                  <span class="badge ${t.rarity === 'mythic' || t.rarity === 'legendary' ? 'gold' : 'purple'}">${esc(t.rarity || 'rare')}</span>
+                </div>
+                <div style="font-size:0.86em;color:var(--text-muted);margin:4px 0 7px">${esc(t.desc || t.summary || '')}</div>
+                <button class="btn sm primary block" data-action="apply-trait-to-actor" data-id="${esc(t.id)}">＋ 赋予给 ${esc(targetActorName)}</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderScoreboardModal(rawState, mpSnap) {
+  const board = ui.latestScoreboard || calculateStandaloneScoreboard(rawState, mpSnap.roomInfo?.members || []);
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.08em">🏆 《${esc(board.campaignTitle || rawState?.campaign?.title || '跑团')}》综合评分排行榜</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:0.9em;color:var(--text-muted)">
+            评分维度：剩余金币资产 + 生命健康存活率 + 角色等级与技能专精 + 线索/装备/卡牌收集 + 关卡结局加成
+          </div>
+          ${(board.rankings || []).map((r) => `
+            <div class="hud-card ${r.rank === 1 ? 'glow-gold' : r.rank === 2 ? 'glow-cyan' : ''}">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div style="font-size:1.08em;font-weight:700">
+                  ${esc(r.medal)} 第 ${r.rank} 名 · ${esc(r.name)}
+                  <span class="badge">${esc(r.playerNickname || '')}</span>
+                </div>
+                <div class="tag-row">
+                  <span class="badge gold">评级 ${esc(r.grade)}</span>
+                  <span class="badge cyan">${r.totalScore} 分</span>
+                </div>
+              </div>
+              <div style="font-size:0.86em;color:var(--text-muted);margin-top:5px">
+                称号：【${esc(r.titleBadge || '破局先锋')}】｜资产 ${r.breakdown?.goldScore ?? 0} + 存活 ${r.breakdown?.hpScore ?? 0} + 成长 ${r.breakdown?.levelSkillScore ?? 0} + 收集 ${r.breakdown?.lootClueScore ?? 0} + 进度 ${r.breakdown?.stageBonus ?? 0}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderLlmModal(llmCfg, mpSnap) {
-  const activePreset = PROVIDER_PRESETS.find((p) => p.id === llmCfg.providerId) || PROVIDER_PRESETS[0];
+  const allProviders = getAllAvailableProviders(llmCfg);
+  const activePreset = allProviders.find((p) => p.id === llmCfg.providerId) || allProviders[0] || PROVIDER_PRESETS[0];
+  const fetched = Array.isArray(llmCfg.fetchedModels) ? llmCfg.fetchedModels : [];
+  const mergedModels = [...(activePreset.models || [])];
+  for (const fm of fetched) {
+    if (fm && fm.id && !mergedModels.some((m) => m.id === fm.id)) {
+      mergedModels.push(fm);
+    }
+  }
+  const activeModelMeta = mergedModels.find((m) => m.id === llmCfg.model) || null;
   const isDeepSeek = llmCfg.providerId === 'deepseek' || /api\.deepseek\.com/i.test(llmCfg.baseUrl || '');
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
       <div class="modal-card" onclick="event.stopPropagation()">
         <div class="modal-header">
-          <div style="font-weight:800;font-size:15px">⚙ 模型供应商与 DeepSeek 官方账号配置</div>
+          <div style="font-weight:700;font-size:1.08em">⚙ 模型供应商 · DSH 配置导入与极速思考控制</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
         </div>
         <div class="modal-body">
           <div class="hud-card glow-gold">
             <label style="display:flex;align-items:flex-start;gap:9px;cursor:pointer">
-              <input id="llm-disable-thinking" type="checkbox" ${llmCfg.disableThinking ? 'checked' : ''} style="margin-top:3px;transform:scale(1.2)" />
+              <input id="llm-disable-thinking" type="checkbox" ${llmCfg.disableThinking ? 'checked' : ''} style="margin-top:3px;transform:scale(1.15)" />
               <div>
-                <div style="font-weight:800;color:var(--accent-gold)">⚡ 关闭深度思考（极速跑团模式 · 默认强烈推荐）</div>
-                <div style="font-size:12px;color:#cbd5e1;margin-top:2px">
-                  开启后自动路由至非思考极速对话模式并传入 <code>thinking: { type: "disabled" }</code>，点击跑团选项后秒出下一拍剧情与选项，告别漫长推理等待！
+                <div style="font-weight:700;color:var(--accent-gold)">⚡ 关闭深度思考（极速跑团模式 · 默认开启）</div>
+                <div style="font-size:0.88em;color:#cbd5e1;margin-top:2px">
+                  默认置为 <code>off</code> 极速对话并传入 <code>thinking: { type: "disabled" }</code>，点击选项秒出下一拍剧情！
                 </div>
               </div>
             </label>
+            ${activeModelMeta?.supportsThinking && Array.isArray(activeModelMeta.reasoningEfforts) && activeModelMeta.reasoningEfforts.length > 0 ? `
+              <div style="margin-top:8px;padding-top:7px;border-top:1px solid rgba(251,191,36,0.25);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span style="font-size:0.88em;color:#fde68a">模型思考档位 (<code>reasoningEfforts</code>)：</span>
+                <select id="llm-reasoning-effort" class="select" style="width:auto;min-width:165px">
+                  ${activeModelMeta.reasoningEfforts.map((eff) => `
+                    <option value="${esc(eff)}" ${(llmCfg.disableThinking ? 'off' : (llmCfg.reasoningEffort || 'off')) === eff ? 'selected' : ''}>
+                      ${eff === 'off' ? 'off (关闭思考 · 极速推荐)' : `${esc(eff)} (开启思考 · ${esc(eff)})`}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            ` : ''}
           </div>
 
           <div>
-            <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px">选择大模型服务商预设（原生桥接 100% 零跨域限制）：</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px">
-              ${PROVIDER_PRESETS.map((p) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+              <span style="font-size:0.88em;color:var(--text-muted)">选择模型供应商（含 DSH 导入配置）：</span>
+              <button class="btn sm gold" data-action="toggle-yaml-import">
+                📋 ${ui.yamlImportOpen ? '收起 YAML 导入框' : '粘贴 DSH cordis.patch.yml 一键导入'}
+              </button>
+            </div>
+            ${ui.yamlImportOpen ? `
+              <div class="hud-card" style="margin-bottom:8px">
+                <div style="font-size:0.88em;color:#cbd5e1;margin-bottom:5px">
+                  将 <code>~/.dsh/profiles/desktop/cordis.patch.yml</code> 内容粘贴到下方（支持 <code>[ ... ]</code> 数组包裹与多模型 <code>llm-pi-ai</code>），一键同步模型列表！
+                </div>
+                <textarea id="llm-yaml-textarea" class="textarea" placeholder="粘贴 cordis.patch.yml 内容…">${esc(ui.yamlImportDraft)}</textarea>
+                <button class="btn sm primary block" style="margin-top:6px" data-action="apply-yaml-import">⚡ 解析并导入模型供应商列表</button>
+              </div>
+            ` : ''}
+            <div style="display:flex;flex-wrap:wrap;gap:5px">
+              ${allProviders.map((p) => `
                 <button class="btn sm ${llmCfg.providerId === p.id ? 'primary' : ''}" data-action="select-provider" data-provider="${esc(p.id)}">
-                  ${esc(p.label)}
+                  ${p.importedFromYaml ? '★ ' : ''}${esc(p.label)}
                 </button>
               `).join('')}
             </div>
           </div>
 
-          <div style="display:grid;gap:9px">
+          <div style="display:grid;gap:8px">
             <div>
-              <label style="font-size:12px;color:var(--text-muted)">API 接口地址 (Base URL)</label>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                <label style="font-size:0.88em;color:var(--text-muted)">API 接口地址 (Base URL)</label>
+                <button class="btn sm" data-action="fetch-gateway-models" ${ui.fetchingModels ? 'disabled' : ''}>
+                  ${ui.fetchingModels ? '拉取中…' : '🔄 从网关拉取 /v1/models 列表'}
+                </button>
+              </div>
               <input id="llm-base-url" class="input" value="${esc(llmCfg.baseUrl)}" placeholder="https://api.deepseek.com/v1" />
             </div>
             <div>
-              <label style="font-size:12px;color:var(--text-muted)">API Key 密钥（仅安全保存在手机本地沙盒，绝不外泄）</label>
-              <input id="llm-api-key" class="input" type="password" value="${esc(llmCfg.apiKey)}" placeholder="sk-..." />
+              <label style="font-size:0.88em;color:var(--text-muted)">API Key 密钥${activePreset.apiKeyEnv ? ` (${esc(activePreset.apiKeyEnv)})` : ''}（仅保存在本机安全沙盒）</label>
+              <input id="llm-api-key" class="input" type="password" value="${esc(llmCfg.apiKey)}" placeholder="输入 API Key…" />
             </div>
             <div>
-              <label style="font-size:12px;color:var(--text-muted)">选择或输入模型 ID</label>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+              <label style="font-size:0.88em;color:var(--text-muted)">勾选或输入模型 ID (${mergedModels.length} 个可选)</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
                 <select id="llm-model-select" class="select">
-                  ${(activePreset.models || []).map((m) => `<option value="${esc(m.id)}" ${llmCfg.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+                  ${mergedModels.map((m) => `<option value="${esc(m.id)}" ${llmCfg.model === m.id ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('')}
                 </select>
                 <input id="llm-model-custom" class="input" value="${esc(llmCfg.model)}" placeholder="自定义模型名" />
               </div>
@@ -1203,7 +2134,7 @@ function renderLlmModal(llmCfg, mpSnap) {
           ${isDeepSeek ? `
             <div class="hud-card glow-cyan">
               <div class="section-title"><span>🐋 DeepSeek 官方开放平台快捷助手</span></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div style="display:flex;gap:7px;flex-wrap:wrap">
                 <button class="btn sm primary" data-action="open-deepseek-console">
                   🔑 登录 DeepSeek 官方开放平台获取 API Key
                 </button>
@@ -1212,12 +2143,12 @@ function renderLlmModal(llmCfg, mpSnap) {
                 </button>
               </div>
               ${ui.balanceResult ? `
-                <div style="margin-top:8px;font-size:12.5px">
+                <div style="margin-top:7px;font-size:0.92em">
                   ${ui.balanceResult.ok
                     ? ui.balanceResult.balances.map((b) => `
-                        <div style="color:var(--accent-emerald);font-weight:700">
+                        <div style="color:var(--accent-emerald);font-weight:600">
                           ✅ 可用总余额：${esc(b.totalBalance)} ${esc(b.currency)}
-                          <span style="font-weight:400;color:#cbd5e1">（充值余额 ${esc(b.toppedUpBalance)} + 赠金 ${esc(b.grantedBalance)}）</span>
+                          <span style="font-weight:400;color:#cbd5e1">（充值 ${esc(b.toppedUpBalance)} + 赠金 ${esc(b.grantedBalance)}）</span>
                         </div>
                       `).join('')
                     : `<div style="color:var(--accent-rose)">⚠️ ${esc(ui.balanceResult.error)}</div>`}
@@ -1226,18 +2157,14 @@ function renderLlmModal(llmCfg, mpSnap) {
             </div>
           ` : ''}
 
-          <button class="btn primary block" style="padding:11px;font-size:14px" data-action="save-llm-config">
+          <button class="btn primary block" style="padding:10px" data-action="save-llm-config">
             💾 保存本机模型与极速思考配置
           </button>
 
           ${mpSnap.connectedHealth ? `
-            <div class="hud-card">
-              <div class="section-title"><span>🌐 同步配置至已连接的远端巨型服务端</span></div>
-              <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">
-                当前已连接远端服务端 <code>${esc(mpSnap.serverUrl)}</code>，可将上方填写的模型与极速关思考设置一键同步为服务端引擎默认配置。
-              </div>
-              <button class="btn sm emerald" data-action="sync-llm-to-server">☁️ 同步模型配置到远端服务端</button>
-            </div>
+            <button class="btn sm emerald block" data-action="sync-llm-to-server">
+              ☁️ 同时将此模型配置同步至已连接的远端巨型服务端
+            </button>
           ` : ''}
         </div>
       </div>
@@ -1245,84 +2172,191 @@ function renderLlmModal(llmCfg, mpSnap) {
   `;
 }
 
+function getVisibleForgeChips() {
+  const seed = ui.forgeChipSeed;
+  const pickSlice = (pool, count) => {
+    const out = [];
+    for (let i = 0; i < count; i += 1) {
+      const realIdx = (seed * 3 + i) % pool.length;
+      out.push({ item: pool[realIdx], realIdx });
+    }
+    return out;
+  };
+  return {
+    hooks: pickSlice(FORGE_WORLD_HOOK_POOL, 6),
+    protags: pickSlice(FORGE_PROTAG_POOL, 6),
+    vibes: FORGE_PARTY_VIBE_POOL.map((item, realIdx) => ({ item, realIdx })),
+  };
+}
+
 function renderCampaignsModal() {
   const presets = listBuiltInPresets();
+  const defaultPresetId = getDefaultPresetId();
+  const featuredDefault = presets.find((p) => p.id === defaultPresetId || p.isDefault) || presets[0];
   const saves = listStandaloneCampaigns();
   const q = ui.presetSearch.trim().toLowerCase();
-  const filtered = q
-    ? presets.filter((p) => `${p.genreTag} ${p.title} ${p.subtitle}`.toLowerCase().includes(q))
-    : presets;
+
+  const filtered = presets.filter((p) => {
+    if (ui.presetDurationFilter !== 'all') {
+      const pDur = p.durationMode || 'feature-4h';
+      if (pDur !== ui.presetDurationFilter) return false;
+    }
+    if (!q) return true;
+    return `${p.genreTag} ${p.title} ${p.subtitle} ${p.durationLabel || ''}`.toLowerCase().includes(q);
+  });
+
+  const forgeChips = getVisibleForgeChips();
 
   return `
     <div class="modal-backdrop" data-action="backdrop-close">
       <div class="modal-card" onclick="event.stopPropagation()">
         <div class="modal-header">
-          <div style="font-weight:800;font-size:15px">📚 剧本画廊 (20套标准世界) · AI创世 · 存档库</div>
+          <div style="font-weight:700;font-size:1.08em">📚 剧本画廊 (${presets.length}套标准世界) · 点选共创 · 存档管理</div>
           <button class="btn sm" data-action="close-modal">✕ 关闭</button>
         </div>
-        <div style="display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border-subtle)">
-          <button class="btn sm ${ui.campaignModalTab === 'presets' ? 'primary' : ''}" data-action="camp-tab" data-tab="presets">🌟 20套内置标准剧本 (${presets.length})</button>
-          <button class="btn sm ${ui.campaignModalTab === 'forge' ? 'gold' : ''}" data-action="camp-tab" data-tab="forge">＋ AI 自适应创造新剧本</button>
-          <button class="btn sm ${ui.campaignModalTab === 'saves' ? 'primary' : ''}" data-action="camp-tab" data-tab="saves">💾 本机存档与导入导出 (${saves.length})</button>
+        <div style="display:flex;gap:6px;padding:7px 12px;border-bottom:1px solid var(--border-subtle);flex-wrap:wrap">
+          <button class="btn sm ${ui.campaignModalTab === 'presets' ? 'primary' : ''}" data-action="camp-tab" data-tab="presets">🌟 ${presets.length}套内置标准剧本</button>
+          <button class="btn sm ${ui.campaignModalTab === 'forge' ? 'gold' : ''}" data-action="camp-tab" data-tab="forge">＋ 点选共创 AI 新剧本</button>
+          <button class="btn sm ${ui.campaignModalTab === 'saves' ? 'primary' : ''}" data-action="camp-tab" data-tab="saves">💾 本机存档与删除 (${saves.length})</button>
         </div>
 
         <div class="modal-body">
           ${ui.campaignModalTab === 'presets' ? `
-            <div style="display:grid;grid-template-columns:1fr 130px;gap:8px">
-              <input id="preset-search-input" class="input" placeholder="搜索无限流 / 诡异复苏 / 修仙种田 / 都市恋爱 / 赛博…" value="${esc(ui.presetSearch)}" />
-              <input id="preset-player-name" class="input" placeholder="自定义主角名(可选)" />
-            </div>
-            <div class="grid-2">
-              ${filtered.map((p) => `
-                <div class="hud-card" style="padding:11px">
-                  <div class="tag-row" style="margin-bottom:5px">
-                    <span class="badge cyan">${esc(p.genreTag || p.genre || '标准剧本')}</span>
-                  </div>
-                  <div style="font-weight:800;font-size:14px;color:#f8fafc">${esc(p.title)}</div>
-                  <div style="font-size:12px;color:var(--text-muted);margin:5px 0 9px">${esc(p.subtitle || p.tagline || '')}</div>
-                  <button class="btn sm primary block" data-action="launch-preset" data-id="${esc(p.id)}">⚡ 一键开启此剧本</button>
+            ${featuredDefault && !q && ui.presetDurationFilter === 'all' ? `
+              <div class="hud-card glow-gold" style="padding:10px">
+                <div class="tag-row" style="margin-bottom:4px">
+                  <span class="badge gold">🏆 #1 默认主推精修长篇</span>
+                  <span class="badge cyan">${esc(featuredDefault.genreTag || '青春剑道')}</span>
+                  <span class="badge emerald">${esc(featuredDefault.durationLabel || '⏱ 3–4h 黄金剧场')}</span>
                 </div>
+                <div style="font-weight:700;font-size:1.08em;color:#fef08a">${esc(featuredDefault.title)}</div>
+                <div style="font-size:0.88em;color:#e2e8f0;margin:3px 0 8px">${esc(featuredDefault.subtitle || featuredDefault.tagline || '')}</div>
+                <button class="btn gold block" data-action="launch-preset" data-id="${esc(featuredDefault.id)}">⚔ 默认开启《云津问剑录》（五幕有始有终完整版）</button>
+              </div>
+            ` : ''}
+
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${[
+                { id: 'all', label: `全部 (${presets.length})` },
+                { id: 'short-sprint', label: '⚡ 2-3h 速通排行' },
+                { id: 'feature-4h', label: '🎬 3-5h 黄金剧场' },
+                { id: 'multi-day', label: '🏛 多日长线' },
+                { id: 'endless-chapters', label: '♾ 无限章节' },
+              ].map((f) => `
+                <button class="btn sm ${ui.presetDurationFilter === f.id ? 'primary' : ''}" data-action="filter-preset-dur" data-dur="${f.id}">${f.label}</button>
               `).join('')}
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 120px 135px;gap:6px">
+              <input id="preset-search-input" class="input" placeholder="搜索剧本名或题材…" value="${esc(ui.presetSearch)}" />
+              <input id="preset-player-name" class="input" placeholder="主角名(可选)" />
+              <select id="preset-dur-override" class="select">
+                <option value="">按剧本推荐时长</option>
+                ${Object.values(DURATION_MODE_META).map((m) => `<option value="${esc(m.id)}" ${ui.presetDurationOverride === m.id ? 'selected' : ''}>改为 ${esc(m.shortLabel)}</option>`).join('')}
+              </select>
+            </div>
+
+            <div class="grid-2">
+              ${filtered.map((p) => {
+                const durLabel = p.durationLabel || DURATION_MODE_META[p.durationMode]?.shortLabel || '⏱ 3-4h 黄金剧场';
+                return `
+                  <div class="hud-card ${p.id === defaultPresetId ? 'glow-gold' : ''}" style="padding:10px">
+                    <div class="tag-row" style="margin-bottom:4px">
+                      ${p.id === defaultPresetId ? '<span class="badge gold">默认主推</span>' : ''}
+                      <span class="badge cyan">${esc(p.genreTag || p.genre || '标准剧本')}</span>
+                      <span class="badge emerald">${esc(durLabel)}</span>
+                    </div>
+                    <div style="font-weight:700;color:#f8fafc">${esc(p.title)}</div>
+                    <div style="font-size:0.86em;color:var(--text-muted);margin:4px 0 8px">${esc(p.subtitle || p.tagline || '')}</div>
+                    <button class="btn sm ${p.id === defaultPresetId ? 'gold' : 'primary'} block" data-action="launch-preset" data-id="${esc(p.id)}">⚡ 一键开启此剧本</button>
+                  </div>
+                `;
+              }).join('')}
             </div>
           ` : ui.campaignModalTab === 'forge' ? `
             <div class="hud-card glow-gold">
-              <div style="font-weight:700;margin-bottom:8px">✨ 输入任意世界观脑洞 — AI 自动锻造专属属性面板、专属商城、专属技能树、迷雾同伴与 6 大结局！</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                <span style="font-weight:700">✨ 零填表点选共创 — 点几下灵感标签即可由 AI 锻造全套世界！</span>
+                <button class="btn sm gold" data-action="shuffle-forge-chips">🎲 随机换一批灵感</button>
+              </div>
+
               <div style="display:grid;gap:9px">
-                <input id="forge-title" class="input" placeholder="新剧本名称（例如：深海蒸汽潜艇：第七海沟遗民）" />
-                <input id="forge-genre" class="input" placeholder="题材标签（例如：深海克苏鲁 + 蒸汽潜艇经营）" />
-                <textarea id="forge-concept" class="textarea" placeholder="描述你想要的世界核心设定、力量体系、开场处境或特殊规则…"></textarea>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-                  <input id="forge-player-name" class="input" placeholder="主角姓名（如：陆沉）" />
-                  <input id="forge-player-role" class="input" placeholder="主角初始身份（如：潜艇轮机长）" />
+                <div>
+                  <div style="font-size:0.86em;color:var(--accent-cyan);margin-bottom:4px">1. 点选世界观脑洞引子：</div>
+                  <div class="chip-grid">
+                    ${forgeChips.hooks.map(({ item, realIdx }) => `
+                      <button class="idea-chip ${ui.selectedHookIdx === realIdx ? 'selected' : ''}" data-action="pick-forge-hook" data-idx="${realIdx}">
+                        <b>《${esc(item.title)}》</b> · ${esc(item.genre)}
+                      </button>
+                    `).join('')}
+                  </div>
                 </div>
-                <input id="forge-companions" class="input" placeholder="期望同伴设定（可选，如：三位性格各异且各怀秘密的船员女主）" />
-                <select id="forge-law" class="select">
-                  ${Object.values(RESURRECTION_LAWS).map((l) => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('')}
-                </select>
-                <button class="btn gold block" style="padding:11px;font-size:14px" data-action="submit-ai-forge">
-                  ⚡ 创建并召唤 AI 主持人动态锻造全套世界观！
+
+                <div>
+                  <div style="font-size:0.86em;color:var(--accent-cyan);margin-bottom:4px">2. 点选游玩时长与赛制：</div>
+                  <div class="chip-grid">
+                    ${Object.values(DURATION_MODE_META).map((m) => `
+                      <button class="idea-chip ${ui.selectedForgeDuration === m.id ? 'selected' : ''}" data-action="pick-forge-dur" data-dur="${esc(m.id)}">
+                        ${esc(m.label)}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                <div>
+                  <div style="font-size:0.86em;color:var(--accent-cyan);margin-bottom:4px">3. 点选主角开局人设与天赋：</div>
+                  <div class="chip-grid">
+                    ${forgeChips.protags.map(({ item, realIdx }) => `
+                      <button class="idea-chip ${ui.selectedProtagIdx === realIdx ? 'selected' : ''}" data-action="pick-forge-protag" data-idx="${realIdx}">
+                        ${esc(item.name)} · ${esc(item.role)}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                <div>
+                  <div style="font-size:0.86em;color:var(--accent-cyan);margin-bottom:4px">4. 点选同伴群像与感情氛围：</div>
+                  <div class="chip-grid">
+                    ${forgeChips.vibes.map(({ item, realIdx }) => `
+                      <button class="idea-chip ${ui.selectedVibeIdx === realIdx ? 'selected' : ''}" data-action="pick-forge-vibe" data-idx="${realIdx}">
+                        ${esc(item)}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                <div style="padding-top:6px;border-top:1px solid var(--border-subtle);display:grid;gap:6px">
+                  <input id="forge-custom-name" class="input" placeholder="自定义主角姓名（不填则自动采用所选人设姓名）" value="${esc(ui.forgeCustomName)}" />
+                  <textarea id="forge-custom-idea" class="textarea" placeholder="或者直接输入你的奇思妙想 / 额外自定义世界补充（可选，不填也能直接开玩！）">${esc(ui.forgeCustomIdea)}</textarea>
+                </div>
+
+                <button class="btn gold block" style="padding:10px" data-action="submit-ai-forge">
+                  ⚡ 一键召唤 AI 主持人动态锻造专属世界并开场！
                 </button>
               </div>
             </div>
           ` : `
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;gap:7px;flex-wrap:wrap">
               <button class="btn sm primary" data-action="import-save-btn">📥 导入外部 JSON 存档</button>
               ${localState ? `
-                <button class="btn sm gold" data-action="share-current-save">📤 分享/备份当前存档 (Android Share)</button>
-                <button class="btn sm emerald" data-action="save-device-current">💾 另存当前存档到手机目录</button>
+                <button class="btn sm primary" data-action="open-rename-modal" data-id="${esc(localState.campaign?.id)}">✏️ 重命名当前跑团</button>
+                <button class="btn sm gold" data-action="share-current-save">📤 分享/备份当前存档</button>
+                <button class="btn sm emerald" data-action="save-device-current">💾 另存当前存档到手机</button>
+                <button class="btn sm danger" data-action="delete-save" data-id="${esc(localState.campaign?.id)}">🗑 删除当前跑团</button>
               ` : ''}
             </div>
             ${saves.length === 0
-              ? '<div style="color:var(--text-muted);font-size:13px">暂无本机存档，可从 20 套标准剧本一键开玩！</div>'
+              ? '<div style="color:var(--text-muted)">暂无本机存档，可从 28 套标准剧本一键开玩！</div>'
               : saves.map((s) => `
-                  <div class="hud-card" style="padding:10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <div class="hud-card" style="padding:9px;display:flex;justify-content:space-between;align-items:center;gap:8px">
                     <div>
-                      <div style="font-weight:700">${esc(s.title)} ${localState?.campaign?.id === s.id ? '<span class="badge emerald">当前活跃</span>' : ''}</div>
-                      <div style="font-size:11.5px;color:var(--text-muted)">${esc(s.episode)} · 主角 ${esc(s.protagonist || '主角')} · 修订 #${s.revision}</div>
+                      <div style="font-weight:600">${esc(s.title)} ${localState?.campaign?.id === s.id ? '<span class="badge emerald">当前活跃</span>' : ''}</div>
+                      <div style="font-size:0.86em;color:var(--text-muted)">${esc(s.episode)} · 主角 ${esc(s.protagonist || '主角')} · 修订 #${s.revision}</div>
                     </div>
-                    <div style="display:flex;gap:6px">
+                    <div style="display:flex;gap:5px">
                       <button class="btn sm primary" data-action="switch-save" data-id="${esc(s.id)}">载入</button>
-                      <button class="btn sm danger" data-action="delete-save" data-id="${esc(s.id)}">删</button>
+                      <button class="btn sm" data-action="open-rename-modal" data-id="${esc(s.id)}" title="重命名">✏️</button>
+                      <button class="btn sm danger" data-action="delete-save" data-id="${esc(s.id)}">🗑 删除</button>
                     </div>
                   </div>
                 `).join('')}
@@ -1333,9 +2367,48 @@ function renderCampaignsModal() {
   `;
 }
 
+function renderRenameModal(rawState) {
+  const targetId = ui.renameTargetCampaignId || rawState?.campaign?.id || '';
+  const targetState =
+    (rawState && rawState.campaign?.id === targetId ? rawState : getStandaloneCampaign(targetId)) || rawState;
+  const c = targetState?.campaign || {};
+  return `
+    <div class="modal-backdrop" data-action="backdrop-close">
+      <div class="modal-card" style="max-width:460px" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <div style="font-weight:700;font-size:1.06em">✏️ 重命名跑团（保持存档 ID 不变）</div>
+          <button class="btn sm" data-action="close-modal">✕ 关闭</button>
+        </div>
+        <div class="modal-body" style="display:grid;gap:9px">
+          <div>
+            <label style="font-size:0.86em;color:var(--text-muted)">跑团主标题</label>
+            <input id="rename-title-input" class="input" value="${esc(c.title || '')}" placeholder="输入新的跑团名称…" />
+          </div>
+          <div>
+            <label style="font-size:0.86em;color:var(--text-muted)">当前卷/章副标题</label>
+            <input id="rename-episode-input" class="input" value="${esc(c.episode || '')}" placeholder="例如：第一卷 · 失物仓库与会叹气的剑" />
+          </div>
+          <div>
+            <label style="font-size:0.86em;color:var(--text-muted)">规则版本/风格标注</label>
+            <input id="rename-edition-input" class="input" value="${esc(c.edition || '')}" placeholder="例如：轻小说青春恋爱悬疑" />
+          </div>
+          <div>
+            <label style="font-size:0.86em;color:var(--text-muted)">一句话简介</label>
+            <input id="rename-tagline-input" class="input" value="${esc(c.tagline || '')}" placeholder="可选" />
+          </div>
+          <button class="btn primary block" style="padding:10px" data-action="submit-rename-campaign" data-id="${esc(targetId)}">
+            💾 保存新标题
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderApp() {
   const root = document.getElementById('app-root');
   if (!root) return;
+  applyAppearanceToDom();
 
   const mpSnap = mpClient.getSnapshot();
   const llmCfg = loadLlmConfig();
@@ -1349,20 +2422,23 @@ function renderApp() {
   let deskBodyHtml = '';
   if (!rawState) {
     deskBodyHtml = `
-      <div class="hud-card glow-cyan" style="text-align:center;padding:26px 16px">
-        <div style="font-size:18px;font-weight:800;color:var(--accent-cyan)">欢迎来到 TRPG Desk · 跑团台独立版 v2.0</div>
-        <div style="font-size:13px;color:var(--text-muted);margin:10px 0 18px">
-          100% 独立运行 · 内置 20 套完整世界观标准剧本 + AI 动态世界锻造 + 可视化手动掷骰 + 扑克/三卡组 + 迷雾感情线 + 远端巨型服务端直连
+      <div class="hud-card glow-cyan" style="text-align:center;padding:24px 14px">
+        <div style="font-size:1.25em;font-weight:700;color:var(--accent-cyan)">欢迎来到 TRPG Desk · 跑团台独立版 v2.2</div>
+        <div style="font-size:0.94em;color:var(--text-muted);margin:9px 0 16px">
+          100% 独立运行 · 28 套世界观剧本库（含 #1 旗舰轻小说《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》与七大桌游专场）+ 非线性双模世界地图 + 平行视角旁白 + 离线/云端无缝续接
         </div>
-        <div style="display:grid;gap:10px;max-width:340px;margin:0 auto">
-          <button class="btn primary block" style="padding:12px" data-action="open-campaigns-modal">📚 从 20 套标准剧本一键开玩</button>
-          <button class="btn gold block" style="padding:12px" data-action="open-forge-direct">＋ AI 自适应创造全新世界剧本</button>
-          <button class="btn block" data-action="open-llm-modal">⚙ 配置 DeepSeek 模型与极速关思考</button>
+        <div style="display:grid;gap:9px;max-width:340px;margin:0 auto">
+          <button class="btn gold block" style="padding:10px" data-action="launch-preset" data-id="${esc(getDefaultPresetId())}">⚔ 开启 #1 旗舰剧本（S 级空白剑谱）</button>
+          <button class="btn primary block" style="padding:10px" data-action="open-campaigns-modal">📚 浏览全部 28 套标准剧本</button>
+          <button class="btn block" style="padding:10px" data-action="open-forge-direct">＋ 点选共创 AI 新世界剧本</button>
+          <button class="btn block" style="padding:10px" data-action="open-llm-modal">⚙ 配置模型与极速关思考</button>
         </div>
       </div>
     `;
   } else if (ui.deskTab === 'overview') {
     deskBodyHtml = renderOverviewTab(rawState, maskedState, mpSnap);
+  } else if (ui.deskTab === 'map') {
+    deskBodyHtml = renderMapTab(rawState, mpSnap);
   } else if (ui.deskTab === 'player') {
     deskBodyHtml = renderPlayerTab(rawState);
   } else if (ui.deskTab === 'party') {
@@ -1383,18 +2459,19 @@ function renderApp() {
     ${renderHeader(rawState, mpSnap, llmCfg)}
 
     <main class="workspace-body" data-mobile-pane="${esc(ui.mobilePane)}">
-      ${renderChatPane(rawState)}
+      ${renderChatPane()}
 
       <section class="pane-desk">
         <nav class="desk-tabs-strip">
           <button class="desk-tab-btn ${ui.deskTab === 'overview' ? 'active' : ''}" data-action="set-tab" data-tab="overview">🎬 总览${pendingBadge}</button>
+          <button class="desk-tab-btn ${ui.deskTab === 'map' ? 'active' : ''}" data-action="set-tab" data-tab="map">🗺 地图</button>
           <button class="desk-tab-btn ${ui.deskTab === 'player' ? 'active' : ''}" data-action="set-tab" data-tab="player">🛡 角色</button>
           <button class="desk-tab-btn ${ui.deskTab === 'party' ? 'active' : ''}" data-action="set-tab" data-tab="party">💕 同队 (${rawState?.party?.length || 0})</button>
           <button class="desk-tab-btn ${ui.deskTab === 'shop' ? 'active' : ''}" data-action="set-tab" data-tab="shop">🏪 商城</button>
           <button class="desk-tab-btn ${ui.deskTab === 'cards' ? 'active' : ''}" data-action="set-tab" data-tab="cards">🃏 卡牌</button>
           <button class="desk-tab-btn ${ui.deskTab === 'skills' ? 'active' : ''}" data-action="set-tab" data-tab="skills">🌟 技能${skillBadge}</button>
           <button class="desk-tab-btn ${ui.deskTab === 'director' ? 'active' : ''}" data-action="set-tab" data-tab="director">🎛 导演与终局</button>
-          <button class="desk-tab-btn ${ui.deskTab === 'mp' ? 'active' : ''}" data-action="set-tab" data-tab="mp">🌐 远端/联机</button>
+          <button class="desk-tab-btn ${ui.deskTab === 'mp' ? 'active' : ''}" data-action="set-tab" data-tab="mp">🌐 云端/联机</button>
         </nav>
         <div class="desk-scroll-area">
           ${deskBodyHtml}
@@ -1413,6 +2490,10 @@ function renderApp() {
 
     ${ui.modal === 'llm' ? renderLlmModal(llmCfg, mpSnap) : ''}
     ${ui.modal === 'campaigns' ? renderCampaignsModal() : ''}
+    ${ui.modal === 'rename' ? renderRenameModal(rawState) : ''}
+    ${ui.modal === 'appearance' ? renderAppearanceModal() : ''}
+    ${ui.modal === 'traits' && rawState ? renderTraitsModal(rawState) : ''}
+    ${ui.modal === 'scoreboard' && rawState ? renderScoreboardModal(rawState, mpSnap) : ''}
     ${ui.toastText ? `<div class="toast-banner">${esc(ui.toastText)}</div>` : ''}
   `;
 }
@@ -1429,7 +2510,23 @@ function wireGlobalEvents() {
     if (!t) return;
     if (t.id === 'overview-custom-input') ui.customChoiceDraft = t.value;
     else if (t.id === 'chat-free-input') ui.chatInputDraft = t.value;
-    else if (t.id === 'preset-search-input') {
+    else if (t.id === 'llm-yaml-textarea') ui.yamlImportDraft = t.value;
+    else if (t.id === 'forge-custom-idea') ui.forgeCustomIdea = t.value;
+    else if (t.id === 'forge-custom-name') ui.forgeCustomName = t.value;
+    else if (t.id === 'traits-search-input') {
+      ui.traitsSearchQuery = t.value;
+      ui.rolledTraitsPreview = [];
+      renderApp();
+      const el = document.getElementById('traits-search-input');
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    }
+    else if (t.id === 'app-font-slider') {
+      saveAppearance({ fontSize: Number(t.value) });
+      renderApp();
+    } else if (t.id === 'app-alpha-slider') {
+      saveAppearance({ cardAlphaPct: Number(t.value) });
+      renderApp();
+    } else if (t.id === 'preset-search-input') {
       ui.presetSearch = t.value;
       renderApp();
       const input = document.getElementById('preset-search-input');
@@ -1447,9 +2544,32 @@ function wireGlobalEvents() {
     const t = e.target;
     if (!t) return;
     if (t.id === 'roll-ability-select') ui.selectedAbilityCardId = t.value;
-    if (t.id === 'roll-assist-select') ui.selectedAssistActorId = t.value;
-    if (t.dataset?.action === 'dir-change') {
+    else if (t.id === 'roll-assist-select') ui.selectedAssistActorId = t.value;
+    else if (t.id === 'map-invite-approach') {
+      ui.mapInviteApproach = t.value;
+      renderApp();
+    } else if (t.id === 'map-invite-gold') {
+      ui.mapInviteGoldOffer = Math.max(0, Number(t.value) || 0);
+    } else if (t.id === 'preset-dur-override') ui.presetDurationOverride = t.value;
+    else if (t.id === 'app-blur-chk') {
+      saveAppearance({ enableBlur: Boolean(t.checked) });
+      renderApp();
+    } else if (t.id === 'llm-reasoning-effort') {
+      const chk = document.getElementById('llm-disable-thinking');
+      if (chk) chk.checked = t.value === 'off';
+    } else if (t.id === 'llm-disable-thinking') {
+      const effSel = document.getElementById('llm-reasoning-effort');
+      if (effSel) effSel.value = t.checked ? 'off' : 'low';
+    } else if (t.dataset?.action === 'dir-change') {
       await applyDirectorFormChanges();
+    } else if (t.dataset?.action === 'toggle-bg-mod') {
+      const stNow = getActiveRawState();
+      if (stNow) {
+        toggleBoardGameModuleInApp(stNow, t.dataset.mod, Boolean(t.checked));
+        await persistActiveStateMutation(stNow, 'toggle-boardgame-module');
+        showToast(`${t.checked ? '✅ 已启用' : '⏸ 已关闭'}模块 ${t.dataset.mod}`);
+        renderApp();
+      }
     }
   });
 
@@ -1468,10 +2588,8 @@ function wireGlobalEvents() {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    const action = btn.dataset.action;
-
     try {
-      await dispatchUiAction(action, btn);
+      await dispatchUiAction(btn.dataset.action, btn);
     } catch (err) {
       showToast(err && err.message ? err.message : String(err), 3800);
     }
@@ -1504,18 +2622,26 @@ async function applyDirectorFormChanges() {
   const val = (id) => document.getElementById(id)?.value;
   const chk = (id) => Boolean(document.getElementById(id)?.checked);
 
+  if (val('dir-duration-mode')) {
+    cfg.durationMode = val('dir-duration-mode');
+    cfg.duration.mode = val('dir-duration-mode');
+  }
+  if (val('dir-sprint-nodes')) cfg.duration.targetNodes = Math.max(2, Math.min(10, Number(val('dir-sprint-nodes')) || 3));
+  if (document.getElementById('dir-shop-perchar')) cfg.shopRules.perCharacterShops = chk('dir-shop-perchar');
+  if (document.getElementById('dir-shop-cardgain')) cfg.shopRules.refreshOnCardGain = chk('dir-shop-cardgain');
+  if (document.getElementById('dir-shop-allowgold')) cfg.shopRules.allowGoldRefreshAfterCooldown = chk('dir-shop-allowgold');
+  if (val('dir-shop-cooldown') !== undefined) cfg.shopRules.cooldownTurns = Number(val('dir-shop-cooldown'));
+  if (val('dir-shop-days') !== undefined) cfg.shopRules.autoRefreshEveryDays = Number(val('dir-shop-days'));
+
   if (val('dir-reveal-style')) cfg.worldAndPacing.revealStyle = val('dir-reveal-style');
-  if (val('dir-pacing-speed')) cfg.worldAndPacing.pacingSpeed = Number(val('dir-pacing-speed'));
   if (val('dir-party-ecology')) cfg.partyEcology = val('dir-party-ecology');
   if (val('dir-resurrection-law')) cfg.mortalityAndReturn.resurrectionLaw = val('dir-resurrection-law');
   if (val('dir-roll-trigger')) cfg.rollConfig.triggerMode = val('dir-roll-trigger');
   if (val('dir-dice-sys')) cfg.rollConfig.diceSystem = val('dir-dice-sys');
   if (document.getElementById('dir-fog-secrets')) cfg.fogOfWar.maskHiddenSecrets = chk('dir-fog-secrets');
   if (document.getElementById('dir-fog-affinity')) cfg.fogOfWar.maskExactAffinity = chk('dir-fog-affinity');
-  if (val('dir-event-freq')) cfg.events.frequencyTurns = Number(val('dir-event-freq'));
+  if (document.getElementById('dir-fog-trustgate')) cfg.fogOfWar.trustGatedSheet = chk('dir-fog-trustgate');
   if (val('dir-romance-mode')) cfg.romanceAndParty.romanceMode = val('dir-romance-mode');
-  if (val('dir-romance-weight')) cfg.romanceAndParty.romanceWeight = Number(val('dir-romance-weight'));
-  if (val('dir-party-autonomy')) cfg.romanceAndParty.partyAutonomy = Number(val('dir-party-autonomy'));
   if (val('dir-boss-name')) cfg.boss.name = val('dir-boss-name');
   if (val('dir-boss-phases')) cfg.boss.phases = Math.max(1, Math.min(4, Number(val('dir-boss-phases')) || 2));
 
@@ -1568,19 +2694,27 @@ async function handleSubmitChoiceOrCustom(singleIndex = null) {
   ui.customChoiceDraft = '';
 
   if (mpSnap.inRoom) {
-    const res = await mpClient.submitAction({
-      revision: st.revision,
-      indexes,
-      texts,
-      custom,
-    });
-    showToast(res.dispatched ? '⚡ 全队行动已齐备，正在推进下一拍！' : '✅ 已提交本拍表态，等待队友确认…');
-    renderApp();
-    return;
+    try {
+      const res = await mpClient.submitAction({
+        revision: st.revision,
+        indexes,
+        texts,
+        custom,
+      });
+      showToast(res.dispatched ? '⚡ 全队行动已齐备，正在推进下一拍！' : '✅ 已提交本拍表态，等待队友确认…');
+      renderApp();
+      return;
+    } catch (err) {
+      if (!isNetworkUnreachableError(err)) throw err;
+      // Seamless automatic fallback to local offline execution!
+    }
   }
 
-  const { gmPrompt } = recordPlayerChoice(st, { indexes, custom });
-  localState = saveStandaloneCampaign(st);
+  const offlineState = getActiveRawState();
+  const { gmPrompt } = recordPlayerChoice(offlineState, { indexes, custom });
+  localState = saveStandaloneCampaign(offlineState, {
+    markOfflineDirty: mpClient.getSnapshot().hybridMode === 'offline-detached' ? true : undefined,
+  });
   await triggerLocalAiGmTurn(gmPrompt);
 }
 
@@ -1596,13 +2730,19 @@ async function mutatePlayerSystemWithRemoteSupport(remotePayload, localMutatorFn
   if (!st) return;
   const mpSnap = mpClient.getSnapshot();
   if (mpSnap.inRoom && !mpSnap.isHost) {
-    await mpClient.submitRemotePlayerAction(remotePayload);
-    if (toastMsg) showToast(toastMsg);
-    renderApp();
-    return;
+    try {
+      await mpClient.submitRemotePlayerAction(remotePayload);
+      if (toastMsg) showToast(toastMsg);
+      renderApp();
+      return;
+    } catch (err) {
+      if (!isNetworkUnreachableError(err)) throw err;
+      // Disconnected -> fall through to local offline execution seamlessly!
+    }
   }
-  localMutatorFn(st);
-  await persistActiveStateMutation(st, remotePayload.type || 'player-action');
+  const activeSt = getActiveRawState();
+  localMutatorFn(activeSt);
+  await persistActiveStateMutation(activeSt, remotePayload.type || 'player-action');
   if (toastMsg) showToast(toastMsg);
   renderApp();
 }
@@ -1633,6 +2773,89 @@ async function dispatchUiAction(action, btn) {
     renderApp();
     return;
   }
+  if (action === 'open-appearance-modal') {
+    ui.modal = 'appearance';
+    renderApp();
+    return;
+  }
+  if (action === 'open-traits-modal') {
+    ui.traitsModalActor = btn.dataset.actor || 'pc';
+    ui.traitsSearchQuery = '';
+    ui.rolledTraitsPreview = [];
+    ui.modal = 'traits';
+    renderApp();
+    return;
+  }
+  if (action === 'roll-random-traits') {
+    ui.traitsSearchQuery = '';
+    ui.rolledTraitsPreview = rollCharacterTraits(3);
+    renderApp();
+    return;
+  }
+  if (action === 'apply-trait-to-actor' && st) {
+    const traitId = btn.dataset.id;
+    const actor = ui.traitsModalActor || 'pc';
+    assignCharacterTraits(st, actor, [traitId]);
+    await persistActiveStateMutation(st, 'apply-trait');
+    ui.modal = null;
+    showToast(`✨ 已赋予词条「${traitId}」并同步生效！`);
+    renderApp();
+    return;
+  }
+  if (action === 'execute-poker-duel' && st) {
+    const duelRes = resolvePokerDuelCheckInApp(st, { handSize: 5, actorId: 'pc' });
+    await persistActiveStateMutation(st, 'poker-duel');
+    showToast(`🃏 扑克对决：${duelRes.outcomeLabel || '完成'}`);
+    renderApp();
+    return;
+  }
+  if (action === 'send-poker-duel-to-gm' && st?.lastPokerDuel?.followupPrompt) {
+    await triggerLocalAiGmTurn(st.lastPokerDuel.followupPrompt, { pushToMpRoom: mpSnap.inRoom && mpSnap.isHost });
+    return;
+  }
+  if (action === 'assign-werewolf-roles' && st) {
+    assignWerewolfRolesInApp(st, 'auto');
+    await persistActiveStateMutation(st, 'assign-social-roles');
+    ui.lastWerewolfResult = '已为全体在场角色隐秘分配狼人杀心理博弈身份（迷雾保护中）！';
+    showToast('🐺 已分配狼人杀身份！');
+    renderApp();
+    return;
+  }
+  if (action === 'cast-werewolf-skill' && st) {
+    const skillId = btn.dataset.skill;
+    const targetActorId = btn.dataset.target;
+    const res = useWerewolfSkillInApp(st, { actorId: 'pc', skillId, targetActorId });
+    await persistActiveStateMutation(st, 'werewolf-skill');
+    ui.lastWerewolfResult = res?.narrativePrompt || res?.summary || JSON.stringify(res);
+    showToast('🐺 已发动心理博弈技能！');
+    renderApp();
+    return;
+  }
+  if (action === 'run-bg-module' && st) {
+    const modId = btn.dataset.mod;
+    const res = executeBoardGameModuleActionInApp(st, modId, { actorId: 'pc' });
+    await persistActiveStateMutation(st, `bgmod-${modId}`);
+    ui.lastWerewolfResult = res?.summary || res?.narrativePrompt || `已触发模块 ${modId}`;
+    showToast(ui.lastWerewolfResult.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'cast-social-vote' && st) {
+    const firstAlly = (st.party || [])[0];
+    const votes = firstAlly ? { pc: firstAlly.id } : {};
+    const res = castSocialVoteInApp(st, votes);
+    await persistActiveStateMutation(st, 'social-vote');
+    ui.lastWerewolfResult = res?.summary || res?.narrativePrompt || '公投结算完成。';
+    showToast('🗳 公投已结算！');
+    renderApp();
+    return;
+  }
+  if (action === 'open-scoreboard' && st) {
+    ui.latestScoreboard = calculateStandaloneScoreboard(st, mpSnap.roomInfo?.members || []);
+    ui.modal = 'scoreboard';
+    renderApp();
+    return;
+  }
   if (action === 'open-campaigns-modal') {
     ui.modal = 'campaigns';
     renderApp();
@@ -1655,17 +2878,75 @@ async function dispatchUiAction(action, btn) {
     return;
   }
 
+  // Appearance Modal actions
+  if (action === 'set-font-size') {
+    saveAppearance({ fontSize: Number(btn.dataset.size) });
+    renderApp();
+    return;
+  }
+  if (action === 'set-font-family') {
+    saveAppearance({ fontFamily: btn.dataset.font });
+    renderApp();
+    return;
+  }
+  if (action === 'set-density') {
+    saveAppearance({ density: btn.dataset.density });
+    renderApp();
+    return;
+  }
+  if (action === 'set-theme') {
+    saveAppearance({ theme: btn.dataset.theme });
+    renderApp();
+    return;
+  }
+  if (action === 'reset-appearance') {
+    saveAppearance(getDefaultAppearance());
+    renderApp();
+    return;
+  }
+
   // LLM Config Modal actions
   if (action === 'select-provider') {
     const pid = btn.dataset.provider;
-    const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
+    const allProvs = getAllAvailableProviders();
+    const preset = allProvs.find((p) => p.id === pid);
     if (preset) {
       saveLlmConfig({
         providerId: preset.id,
         baseUrl: preset.baseUrl,
         model: preset.defaultModel,
+        thinkingFormat: preset.thinkingFormat || '',
+        fetchedModels: [],
       });
       ui.balanceResult = null;
+      renderApp();
+    }
+    return;
+  }
+  if (action === 'toggle-yaml-import') {
+    ui.yamlImportOpen = !ui.yamlImportOpen;
+    renderApp();
+    return;
+  }
+  if (action === 'apply-yaml-import') {
+    const raw = document.getElementById('llm-yaml-textarea')?.value || ui.yamlImportDraft;
+    const res = importCordisPatchYamlToConfig(raw);
+    ui.yamlImportOpen = false;
+    ui.yamlImportDraft = '';
+    showToast(`✅ 成功导入 ${res.importedCount} 个供应商与 ${res.modelCount} 个模型（默认：${res.selectedModel}）`);
+    renderApp();
+    return;
+  }
+  if (action === 'fetch-gateway-models') {
+    const baseUrl = document.getElementById('llm-base-url')?.value || loadLlmConfig().baseUrl;
+    const apiKey = document.getElementById('llm-api-key')?.value || loadLlmConfig().apiKey;
+    ui.fetchingModels = true;
+    renderApp();
+    try {
+      const res = await fetchGatewayModels(baseUrl, apiKey);
+      showToast(res.ok ? `✅ 从网关拉取到 ${res.models.length} 个可用模型！` : res.error, 3600);
+    } finally {
+      ui.fetchingModels = false;
       renderApp();
     }
     return;
@@ -1688,10 +2969,13 @@ async function dispatchUiAction(action, btn) {
     const baseUrl = document.getElementById('llm-base-url')?.value || '';
     const apiKey = document.getElementById('llm-api-key')?.value || '';
     const model = document.getElementById('llm-model-custom')?.value || document.getElementById('llm-model-select')?.value || '';
-    const disableThinking = Boolean(document.getElementById('llm-disable-thinking')?.checked);
-    saveLlmConfig({ baseUrl, apiKey, model, disableThinking });
+    const effortVal = document.getElementById('llm-reasoning-effort')?.value;
+    const chkOff = Boolean(document.getElementById('llm-disable-thinking')?.checked);
+    const disableThinking = effortVal ? effortVal === 'off' : chkOff;
+    const reasoningEffort = disableThinking ? 'off' : (effortVal || 'low');
+    saveLlmConfig({ baseUrl, apiKey, model, disableThinking, reasoningEffort });
     ui.modal = null;
-    showToast(`✅ 模型已保存 (${disableThinking ? '⚡极速关思考已开启' : '深度思考开启'})`);
+    showToast(`✅ 模型已保存 (${disableThinking ? '⚡极速关思考已开启' : `思考档位: ${reasoningEffort}`})`);
     return;
   }
   if (action === 'sync-llm-to-server') {
@@ -1711,12 +2995,49 @@ async function dispatchUiAction(action, btn) {
     return;
   }
 
-  // Campaign Preset / AI Forge / Save Management
+  // Campaign Gallery, Option-First Co-Creation & Save Management
+  if (action === 'filter-preset-dur') {
+    ui.presetDurationFilter = btn.dataset.dur || 'all';
+    renderApp();
+    return;
+  }
+  if (action === 'shuffle-forge-chips') {
+    ui.forgeChipSeed += 1;
+    const nextVisible = getVisibleForgeChips();
+    ui.selectedHookIdx = nextVisible.hooks[0].realIdx;
+    ui.selectedProtagIdx = nextVisible.protags[0].realIdx;
+    renderApp();
+    return;
+  }
+  if (action === 'pick-forge-hook') {
+    ui.selectedHookIdx = Number(btn.dataset.idx) || 0;
+    renderApp();
+    return;
+  }
+  if (action === 'pick-forge-dur') {
+    ui.selectedForgeDuration = btn.dataset.dur || 'feature-4h';
+    renderApp();
+    return;
+  }
+  if (action === 'pick-forge-protag') {
+    ui.selectedProtagIdx = Number(btn.dataset.idx) || 0;
+    renderApp();
+    return;
+  }
+  if (action === 'pick-forge-vibe') {
+    ui.selectedVibeIdx = Number(btn.dataset.idx) || 0;
+    renderApp();
+    return;
+  }
   if (action === 'launch-preset') {
     const presetId = btn.dataset.id;
     const playerName = document.getElementById('preset-player-name')?.value?.trim() || '';
+    const durOverride = document.getElementById('preset-dur-override')?.value || ui.presetDurationOverride || '';
     if (mpSnap.inRoom) await mpClient.leaveRoom();
-    localState = launchPresetCampaign(presetId, playerName ? { playerName } : {});
+    localState = launchPresetCampaign(presetId, {
+      ...(playerName ? { playerName } : {}),
+      ...(durOverride ? { durationMode: durOverride } : {}),
+    });
     loadChatForCurrentCampaign(localState.campaign.id);
     ui.modal = null;
     ui.deskTab = 'overview';
@@ -1724,14 +3045,21 @@ async function dispatchUiAction(action, btn) {
     return;
   }
   if (action === 'submit-ai-forge') {
+    const hook = FORGE_WORLD_HOOK_POOL[ui.selectedHookIdx] || FORGE_WORLD_HOOK_POOL[0];
+    const protag = FORGE_PROTAG_POOL[ui.selectedProtagIdx] || FORGE_PROTAG_POOL[0];
+    const vibe = FORGE_PARTY_VIBE_POOL[ui.selectedVibeIdx] || FORGE_PARTY_VIBE_POOL[0];
+    const customTwist = (document.getElementById('forge-custom-idea')?.value || ui.forgeCustomIdea || '').trim();
+    const customName = (document.getElementById('forge-custom-name')?.value || ui.forgeCustomName || '').trim();
+
     const spec = {
-      title: document.getElementById('forge-title')?.value?.trim() || '原创奇境冒险',
-      genre: document.getElementById('forge-genre')?.value?.trim() || '原创世界观',
-      concept: document.getElementById('forge-concept')?.value?.trim() || '充满未知秘密与奇遇的全新跑团世界',
-      playerName: document.getElementById('forge-player-name')?.value?.trim() || '主角',
-      playerRole: document.getElementById('forge-player-role')?.value?.trim() || '探索者',
-      companionHint: document.getElementById('forge-companions')?.value?.trim() || '',
-      resurrectionLaw: document.getElementById('forge-law')?.value || 'realistic-no-resurrection',
+      title: customTwist && customTwist.length <= 20 ? customTwist : hook.title,
+      genre: hook.genre,
+      concept: [hook.concept, customTwist ? `【玩家额外奇思妙想】${customTwist}` : ''].filter(Boolean).join('\n'),
+      playerName: customName || protag.name,
+      playerRole: protag.role,
+      companionHint: vibe,
+      resurrectionLaw: hook.law || 'mystic-revival',
+      durationMode: ui.selectedForgeDuration,
     };
     if (mpSnap.inRoom) await mpClient.leaveRoom();
     localState = createCustomWorldCampaign(spec);
@@ -1753,10 +3081,216 @@ async function dispatchUiAction(action, btn) {
     }
     return;
   }
+  if (action === 'open-rename-modal') {
+    ui.renameTargetCampaignId = btn.dataset.id || st?.campaign?.id || '';
+    ui.modal = 'rename';
+    renderApp();
+    return;
+  }
+  if (action === 'submit-rename-campaign') {
+    const targetId = btn.dataset.id || ui.renameTargetCampaignId || st?.campaign?.id || '';
+    const title = document.getElementById('rename-title-input')?.value?.trim() || '';
+    const episode = document.getElementById('rename-episode-input')?.value?.trim() || '';
+    const edition = document.getElementById('rename-edition-input')?.value?.trim() || '';
+    const tagline = document.getElementById('rename-tagline-input')?.value?.trim() || '';
+    if (!title) throw new Error('请输入新的跑团主标题');
+    if (mpSnap.inRoom && st && targetId === st.campaign?.id) {
+      await mpClient.renameRemoteRoom({ title, episode, edition, tagline });
+    } else {
+      const renamed = renameStandaloneCampaign(targetId, { title, episode, edition, tagline });
+      if (localState && localState.campaign?.id === targetId) localState = renamed;
+    }
+    ui.modal = null;
+    showToast(`✏️ 已重命名为《${title}》！`);
+    renderApp();
+    return;
+  }
+
+  // World Map Dashboard & Dungeon Invite actions
+  if (action === 'map-filter') {
+    ui.mapZoneFilter = btn.dataset.zone || 'all';
+    renderApp();
+    return;
+  }
+  if (action === 'map-select-loc') {
+    ui.selectedMapLocationId = btn.dataset.loc || '';
+    renderApp();
+    return;
+  }
+  if (action === 'map-travel' && st) {
+    const destinationId = btn.dataset.loc;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'travel', destinationId })
+      : travelToLocationInApp(st, { destinationId });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-travel');
+    ui.selectedMapLocationId = destinationId;
+    ui.lastMapFeedback = res?.summary || res?.message || `已前往目标地点`;
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-realm-jump' && st) {
+    const realmId = btn.dataset.realm;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'travel-realm', realmId, forceUnlock: true })
+      : travelToRealmInApp(st, { realmId, forceUnlock: true });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-realm-jump');
+    ui.selectedMapLocationId = st.worldMap?.currentLocationId || '';
+    ui.lastMapFeedback = res?.summary || res?.message || `已跃迁至新位面`;
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-explore' && st) {
+    const locationId = btn.dataset.loc || st.worldMap?.currentLocationId;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'explore', locationId })
+      : exploreCurrentLocationInApp(st, { locationId });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-explore');
+    ui.lastMapFeedback = res?.summary || res?.message || '已完成周边实地探索！';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-unlock-rumor' && st) {
+    const locationId = btn.dataset.loc;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'unlock-location', locationId, reason: '实地查证传闻' })
+      : applyWorldMapActionInApp(st, { subAction: 'unlock-location', locationId, reason: '实地查证传闻' });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-unlock');
+    ui.mapZoneFilter = 'all';
+    ui.selectedMapLocationId = locationId;
+    ui.lastMapFeedback = res?.summary || res?.message || '已驱散迷雾并解锁新地点！';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-rest-home' && st) {
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'rest-home', actorId: 'pc' })
+      : restAtHomeInApp(st, { actorId: 'pc' });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-rest-home');
+    ui.selectedMapLocationId = st.worldMap?.currentLocationId || '';
+    ui.lastMapFeedback = res?.summary || res?.message || '已返回住处休整，状态回满！';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-loc-action' && st) {
+    const locationId = btn.dataset.loc;
+    const actionId = btn.dataset.act;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'location-action', locationId, actionId })
+      : performLocationActionInApp(st, { locationId, actionId });
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-loc-action');
+    ui.lastMapFeedback = res?.summary || res?.error || '地点深度交互完成！';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-invite-companion' && st) {
+    const targetActorId = btn.dataset.target;
+    const destinationId = btn.dataset.loc;
+    const payload = {
+      subAction: 'invite-dungeon',
+      targetActorId,
+      destinationId,
+      approach: ui.mapInviteApproach,
+      goldOffer: ui.mapInviteApproach === 'reward' ? ui.mapInviteGoldOffer : 0,
+    };
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction(payload)
+      : inviteCompanionToDungeonInApp(st, payload);
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-invite');
+    ui.lastMapFeedback = res?.responseLine || res?.summary || (res?.accepted ? '同伴欣然应允同行！' : '同伴婉拒了邀约。');
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(`${res?.accepted ? '✅' : '⚠️'} ${ui.lastMapFeedback.slice(0, 60)}`);
+    renderApp();
+    return;
+  }
+  if (action === 'map-enter-dungeon' && st) {
+    const destinationId = btn.dataset.loc;
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'enter-dungeon', destinationId })
+      : enterDungeonInApp(st, destinationId);
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-enter-dungeon');
+    ui.selectedMapLocationId = destinationId;
+    ui.lastMapFeedback = res?.summary || '已率领远征队踏入副本！留守同伴已触发平行视角动态。';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-return-base' && st) {
+    const res = mpSnap.inRoom
+      ? await mpClient.submitRemoteMapAction({ subAction: 'return-base' })
+      : returnToBaseInApp(st);
+    if (!mpSnap.inRoom) await persistActiveStateMutation(st, 'map-return-base');
+    ui.selectedMapLocationId = st.worldMap?.currentLocationId || '';
+    ui.lastMapFeedback = res?.summary || '已安全返回据点！';
+    ui.lastMapPrompt = res?.followupPrompt || '';
+    showToast(ui.lastMapFeedback.slice(0, 60));
+    renderApp();
+    return;
+  }
+  if (action === 'map-send-feedback-gm' && ui.lastMapPrompt) {
+    const prompt = ui.lastMapPrompt;
+    ui.lastMapPrompt = '';
+    await triggerLocalAiGmTurn(prompt, { pushToMpRoom: mpSnap.inRoom && mpSnap.isHost });
+    return;
+  }
+
   if (action === 'delete-save') {
-    const cat = deleteStandaloneCampaign(btn.dataset.id);
+    const targetId = btn.dataset.id;
+    if (!targetId) return;
+    if (typeof window.confirm === 'function' && !window.confirm('确认彻底删除该跑团存档吗？（删除前建议先分享导出备份）')) {
+      return;
+    }
+    const cat = deleteStandaloneCampaign(targetId);
     localState = cat.activeCampaignId ? getStandaloneCampaign(cat.activeCampaignId) : null;
     loadChatForCurrentCampaign(localState?.campaign?.id || '');
+    showToast('🗑 已删除跑团存档');
+    renderApp();
+    return;
+  }
+  if (action === 'rollback-scene' && st) {
+    if (mpSnap.inRoom) {
+      await mpClient.manageRemoteScene({ subAction: 'rollback-scene' });
+      showToast('⏪ 已撤回云端房间本幕场景，回退至上一拍！');
+      renderApp();
+      return;
+    }
+    const res = rollbackStandaloneScene(st.campaign?.id);
+    localState = res.state;
+    showToast(`⏪ 已撤回本幕，恢复至「${res.restoredSceneTitle}」！`);
+    renderApp();
+    return;
+  }
+  if (action === 'del-entry' && st) {
+    const kind = btn.dataset.kind;
+    const seq = btn.dataset.seq !== undefined ? Number(btn.dataset.seq) : undefined;
+    const id = btn.dataset.id || undefined;
+    const title = btn.dataset.title || undefined;
+    if (mpSnap.inRoom) {
+      await mpClient.manageRemoteScene({
+        subAction: `delete-${kind}`,
+        seq,
+        id,
+        title,
+      });
+      showToast('🗑 已删除该条记录');
+      renderApp();
+      return;
+    }
+    deleteStandaloneEntry(st, { kind, seq, id, title });
+    await persistActiveStateMutation(st, 'delete-entry');
+    showToast('🗑 已删除该条记录');
     renderApp();
     return;
   }
@@ -1821,21 +3355,26 @@ async function dispatchUiAction(action, btn) {
 
     await runVisualDiceAnimation(async () => {
       if (mpSnap.inRoom && !mpSnap.isHost) {
-        const remoteRes = await mpClient.submitRemoteManualRoll({
-          abilityCardId,
-          assistActorId,
-          ...(adhocLabel ? { label: adhocLabel } : {}),
-          ...(Number.isFinite(adhocDc) ? { dc: adhocDc } : {}),
-        });
-        return remoteRes.roll || remoteRes.state?.lastManualRoll;
+        try {
+          const remoteRes = await mpClient.submitRemoteManualRoll({
+            abilityCardId,
+            assistActorId,
+            ...(adhocLabel ? { label: adhocLabel } : {}),
+            ...(Number.isFinite(adhocDc) ? { dc: adhocDc } : {}),
+          });
+          return remoteRes.roll || remoteRes.state?.lastManualRoll;
+        } catch (err) {
+          if (!isNetworkUnreachableError(err)) throw err;
+        }
       }
-      const res = performPlayerManualRoll(st, {
+      const activeSt = getActiveRawState();
+      const res = performPlayerManualRoll(activeSt, {
         abilityCardId,
         assistActorId,
-        ...(!st.pendingRoll && adhocLabel ? { label: adhocLabel } : {}),
-        ...(!st.pendingRoll && Number.isFinite(adhocDc) ? { dc: adhocDc } : {}),
+        ...(!activeSt.pendingRoll && adhocLabel ? { label: adhocLabel } : {}),
+        ...(!activeSt.pendingRoll && Number.isFinite(adhocDc) ? { dc: adhocDc } : {}),
       });
-      await persistActiveStateMutation(st, 'manual-roll');
+      await persistActiveStateMutation(activeSt, 'manual-roll');
       return res;
     });
     return;
@@ -1854,30 +3393,41 @@ async function dispatchUiAction(action, btn) {
     return;
   }
 
-  // Shop, Inventory, Poker, Cards, Skills, NG+
+  // Per-Character Personal Shop, Cards, Skills, Duration & NG+
+  if (action === 'switch-char-shop') {
+    ui.activeShopActorId = btn.dataset.actor || 'pc';
+    renderApp();
+    return;
+  }
   if (action === 'shop-buy' && st) {
     const id = btn.dataset.id;
+    const actorId = btn.dataset.actor || ui.activeShopActorId || 'pc';
     await mutatePlayerSystemWithRemoteSupport(
-      { type: 'shop-buy', itemId: id },
-      (s) => EconomyMod.buyShopItem(s, id),
+      { type: 'shop-buy', itemId: id, actorId },
+      (s) => buyFromCharacterPersonalShop(s, id, actorId),
       '🛍 购买成功，已收入随身背包！',
     );
     return;
   }
   if (action === 'shop-refresh' && st) {
+    const trigger = btn.dataset.trigger || 'cooldown-gold';
+    const actorId = ui.activeShopActorId || 'pc';
     await mutatePlayerSystemWithRemoteSupport(
-      { type: 'shop-refresh' },
-      (s) => EconomyMod.refreshShop(s),
-      '🔄 商城货架已刷新！',
+      { type: 'shop-refresh', actorId, trigger },
+      (s) => refreshCharacterPersonalShop(s, { actorId, trigger }),
+      '🔄 该角色的专属货架已完成补货！',
     );
     return;
   }
-  if (action === 'set-currency' && st) {
-    const preset = btn.dataset.preset;
+  if (action === 'dir-force-restock' && st) {
     await mutatePlayerSystemWithRemoteSupport(
-      { type: 'currency-preset', preset },
-      (s) => EconomyMod.setCurrencyPreset(s, preset),
-      '💰 已切换货币体系',
+      { type: 'shop-refresh', actorId: 'all', trigger: 'admin-force' },
+      (s) => {
+        for (const o of listShopOwners(s)) {
+          refreshCharacterPersonalShop(s, { actorId: o.actorId, trigger: 'admin-force' });
+        }
+      },
+      '⚡ 已强制为全队所有角色的专属商店刷新补货！',
     );
     return;
   }
@@ -1935,10 +3485,14 @@ async function dispatchUiAction(action, btn) {
   }
   if (action === 'deck-draw' && st) {
     const deck = btn.dataset.deck;
+    const actorId = ui.activeShopActorId || 'pc';
     await mutatePlayerSystemWithRemoteSupport(
-      { type: 'deck-draw', deckType: deck },
-      (s) => EconomyMod.drawCard(s, deck, 1),
-      '🎴 抽卡入库！',
+      { type: 'deck-draw', deckType: deck, actorId },
+      (s) => {
+        EconomyMod.drawCard(s, deck, 1);
+        grantCardRefreshChargeOnDraw(s, actorId);
+      },
+      '🎴 抽卡入库！同时解锁了 1 次「🃏 得卡共鸣商店刷新」！',
     );
     return;
   }
@@ -2009,6 +3563,37 @@ async function dispatchUiAction(action, btn) {
     );
     return;
   }
+  if (action === 'verify-sheet' && st) {
+    const actorId = btn.dataset.actor;
+    const aspect = document.getElementById(`verify-aspect-${actorId}`)?.value || 'items';
+    const skillId = document.getElementById(`verify-skill-${actorId}`)?.value || '';
+    if (mpSnap.inRoom && !mpSnap.isHost) {
+      const remoteRes = await mpClient.submitRemotePlayerAction({
+        type: 'verify-sheet',
+        actorId,
+        aspect,
+        skillId,
+      });
+      ui.lastVerifyResultByActor[actorId] = remoteRes.result || remoteRes;
+      showToast(remoteRes.result?.message || remoteRes.summary || '已完成技能验真');
+      renderApp();
+      return;
+    }
+    const res = verifyCompanionSheetInApp(st, { actorId, aspect, skillId });
+    ui.lastVerifyResultByActor[actorId] = res;
+    await persistActiveStateMutation(st, 'verify-sheet');
+    showToast(res.message || '技能验真完成');
+    renderApp();
+    return;
+  }
+  if (action === 'confront-verify') {
+    const actorId = btn.dataset.actor;
+    const prompt = ui.lastVerifyResultByActor[actorId]?.promptForGm;
+    if (prompt) {
+      await triggerLocalAiGmTurn(prompt, { pushToMpRoom: mpSnap.inRoom && mpSnap.isHost });
+    }
+    return;
+  }
   if (action === 'hub-revive' && st) {
     const actorId = btn.dataset.actor;
     await mutatePlayerSystemWithRemoteSupport(
@@ -2016,6 +3601,17 @@ async function dispatchUiAction(action, btn) {
       (s) => hubExchangeReviveCharacter(s, actorId),
       '✨ 同伴已由中枢空间成功召回修复！',
     );
+    return;
+  }
+  if (action === 'advance-stage-chapter' && st) {
+    const res = advanceStandaloneStageOrChapter(st);
+    await persistActiveStateMutation(st, 'advance-stage');
+    if (res.finishedSprint && res.scoreboard) {
+      ui.latestScoreboard = res.scoreboard;
+      ui.modal = 'scoreboard';
+    }
+    showToast(res.summary || '已推进关卡/章节！');
+    renderApp();
     return;
   }
   if (action === 'director-preset' && st) {
@@ -2029,7 +3625,7 @@ async function dispatchUiAction(action, btn) {
   if (action === 'dir-test-event' && st) {
     const evt = DirectorMod.rollRandomEventIfDue(st, { force: true });
     await persistActiveStateMutation(st, 'director-event');
-    showToast(evt ? `⚡ 触发突发事件：《${evt.title}》` : '已抽取突发事件');
+    showToast(evt?.triggeredEvent ? `⚡ 触发突发事件：《${evt.triggeredEvent.title}》` : '⚡ 已抽取突发事件');
     renderApp();
     return;
   }
@@ -2042,7 +3638,7 @@ async function dispatchUiAction(action, btn) {
     return;
   }
 
-  // Multiplayer & Remote Mega-Engine Server actions
+  // Dynamic Hybrid Sync & Multiplayer actions
   if (action === 'mp-connect') {
     const url = document.getElementById('mp-server-url')?.value || '';
     const nick = document.getElementById('mp-nickname')?.value || '';
@@ -2051,7 +3647,17 @@ async function dispatchUiAction(action, btn) {
     try {
       await mpClient.testAndConnect(url, nick);
       ui.mpRoomsList = await mpClient.listRooms();
-      showToast('✅ 成功连接远端巨型引擎服务端！');
+    } finally {
+      ui.mpLoading = false;
+      renderApp();
+    }
+    return;
+  }
+  if (action === 'mp-reconnect-now') {
+    ui.mpLoading = true;
+    renderApp();
+    try {
+      await mpClient.reconnectAndSyncNow();
     } finally {
       ui.mpLoading = false;
       renderApp();
@@ -2068,7 +3674,7 @@ async function dispatchUiAction(action, btn) {
     return;
   }
   if (action === 'mp-create-server-room') {
-    const baseState = localState || launchPresetCampaign(listBuiltInPresets()[0]?.id || 'infinite-station');
+    const baseState = localState || launchPresetCampaign(getDefaultPresetId());
     const res = await mpClient.createRoom({
       campaignState: baseState,
       gmMode: 'server-engine',
@@ -2080,7 +3686,7 @@ async function dispatchUiAction(action, btn) {
     return;
   }
   if (action === 'mp-create-phone-host-room') {
-    const baseState = localState || launchPresetCampaign(listBuiltInPresets()[0]?.id || 'infinite-station');
+    const baseState = localState || launchPresetCampaign(getDefaultPresetId());
     const res = await mpClient.createRoom({
       campaignState: baseState,
       gmMode: 'host-dsh',
@@ -2129,9 +3735,18 @@ async function dispatchUiAction(action, btn) {
     showToast(`已切换为 ${next === 'instant' ? '单人即点即推' : '全员表态后开拍'}`);
     return;
   }
+  if (action === 'mp-delete-room') {
+    if (typeof window.confirm === 'function' && !window.confirm('确认彻底删除该服务端跑团房间吗？')) {
+      return;
+    }
+    await mpClient.deleteRemoteRoom();
+    showToast('🗑 已删除服务端跑团房间并切回本机模式');
+    renderApp();
+    return;
+  }
   if (action === 'mp-leave') {
     await mpClient.leaveRoom();
-    showToast('已退出联机房间，回到本机存档');
+    showToast('已退出云端房间，切回纯本地运行');
     return;
   }
 }
@@ -2142,12 +3757,14 @@ async function dispatchUiAction(action, btn) {
 
 async function bootstrap() {
   getAppInfo();
+  applyAppearanceToDom();
   localState = getStandaloneCampaign();
   if (!localState) {
-    // Auto-bootstrap first campaign from the 20 Built-in Standard Campaigns so first launch is immediately playable!
     const presets = listBuiltInPresets();
-    if (presets.length > 0) {
-      localState = launchPresetCampaign(presets[0].id);
+    const defaultId = getDefaultPresetId();
+    const first = presets.find((p) => p.id === defaultId) || presets[0];
+    if (first) {
+      localState = launchPresetCampaign(first.id);
     }
   }
   if (localState?.campaign?.id) {

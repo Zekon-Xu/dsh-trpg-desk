@@ -1,16 +1,15 @@
 /**
- * Dual-Mode Remote Mega-Engine Hub & Multiplayer Sync Client (`mp-client.js`)
+ * Dynamic Hybrid Online/Offline Continuity & Multiplayer Sync Client (`mp-client.js` v2.1.0)
  *
- * Supports:
- * 1) 「🌐 直连服务端巨型引擎模式」 (`gmMode: "server-engine"`):
- *    Connects to any LAN, VPN/WireGuard tunnel, or Public Jump Host `dsh-trpg-server v2.0.0`
- *    (e.g. `203.0.113.10:19680` or `http://203.0.113.10/trpg-hub`), browsing/launching all 20
- *    campaigns on the remote server backend, streaming `gm_stream` + `state_updated` via WebSocket
- *    with automatic CORS-free native HTTP fallback polling!
- * 2) 「📱 手机直当联机房主 GM 模式」 (`gmMode: "host-mobile"`):
- *    Phone hosts a multiplayer room for teammates; when `turn_dispatched` arrives, the phone's
- *    built-in Autonomous AI GM Runner settles all teammates' actions and pushes updated `state`
- *    to `/api/rooms/:code/state`!
+ * Implements:
+ * 1) Connect -> Auto-Sync Local Saves via `POST /api/sync/handshake` -> Server Takes Over (`🟢 云端挂载中`),
+ *    mirroring every `state_updated` locally as a hot standby (`localOfflineDirty = false`).
+ * 2) Disconnect -> Seamless Automatic Fallback to Local Offline Execution (`🟠 离线本地运行中`),
+ *    marking local mutations `localOfflineDirty = true` without freezing gameplay.
+ * 3) Reconnect (8s auto-heartbeat + 1-click manual reconnect) -> `POST /api/sync/handshake` ->
+ *    Server backs up its old state to `DATA_DIR/backups/` first, adopts client's newer offline save,
+ *    and seamlessly resumes server-hosted execution!
+ * 4) Full Multiplayer Co-op & Phone-Host AI GM (`gmMode: "server-engine" | "host-dsh"`).
  */
 import { corsFreeRequest, storageGetJson, storageSetJson } from './bridge.js';
 
@@ -23,18 +22,13 @@ function makeClientId() {
   return `mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Normalizes user-entered `IP:Port` or `http(s)://host[:port][/subpath]` cleanly.
- * Never embeds any private or hardcoded IP.
- */
 export function normalizeServerUrl(rawInput) {
   let s = String(rawInput || '').trim();
   if (!s) return '';
   if (!/^https?:\/\//i.test(s)) {
     s = `http://${s}`;
   }
-  s = s.replace(/\/+$/, '');
-  return s;
+  return s.replace(/\/+$/, '');
 }
 
 export function buildWsUrl(baseUrl, queryParams = {}) {
@@ -48,6 +42,14 @@ export function buildWsUrl(baseUrl, queryParams = {}) {
   return `${wsBase}/ws${qs ? `?${qs}` : ''}`;
 }
 
+export function isNetworkUnreachableError(err) {
+  if (!err) return false;
+  if (err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504) return true;
+  return /NETWORK_ERROR|Failed to fetch|ECONNREFUSED|ETIMEDOUT|abort|unreachable|网络/i.test(
+    String(err.message || err),
+  );
+}
+
 export function createMultiplayerClient(callbacks = {}) {
   const saved = storageGetJson(MP_STORAGE_KEY, null) || {};
   const state = {
@@ -55,15 +57,21 @@ export function createMultiplayerClient(callbacks = {}) {
     nickname: String(saved.nickname || '移动端旅人').trim() || '移动端旅人',
     clientId: saved.clientId || makeClientId(),
     connectedHealth: null,
-    activeRoom: saved.activeRoom || null, // { roomCode, playerToken, gmMode }
+    activeRoom: saved.activeRoom || null, // { roomCode, playerToken, gmMode, campaignId }
     roomInfo: null,
     remoteState: null,
     wsConnected: false,
+    offlineDetached: Boolean(saved.offlineDetached),
+    lastSyncAction: '',
+    lastBackupFile: '',
     gmStreamingText: '',
   };
 
   let ws = null;
   let pollTimer = null;
+  let reconnectTimer = null;
+  let consecutivePollFailures = 0;
+  let reconnectingInFlight = false;
   const handledBatchIds = new Set();
 
   function persist() {
@@ -72,6 +80,7 @@ export function createMultiplayerClient(callbacks = {}) {
       nickname: state.nickname,
       clientId: state.clientId,
       activeRoom: state.activeRoom,
+      offlineDetached: state.offlineDetached,
     });
   }
 
@@ -87,11 +96,51 @@ export function createMultiplayerClient(callbacks = {}) {
       state.roomInfo.hostClientId &&
       state.roomInfo.hostClientId === state.clientId,
     );
+    const inRoom = Boolean(state.activeRoom && state.activeRoom.roomCode && !state.offlineDetached);
+    const hybridMode = state.offlineDetached && state.serverUrl
+      ? 'offline-detached'
+      : inRoom
+        ? 'cloud-hosted'
+        : 'pure-local';
     return {
       ...state,
       isHost,
-      inRoom: Boolean(state.activeRoom && state.activeRoom.roomCode),
+      inRoom,
+      hybridMode,
     };
+  }
+
+  function stopReconnectHeartbeat() {
+    if (reconnectTimer) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function startReconnectHeartbeat() {
+    stopReconnectHeartbeat();
+    if (!state.serverUrl) return;
+    reconnectTimer = setInterval(async () => {
+      if (!state.offlineDetached || !state.serverUrl || reconnectingInFlight) return;
+      try {
+        await reconnectAndSyncNow({ silentOnFail: true });
+      } catch {
+        // stay in offline-detached mode quietly
+      }
+    }, 8000);
+  }
+
+  function enterOfflineDetachedMode(reason = 'network-drop') {
+    if (state.offlineDetached) return;
+    disconnectRealtime();
+    state.offlineDetached = true;
+    state.wsConnected = false;
+    persist();
+    startReconnectHeartbeat();
+    if (callbacks.onOfflineDetached) {
+      callbacks.onOfflineDetached(getSnapshot(), reason);
+    }
+    emitUpdate('offline-detached');
   }
 
   async function apiCall(pathSuffix, options = {}) {
@@ -107,7 +156,8 @@ export function createMultiplayerClient(callbacks = {}) {
       method: options.method || 'GET',
       headers,
       body: options.body,
-      timeoutMs: options.timeoutMs || 25000,
+      timeoutMs: options.timeoutMs || 20000,
+      fetchImpl: options.fetchImpl,
     });
     let data = {};
     try {
@@ -119,12 +169,110 @@ export function createMultiplayerClient(callbacks = {}) {
       const err = new Error(data.message || data.error || `服务端请求失败 (HTTP ${resp.status})`);
       err.status = resp.status;
       err.code = data.code || '';
+      if (options.autoDetachOnNetworkError && isNetworkUnreachableError(err)) {
+        enterOfflineDetachedMode(err.message);
+      }
       throw err;
     }
     return data;
   }
 
-  async function testAndConnect(serverUrlInput, nicknameInput) {
+  async function performSyncHandshake({ activeCampaignId = '', campaigns = [], fetchImpl = undefined } = {}) {
+    if (!state.serverUrl) {
+      throw new Error('尚未配置远端服务端地址');
+    }
+    const res = await apiCall('/api/sync/handshake', {
+      method: 'POST',
+      fetchImpl,
+      body: {
+        clientId: state.clientId,
+        nickname: state.nickname,
+        deviceKind: 'android-apk',
+        activeCampaignId,
+        campaigns,
+      },
+    });
+
+    const results = Array.isArray(res.results) ? res.results : [];
+    const activeRes =
+      results.find((r) => r.campaignId === activeCampaignId) ||
+      results.find((r) => r.roomCode === res.activeRoomCode) ||
+      results[0] ||
+      null;
+
+    state.offlineDetached = false;
+    stopReconnectHeartbeat();
+
+    if (activeRes && activeRes.roomCode) {
+      state.activeRoom = {
+        roomCode: activeRes.roomCode,
+        playerToken: activeRes.playerToken || state.activeRoom?.playerToken || '',
+        gmMode: 'server-engine',
+        campaignId: activeRes.campaignId || activeCampaignId,
+      };
+      state.lastSyncAction = activeRes.action || '';
+      state.lastBackupFile = activeRes.backupFile || '';
+      if (activeRes.state) {
+        state.remoteState = activeRes.state;
+      }
+      if (activeRes.room) {
+        state.roomInfo = activeRes.room;
+      } else {
+        try {
+          const roomDetail = await apiCall(`/api/rooms/${encodeURIComponent(activeRes.roomCode)}`, { fetchImpl });
+          if (roomDetail.room) state.roomInfo = roomDetail.room;
+          if (roomDetail.state) state.remoteState = roomDetail.state;
+        } catch {
+          // ignore
+        }
+      }
+      persist();
+      connectRealtime();
+    } else {
+      persist();
+    }
+
+    if (callbacks.onSyncHandshakeCompleted) {
+      callbacks.onSyncHandshakeCompleted(res, activeRes, getSnapshot());
+    }
+    emitUpdate('handshake-synced');
+    return { ...res, activeResult: activeRes };
+  }
+
+  async function reconnectAndSyncNow(options = {}) {
+    if (!state.serverUrl) throw new Error('尚未配置服务端地址');
+    if (reconnectingInFlight) return null;
+    reconnectingInFlight = true;
+    try {
+      const health = await apiCall('/api/health', {
+        timeoutMs: 6000,
+        fetchImpl: options.fetchImpl,
+      });
+      state.connectedHealth = health;
+      const payload = callbacks.getLocalHandshakePayload
+        ? callbacks.getLocalHandshakePayload()
+        : { activeCampaignId: '', campaigns: [] };
+      if (payload.campaigns && payload.campaigns.length > 0) {
+        return await performSyncHandshake({
+          ...payload,
+          fetchImpl: options.fetchImpl,
+        });
+      }
+      state.offlineDetached = false;
+      stopReconnectHeartbeat();
+      persist();
+      if (state.activeRoom?.roomCode) connectRealtime();
+      emitUpdate('reconnected');
+      return { ok: true, results: [] };
+    } catch (err) {
+      if (!options.silentOnFail) throw err;
+      return null;
+    } finally {
+      reconnectingInFlight = false;
+    }
+  }
+
+  async function testAndConnect(serverUrlInput, nicknameInput, options = {}) {
     const normalized = normalizeServerUrl(serverUrlInput);
     if (!normalized) {
       throw new Error('请输入有效的服务端地址（例如 203.0.113.10:19680）。');
@@ -133,9 +281,25 @@ export function createMultiplayerClient(callbacks = {}) {
     if (nicknameInput && String(nicknameInput).trim()) {
       state.nickname = String(nicknameInput).trim().slice(0, 24);
     }
-    const health = await apiCall('/api/health');
+    const health = await apiCall('/api/health', { fetchImpl: options.fetchImpl });
     state.connectedHealth = health;
+    state.offlineDetached = false;
+    stopReconnectHeartbeat();
     persist();
+
+    // Auto-sync local saves to Server if `/api/sync/handshake` is supported & autoSync !== false
+    if (options.autoSync !== false && callbacks.getLocalHandshakePayload) {
+      const payload = callbacks.getLocalHandshakePayload();
+      if (payload && Array.isArray(payload.campaigns) && payload.campaigns.length > 0) {
+        try {
+          await performSyncHandshake({ ...payload, fetchImpl: options.fetchImpl });
+        } catch (syncErr) {
+          // Backward compatibility if connecting to an older v2.0 server without /api/sync/handshake
+          if (syncErr.status !== 404) throw syncErr;
+        }
+      }
+    }
+
     emitUpdate('connected');
     return health;
   }
@@ -192,7 +356,6 @@ export function createMultiplayerClient(callbacks = {}) {
 
     const snap = getSnapshot();
     const roomGmMode = state.roomInfo?.gmMode || state.activeRoom?.gmMode || 'server-engine';
-    // Only run phone-side Host GM if this phone is the Host AND room is NOT handled by server-engine!
     if (!snap.isHost || roomGmMode === 'server-engine') {
       return;
     }
@@ -204,16 +367,19 @@ export function createMultiplayerClient(callbacks = {}) {
 
   function connectRealtime() {
     disconnectRealtime();
-    if (!state.serverUrl || !state.activeRoom?.roomCode) return;
+    if (!state.serverUrl || !state.activeRoom?.roomCode || state.offlineDetached) return;
 
     const roomCode = state.activeRoom.roomCode;
     const token = state.activeRoom.playerToken || '';
+    consecutivePollFailures = 0;
 
-    // 3s CORS-free native HTTP fallback poll guarantees sync even when WS is blocked by NAT/proxy
     pollTimer = setInterval(async () => {
-      if (!state.activeRoom?.roomCode) return;
+      if (!state.activeRoom?.roomCode || state.offlineDetached) return;
       try {
-        const res = await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}`);
+        const res = await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}`, {
+          timeoutMs: 6000,
+        });
+        consecutivePollFailures = 0;
         if (res.room) state.roomInfo = res.room;
         if (res.state) {
           const prevRev = state.remoteState?.revision;
@@ -226,8 +392,13 @@ export function createMultiplayerClient(callbacks = {}) {
           handleIncomingTurnBatch(res.pendingDispatch);
         }
         emitUpdate('poll');
-      } catch {
-        // ignore transient poll hiccup
+      } catch (pollErr) {
+        if (isNetworkUnreachableError(pollErr)) {
+          consecutivePollFailures += 1;
+          if (consecutivePollFailures >= 2) {
+            enterOfflineDetachedMode(pollErr.message);
+          }
+        }
       }
     }, 3000);
 
@@ -241,6 +412,7 @@ export function createMultiplayerClient(callbacks = {}) {
         ws = new WebSocket(wsUrl);
         ws.onopen = () => {
           state.wsConnected = true;
+          consecutivePollFailures = 0;
           emitUpdate('ws-open');
         };
         ws.onmessage = (evt) => {
@@ -304,10 +476,13 @@ export function createMultiplayerClient(callbacks = {}) {
         ...(campaignState ? { state: campaignState } : {}),
       },
     });
+    state.offlineDetached = false;
+    stopReconnectHeartbeat();
     state.activeRoom = {
       roomCode: res.roomCode,
       playerToken: res.playerToken,
       gmMode: res.room?.gmMode || gmMode,
+      campaignId: res.state?.campaign?.id || campaignState?.campaign?.id || '',
     };
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -330,10 +505,13 @@ export function createMultiplayerClient(callbacks = {}) {
         ...(prevToken ? { playerToken: prevToken } : {}),
       },
     });
+    state.offlineDetached = false;
+    stopReconnectHeartbeat();
     state.activeRoom = {
       roomCode: res.roomCode,
       playerToken: res.playerToken,
       gmMode: res.room?.gmMode || 'server-engine',
+      campaignId: res.state?.campaign?.id || '',
     };
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -345,6 +523,8 @@ export function createMultiplayerClient(callbacks = {}) {
 
   function leaveRoomLocalOnly() {
     disconnectRealtime();
+    stopReconnectHeartbeat();
+    state.offlineDetached = false;
     state.activeRoom = null;
     state.roomInfo = null;
     state.remoteState = null;
@@ -354,7 +534,7 @@ export function createMultiplayerClient(callbacks = {}) {
   }
 
   async function leaveRoom() {
-    if (state.activeRoom?.roomCode) {
+    if (state.activeRoom?.roomCode && !state.offlineDetached) {
       try {
         await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}/leave`, {
           method: 'POST',
@@ -373,6 +553,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/claim`, {
       method: 'POST',
       body: payload,
+      autoDetachOnNetworkError: true,
     });
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -386,6 +567,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/submit`, {
       method: 'POST',
       body: { revision, indexes, texts, custom },
+      autoDetachOnNetworkError: true,
     });
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -402,6 +584,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/roll`, {
       method: 'POST',
       body: rollInput,
+      autoDetachOnNetworkError: true,
     });
     if (res.room) state.roomInfo = res.room;
     if (res.state) state.remoteState = res.state;
@@ -415,6 +598,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/player-action`, {
       method: 'POST',
       body: actionPayload,
+      autoDetachOnNetworkError: true,
     });
     if (res.room) state.roomInfo = res.room;
     if (res.state) state.remoteState = res.state;
@@ -428,10 +612,65 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/forge-world`, {
       method: 'POST',
       body: forgePayload,
+      autoDetachOnNetworkError: true,
     });
     if (res.room) state.roomInfo = res.room;
     if (res.state) state.remoteState = res.state;
     emitUpdate('remote-forge-world');
+    return res;
+  }
+
+  async function manageRemoteScene(managePayload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/scene-manage`, {
+      method: 'POST',
+      body: managePayload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-scene-managed');
+    return res;
+  }
+
+  async function submitRemoteMapAction(mapPayload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/map`, {
+      method: 'POST',
+      body: mapPayload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-map-action');
+    return res;
+  }
+
+  async function renameRemoteRoom(renamePayload = {}) {
+    const code = state.activeRoom?.roomCode;
+    if (!code) throw new Error('当前未加入联机房间。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/rename`, {
+      method: 'POST',
+      body: renamePayload,
+      autoDetachOnNetworkError: true,
+    });
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
+    emitUpdate('remote-room-renamed');
+    return res;
+  }
+
+  async function deleteRemoteRoom(targetCode = '') {
+    const code = String(targetCode || state.activeRoom?.roomCode || '').trim().toUpperCase();
+    if (!code) throw new Error('没有可删除的房间号。');
+    const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+    });
+    if (state.activeRoom?.roomCode === code) {
+      leaveRoomLocalOnly();
+    }
     return res;
   }
 
@@ -441,6 +680,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/settle`, {
       method: 'POST',
       body: {},
+      autoDetachOnNetworkError: true,
     });
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -463,10 +703,11 @@ export function createMultiplayerClient(callbacks = {}) {
 
   async function pushAuthoritativeState(updatedState, source = 'mobile-host-gm') {
     const code = state.activeRoom?.roomCode;
-    if (!code) return null;
+    if (!code || state.offlineDetached) return null;
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/state`, {
       method: 'POST',
       body: { state: updatedState, source },
+      autoDetachOnNetworkError: true,
     });
     state.roomInfo = res.room;
     state.remoteState = res.state;
@@ -475,17 +716,38 @@ export function createMultiplayerClient(callbacks = {}) {
   }
 
   async function resumeSavedSessionIfAny() {
-    if (!state.serverUrl || !state.activeRoom?.roomCode) return false;
+    if (!state.serverUrl) return false;
+    if (state.offlineDetached) {
+      startReconnectHeartbeat();
+      try {
+        await reconnectAndSyncNow({ silentOnFail: true });
+        return !state.offlineDetached;
+      } catch {
+        return false;
+      }
+    }
+    if (!state.activeRoom?.roomCode) return false;
     try {
-      await apiCall('/api/health');
+      await apiCall('/api/health', { timeoutMs: 5000 });
+      if (callbacks.getLocalHandshakePayload) {
+        const payload = callbacks.getLocalHandshakePayload();
+        if (payload.campaigns?.length > 0) {
+          await performSyncHandshake(payload);
+          return true;
+        }
+      }
       const res = await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}`);
       state.roomInfo = res.room;
       state.remoteState = res.state;
       connectRealtime();
       emitUpdate('resumed');
       return true;
-    } catch {
-      leaveRoomLocalOnly();
+    } catch (err) {
+      if (isNetworkUnreachableError(err)) {
+        enterOfflineDetachedMode('startup-offline');
+      } else {
+        leaveRoomLocalOnly();
+      }
       return false;
     }
   }
@@ -493,6 +755,9 @@ export function createMultiplayerClient(callbacks = {}) {
   return {
     getSnapshot,
     testAndConnect,
+    performSyncHandshake,
+    reconnectAndSyncNow,
+    enterOfflineDetachedMode,
     listRooms,
     fetchServerPresets,
     getServerLlmConfig,
@@ -506,6 +771,10 @@ export function createMultiplayerClient(callbacks = {}) {
     submitRemoteManualRoll,
     submitRemotePlayerAction,
     submitRemoteForgeWorld,
+    manageRemoteScene,
+    submitRemoteMapAction,
+    renameRemoteRoom,
+    deleteRemoteRoom,
     forceSettle,
     setTurnMode,
     pushAuthoritativeState,

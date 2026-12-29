@@ -13,18 +13,39 @@
  */
 
 import {
+  DEFAULT_SHOP_RULES,
+  normalizeShopRules,
   defaultRng,
   safeRandom,
   randInt,
+  buildStandard54PokerDeck,
+  evaluatePokerHand,
   ensureRichSystems,
+  ensureCharacterShops,
+  advanceWorldDay,
+  grantShopConditionRefresh,
+  checkShopRefreshEligibility,
   adjustCurrency,
+  refreshShop,
+  grantProgression,
   playCard,
   matchSkillForRoll,
   getCharacterSkillBonus,
   getIdentitySkillBonus,
   getEquipmentRollBonus,
   listActiveSkills,
+  listVerificationOptions,
 } from './items-economy-skills.js';
+
+export {
+  DEFAULT_SHOP_RULES,
+  normalizeShopRules,
+  ensureCharacterShops,
+  advanceWorldDay,
+  grantShopConditionRefresh,
+  checkShopRefreshEligibility,
+  listVerificationOptions,
+};
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -58,7 +79,7 @@ function toClampedFloat(val, fallback, min, max) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 1. 突发事件 8 大分类与 48 条精编剧情事件种子表 (EVENT_SEEDS)                  */
+/* 1. 突发事件 10 大分类与 120 条精编剧情事件种子表 (EVENT_SEEDS)                */
 /* -------------------------------------------------------------------------- */
 
 export const EVENT_CATEGORIES = {
@@ -70,6 +91,8 @@ export const EVENT_CATEGORIES = {
   dilemma: { id: 'dilemma', label: '限时抉择', defaultWeight: 15, desc: '道德两难、紧急救援或舍车保帅' },
   comic: { id: 'comic', label: '营地羁绊', defaultWeight: 10, desc: '休整夜话、同伴互动与感情升温小剧场' },
   omen: { id: 'omen', label: '终局征兆', defaultWeight: 10, desc: '幕后大 Boss 阴影逼近或倒计时加速' },
+  squad_split: { id: 'squad_split', label: '突发分队', defaultWeight: 12, desc: '机关塌方隔离、迷雾冲散或密室单拉，迫使队伍拆成多组异地分头行动' },
+  faction_schism: { id: 'faction_schism', label: '阵营撕裂', defaultWeight: 10, desc: '独占秘宝诱惑或紧急站队冲突，迫使角色当场分化对立甚至反目' },
 };
 
 export const EVENT_SEEDS = [
@@ -424,6 +447,99 @@ export const EVENT_SEEDS = [
     hook: '远方传来标志性的异变轰鸣，各大阵营纷纷进入最高戒备，决战序幕已不可逆转。',
     suggestedImpact: '世界危机度微升，商店与任务奖励同步进入高烈度备战规格。',
   },
+
+  // ---- 扩充批次：每大原有分类再增 6 条（6 -> 12）+ 新增 2 大高戏剧分类各 12 条 = 120 条 ----
+  // 1B) opportunity (7..12)
+  { id: 'ev-opp-07', category: 'opportunity', title: '无主补给箱的残余密码', hook: '角落里停着一只亮着绿灯的紧急空投箱，只需三次尝试便可解开机械密码锁。', suggestedImpact: '解开后获得高额货币、消耗品或行商刷新令。' },
+  { id: 'ev-opp-08', category: 'opportunity', title: '意外收到的匿名线报', hook: '一部公用终端或门缝纸条弹出匿名加密消息，精准标出了下一幕强敌的换班死角。', suggestedImpact: '直接记入关键线索，下一幕潜入或先手检定获优势。' },
+  { id: 'ev-opp-09', category: 'opportunity', title: '古老石碑的刹那顿悟', hook: '驻足凝视残破碑文/全息教学录影时，主角脑海忽然贯通了一处久攻不破的招式瓶颈。', suggestedImpact: '立即获得 35~60 经验值或 +1 自由技能点。' },
+  { id: 'ev-opp-10', category: 'opportunity', title: '受恩旧友的暗中照拂', hook: '一名曾受过队伍恩惠的底层小人物悄悄留了后门钥匙与热腾腾的伤药。', suggestedImpact: '免去正面硬闯代价并恢复全队少量生命与精力。' },
+  { id: 'ev-opp-11', category: 'opportunity', title: '异象残片凝结的奇物', hook: '风波余波散去后，地面竟凝结出一枚流光溢彩的奇异结晶，隐隐与手牌共鸣。', suggestedImpact: '抽取 1 张奇物卡或能力战术卡，并激活当前角色专属商店得卡刷新！' },
+  { id: 'ev-opp-12', category: 'opportunity', title: '被遗忘的暗室金库', hook: '挪开倾斜的书架/铁柜后，一道半掩的夹层里堆放着前任主人来不及带走的私房筹码。', suggestedImpact: '按掉落倍率发放丰厚货币与 1 枚命运徽章。' },
+
+  // 2B) ambush (7..12)
+  { id: 'ev-amb-07', category: 'ambush', title: '天降无人机/暗哨封锁网', hook: '头顶骤然亮起刺目探照灯，三架巡航哨卫/弓弩手已锁定退路并封锁了出口！', suggestedImpact: '触发远程射击、黑客干扰或守御闪避检定，决定能否无伤突围。' },
+  { id: 'ev-amb-08', category: 'ambush', title: '伪装成求救者的伏兵', hook: '前方巷口传来凄厉呼救，靠近刹那，那人袖口寒光骤闪——竟是诱敌深入的陷阱！', suggestedImpact: '侦查感知检定识破伪装可反制先手，失利则陷入贴身缠斗。' },
+  { id: 'ev-amb-09', category: 'ambush', title: '剧毒迷烟悄然渗入', hook: '通风口或砖缝飘出甜腻怪味，众人呼吸顿感发沉，暗处的袭击者正等着药效发作。', suggestedImpact: '心智壁垒或急救医术检定抗毒，成功可顺藤摸瓜反堵偷袭者。' },
+  { id: 'ev-amb-10', category: 'ambush', title: '暴走失控的守护傀儡', hook: '尘封大厅中央的重甲守卫/安保机甲红灯骤亮，将闯入者一视同仁判定为清除目标！', suggestedImpact: '高烈度精英战；若学识/黑客查明停机口令可智取破关。' },
+  { id: 'ev-amb-11', category: 'ambush', title: '夜色屋脊的连环追猎', hook: '身后屋檐瓦片连响，一支训练有素的追猎小队正沿着气味与足迹高速包抄而来！', suggestedImpact: '开启连续逃脱/反伏击追逐戏，考验团队协力与地形利用。' },
+  { id: 'ev-amb-12', category: 'ambush', title: '黑市收债人的突然堵门', hook: '刚踏出门口便被数名凶神恶煞的武装债主围住，声称队伍里有人欠了一笔陈年旧账。', suggestedImpact: '可选择威慑硬刚、话术周旋、破财消灾或顺势挖出某同伴的隐藏往事！' },
+
+  // 3B) twist (7..12)
+  { id: 'ev-twi-07', category: 'twist', title: '死而复现的“已故”关键人', hook: '档案中明明标注已经遇难的核心证人，竟活生生出现在街对面的人群之中！', suggestedImpact: '颠覆既有时间线推理，推进【真结局】或【颠覆结局】收敛度。' },
+  { id: 'ev-twi-08', category: 'twist', title: '监控与证词的致命时间差', hook: '比对两份物证时惊觉：某段看似完美的不在场证明竟然被人为剪接了整整七分钟！', suggestedImpact: '提供绝佳【技能验真】切入点，直指队内或嫌疑人中的伪装者！' },
+  { id: 'ev-twi-09', category: 'twist', title: '关键道具竟是双刃追踪器', hook: '众人一直贴身保管的信物突然发出微弱脉冲——它一直在悄悄向敌方泄露己方坐标！', suggestedImpact: '可选择立即销毁、反向嫁祸敌手或借机设局请君入瓮。' },
+  { id: 'ev-twi-10', category: 'twist', title: '敌方王牌的临时休战提议', hook: '原本势同水火的劲敌单枪匹马现身，丢下武器提出在更大威胁解决前短暂联手。', suggestedImpact: '高张力心理博弈，可试探对方诚意或伺机拉拢转化为临时助力。' },
+  { id: 'ev-twi-11', category: 'twist', title: '密信揭示的冒名顶替', hook: '一封落款笔迹迥异的旧信暴露：眼下主事的某位大人物早已被人悄然掉包替代！', suggestedImpact: '解锁隐藏调查支线，揭示幕后势力的惊天布局。' },
+  { id: 'ev-twi-12', category: 'twist', title: '随身物品里多出的陌生纸条', hook: '翻检行囊时摸出一张不知何时被塞进来的折纸，上面写着：「别完全相信离你最近的人。」', suggestedImpact: '瞬间拉满猜忌张力，引导玩家使用【🔍 技能验真】排查同伴随身藏私与立场！' },
+
+  // 4B) environment (7..12)
+  { id: 'ev-env-07', category: 'environment', title: '暴雨积水与电路短路', hook: '倾盆大雨倒灌低洼通道，裸露线缆噼啪作响，整片区域化为步步惊心的危地。', suggestedImpact: '移动与近战需防滑防电，但水电环境亦可反过来用来瘫痪敌方装备。' },
+  { id: 'ev-env-08', category: 'environment', title: '重力/空间方位骤然错乱', hook: '古老法阵或失控引擎令走廊上下颠倒、门廊首尾相连，方向感瞬间失效！', suggestedImpact: '需通过学识、超凡或推理找到锚点，否则容易在迷宫中消耗补给。' },
+  { id: 'ev-env-09', category: 'environment', title: '弥漫全场的炽热火墙', hook: '失控燃料引燃主通道，浓烟与烈焰封锁视线，氧气正在飞速消耗！', suggestedImpact: '限拍逃生或抢救物证，高风险高回报。' },
+  { id: 'ev-env-10', category: 'environment', title: '全频段静默与信号屏蔽', hook: '高强度干扰波覆盖方圆三里，通讯耳麦只剩雪花噪音，外界支援彻底断联。', suggestedImpact: '强化孤立无援压迫感，必须依靠在场队友的肉眼观察与默契应对。' },
+  { id: 'ev-env-11', category: 'environment', title: '极寒骤降与体温告急', hook: '窗外冰霜以肉眼可见的速度蔓延室内，呼气成雾，铁器冻得粘手。', suggestedImpact: '荒野求生与营地补给价值飙升，适合触发同伴依偎取暖的羁绊互动。' },
+  { id: 'ev-env-12', category: 'environment', title: '规则怪谈般的临时禁令', hook: '墙面忽然浮现醒目红字或广播响起诡异播报：违背当前区域三项禁令者将立刻招致惩戒。', suggestedImpact: '要求玩家在选项与检定中巧妙遵守或钻空子破解区域规则。' },
+
+  // 5B) merchant (7..12)
+  { id: 'ev-mer-07', category: 'merchant', title: '只收秘密的暗巷情报商', hook: '戴着铜雀面具的商人轻叩桌面：「金币太俗气了——拿一条未公开的情报来换我的稀有货吧。」', suggestedImpact: '可用多余线索换取强力装备、能力卡或行商刷新令。' },
+  { id: 'ev-mer-08', category: 'merchant', title: '失物盲盒推车巡游', hook: '吱呀作响的旧木推车路过门口，车上摆满封着火漆的无主盲盒，便宜得让人心痒。', suggestedImpact: '商店盲盒货架限时特惠，开启可触发得卡共鸣刷新！' },
+  { id: 'ev-mer-09', category: 'merchant', title: '行脚药师的试药小摊', hook: '背着竹篓的游方药师递来三瓶色泽奇特的新配方：「免费试一瓶，或者低价全包走？」', suggestedImpact: '高收益或附带趣味随机副作用的补给奇遇。' },
+  { id: 'ev-mer-10', category: 'merchant', title: '午夜赌坊的扑克对赌台', hook: '金丝绒牌桌后，荷官微笑着亮出两副黑金扑克：「赢我一把手牌，这件史诗奇物归你。」', suggestedImpact: '直接触发【🃏 扑克比手牌检定（poker_duel）】赢取高阶奇物与大量筹码！' },
+  { id: 'ev-mer-11', category: 'merchant', title: '专属买手的私密补货通知', hook: '熟识的渠道商悄悄发来暗语：针对队伍里某位核心成员的定制货品已秘密运抵！', suggestedImpact: '为当前活跃角色专属商店赠送 1 次免冷却补货刷新机会！' },
+  { id: 'ev-mer-12', category: 'merchant', title: '落魄贵族的紧急变卖', hook: '一名急需路费脱身的贵族愿以五折低价甩卖祖传护符或秘籍残卷。', suggestedImpact: '低成本购入精良/史诗装备或技能秘籍，同时可能附带一份人情因果。' },
+
+  // 6B) dilemma (7..12)
+  { id: 'ev-dil-07', category: 'dilemma', title: '揭发内鬼还是暂且利用', hook: '你已掌握某位同行者暗中传信的铁证，但前方机关唯有靠他的专长才能最快打开。', suggestedImpact: '当场摊牌爆发冲突，或秘而不宣反将一军，深刻改写路线分支。' },
+  { id: 'ev-dil-08', category: 'dilemma', title: '唯一逃生舱/通道的先后顺序', hook: '撤离通道眼看即将坍塌，一次只能护送一人先行脱险，留后殿后者将直面追兵！', suggestedImpact: '谁先撤谁殿后的决定将剧烈影响同伴好感、信赖与生死存亡。' },
+  { id: 'ev-dil-09', category: 'dilemma', title: '毁掉禁物还是占为己有', hook: '眼前这件散发诱人威能的核心遗物若被摧毁可保一方平安，若留作己用则战力暴涨！', suggestedImpact: '在王道结局与代价/颠覆结局之间投下决定性砝码。' },
+  { id: 'ev-dil-10', category: 'dilemma', title: '替同伴顶罪还是明哲保身', hook: '守卫/长老追查违规潜入责任，将矛头直指一位平时嘴硬却暗中帮过你的同伴。', suggestedImpact: '挺身而出可大幅推高好感与「记住的瞬间」，但主角需承担惩罚或检定压力。' },
+  { id: 'ev-dil-11', category: 'dilemma', title: '真话伤人还是善意隐瞒', hook: '你查明了一段足以令某位同伴信念动摇的残酷往事，此刻她正满怀期待看着你。', suggestedImpact: '坦诚相告可能短暂震荡却通向真结局，善意隐瞒则留下后续定时伏笔。' },
+  { id: 'ev-dil-12', category: 'dilemma', title: '用筹码赎人还是劫场硬闯', hook: '关键线人被地下势力扣作人质，对方漫天要价，而营救窗口只剩不到十分钟。', suggestedImpact: '消耗钱包资产稳妥换人，或发动高难突袭保住金币冲击高分。' },
+
+  // 7B) comic / camp bond (7..12)
+  { id: 'ev-com-07', category: 'comic', title: '雨檐下的共撑一把伞', hook: '突如其来的阵雨把众人困在屋檐下，唯一完好的伞只够两个人肩并肩挤着走。', suggestedImpact: '决定与谁同行或轮流护送，直接触发高甜细节与微妙吃醋反应！' },
+  { id: 'ev-com-08', category: 'comic', title: '意外翻出的幼年/旧日糗照', hook: '整理物品时飘落一张泛黄旧照，平时高冷稳重的同伴瞬间耳根通红伸手来抢！', suggestedImpact: '拉近心理距离，解锁轻松吐槽与好感度/信赖度双升。' },
+  { id: 'ev-com-09', category: 'comic', title: '深夜伤药换药的笨拙温柔', hook: '休整时某位同伴拿着绷带和药膏凑过来，嘴上念叨着让你小心点，手下动作却格外轻柔。', suggestedImpact: '恢复 2 点生命并写入一条专属「记住的瞬间」。' },
+  { id: 'ev-com-10', category: 'comic', title: '全员扑克消遣与真心话惩罚', hook: '等待天亮的间隙，同伴提议抽扑克比大小，输家必须如实回答一个不能撒谎的问题！', suggestedImpact: '趣味【扑克比手牌】小剧场，赢了甚至能套出对方一条隐藏心事或微弱疑点！' },
+  { id: 'ev-com-11', category: 'comic', title: '抢最后一份限定宵夜的暗战', hook: '夜宵盒里只剩最后一块招牌糖醋排骨/热三明治，几双筷子几乎同时悬在了半空。', suggestedImpact: '高互动喜剧修罗场，主角一念之间的分配瞬间定调全队气氛。' },
+  { id: 'ev-com-12', category: 'comic', title: '并肩看日出的约定', hook: '历经连番险情后东方泛起鱼肚白，身侧的伙伴轻声许下风波结束后的下一次邀约。', suggestedImpact: '全队士气振奋，【羁绊专属结局】收敛度大幅提升。' },
+
+  // 8B) omen (7..12)
+  { id: 'ev-ome-07', category: 'omen', title: '星图/仪盘上的终局赤线', hook: '所有探测罗盘与时钟指针同时停摆三秒，指向同一座潜藏巨厄的核心方位。', suggestedImpact: 'Boss 终局降临倒计时 +1，同时标定最终决战地点坐标。' },
+  { id: 'ev-ome-08', category: 'omen', title: '无声抹除的证人名录', hook: '刚刚还保持联络的外围知情者接连断讯，幕后主宰正在迅速清理所有尾巴！', suggestedImpact: '紧迫感拉满，促使队伍加快推进核心节点或提前揭露潜伏者。' },
+  { id: 'ev-ome-09', category: 'omen', title: '跨越空间的冷笑广播', hook: '大 Boss 直接借广播/灵识传音叫出了主角的名字，并预告了下一阶段的残酷试炼。', suggestedImpact: 'Boss 威压全开，若心智壁垒检定通过可反推其所在方位。' },
+  { id: 'ev-ome-10', category: 'omen', title: '天空异色与万籁俱寂', hook: '飞鸟惊散、街灯齐灭，苍穹染上一层不祥的绛紫余光，终局灾变已近在咫尺。', suggestedImpact: '世界危机度 +10，提示全队抓紧在专属商店备齐最终决战物资。' },
+  { id: 'ev-ome-11', category: 'omen', title: '叛逃者的临终血字警告', hook: '一名曾效忠于幕后主宰的逃兵倒在暗巷，临终抓着主角衣袖留下关键弱点只言片语。', suggestedImpact: 'Boss 倒计时 +1，但同时揭示一条可破防弱点线索！' },
+  { id: 'ev-ome-12', category: 'omen', title: '镜像幻境里的终局预演', hook: '玻璃与水面短暂映出小队惨败的未来残影，警醒众人切勿落入既定死局。', suggestedImpact: '赋予主角 1 点命运重投直觉，同时敲响终局逼近警钟。' },
+
+  // 9) squad_split (12) —— 突发分队 / 隔离 / 迷雾冲散 / 密室单拉
+  { id: 'ev-spl-01', category: 'squad_split', title: '断龙石闸轰然落下', hook: '厚重防爆门/断龙石闸在轰鸣中突然坠落，将走在前后两段的队伍硬生生隔绝在两个独立区域！', suggestedImpact: '请调用 `trpg_update action="squad_split" subAction="split"` 将队伍拆成两组，分别面对机关解锁与正面拖延！' },
+  { id: 'ev-spl-02', category: 'squad_split', title: '骤起迷雾冲散行踪', hook: '伸手不见五指的浓雾瞬间吞没街巷，喊声四散回荡，转眼身旁只剩下一名同伴紧握武器！', suggestedImpact: '调用 `squad_split` 进入双人小队与失散组并行探查模式，需借信号或直觉重新汇合。' },
+  { id: 'ev-spl-03', category: 'squad_split', title: '失控电梯错层分离', hook: '老旧升降梯半途卡顿并骤然坠向地下夹层，把先一步踏入轿厢的成员带离了主楼层！', suggestedImpact: '调用 `squad_split` 划分上下两层编组，上层寻电闸、下层防伏击，双线联动。' },
+  { id: 'ev-spl-04', category: 'squad_split', title: '幻境回廊的强制单拉', hook: '推开同一扇门却踏入了各自不同的镜像房间——唯有某位同伴恰好与主角被分在同一密室！', suggestedImpact: '调用 `squad_split` 制造高密度独处解谜与试探/心动时刻，其余成员在另一密室同步破关。' },
+  { id: 'ev-spl-05', category: 'squad_split', title: '兵分两路的限时双点开关', hook: '中枢警报响起：东侧能源阀与西侧主控台必须在三分钟内同步拉下，全员扎堆已绝无可能！', suggestedImpact: '调用 `squad_split` 让玩家决定带谁同行、派谁去另一路（警惕：若派可疑人物单独行动，可能趁机藏私或动手段！）。' },
+  { id: 'ev-spl-06', category: 'squad_split', title: '坍塌吊桥切断前后队', hook: '年久失修的钢索吊桥轰然断裂，先过桥的半数队员与对岸众人隔谷相望！', suggestedImpact: '调用 `squad_split` 形成两岸遥相呼应态势，远程掩护与另寻渡口并进。' },
+  { id: 'ev-spl-07', category: 'squad_split', title: '暗门翻转吞入一人', hook: '书墙机关无声旋转，瞬间把一名同伴卷入密道深处，墙壁严丝合缝合拢！', suggestedImpact: '调用 `squad_split` 将失陷成员划为孤身脱困组，主队火速寻机关解救。' },
+  { id: 'ev-spl-08', category: 'squad_split', title: '追兵包抄迫使诱饵分流', hook: '主力警备队迎面压境，唯有分出一支机动小队引开火力，另一支才能趁隙直插目标点！', suggestedImpact: '调用 `squad_split` 组建「诱饵吸引组」与「核心渗透组」双线推进。' },
+  { id: 'ev-spl-09', category: 'squad_split', title: '列车脱钩驶向不同岔道', hook: '刺耳金属断裂声中，后节车厢脱钩并被道岔引向废弃支线，前后车厢越拉越远！', suggestedImpact: '调用 `squad_split` 分开前后车厢编组，各自化解危机并寻找汇合站点。' },
+  { id: 'ev-spl-10', category: 'squad_split', title: '贵宾厅的分别传唤问话', hook: '庄园主人或督察官下令将众人分别带入不同偏厅单独问话，严禁彼此串供！', suggestedImpact: '调用 `squad_split` 制造各自孤立博弈场景，极适合心理测谎与秘密交易！' },
+  { id: 'ev-spl-11', category: 'squad_split', title: '空间传送阵的随机落点', hook: '残缺传送阵光芒闪烁失稳，全员被抛射到废墟的东南与西北两处角落！', suggestedImpact: '调用 `squad_split` 建立两支异地求生小队，利用线索与信标重新集结。' },
+  { id: 'ev-spl-12', category: 'squad_split', title: '暗巷突袭下的紧急冲散', hook: '烟雾弹与震爆光在队伍中央炸开，众人本能滚向不同掩体，被迫在两条平行巷道各自突围！', suggestedImpact: '调用 `squad_split` 切换分队战术编组，完成各自突围后再汇合反杀。' },
+
+  // 10) faction_schism (12) —— 突发阵营撕裂 / 站队对决 / 独占诱惑 / 反目摊牌
+  { id: 'ev-sch-01', category: 'faction_schism', title: '独占秘宝的零和诱惑', hook: '祭坛/保险库中央只静静躺着一件足以改命的至宝，规则宣告：唯有唯一认主者可带走它！', suggestedImpact: '非纯粹合作模式下，可调用 `squad_split subAction="faction_standoff"` 触发当场站队对峙或心理摊牌！' },
+  { id: 'ev-sch-02', category: 'faction_schism', title: '匿名广播公开的“内鬼悬赏”', hook: '全员通讯器同时收到神秘语音：「你们当中有一人是受雇潜伏者——率先揪出他的人可免除一切惩罚并独得重赏！」', suggestedImpact: '引爆猜忌风暴！引导全员使用【🔍 技能验真】或投票摊牌，随时可能分裂阵营。' },
+  { id: 'ev-sch-03', category: 'faction_schism', title: '两大派系使者的现场招安', hook: '势同水火的两股势力同时派人赶到，各自抛出丰厚条件要求在场众人立刻表态站队！', suggestedImpact: '不同背景的同伴意见瞬间撕裂，调用 `faction_standoff` 呈现鲜明派系分立。' },
+  { id: 'ev-sch-04', category: 'faction_schism', title: '旧仇真相引爆的拔刀相向', hook: '一页尘封卷宗揭示了两名同行者家族/组织间的血海宿怨，大厅内剑拔弩张一触即发！', suggestedImpact: '主角需在极短时间内说服调解，或被迫站队一方进入阵营冲突。' },
+  { id: 'ev-sch-05', category: 'faction_schism', title: '有限撤离名额的冷酷通告', hook: '救生艇/传送门只剩一半载客名额，谁留谁走让脆弱的临时同盟瞬间出现裂痕！', suggestedImpact: '调用 `faction_standoff` 触发拉帮结派、利益谈判甚至高信赖者暗中倒戈！' },
+  { id: 'ev-sch-06', category: 'faction_schism', title: '失窃关键物引发的互指搜身', hook: '唯一的通行密钥不翼而飞，有人咬定一定藏在某位同伴的随身行囊里！', suggestedImpact: '完美契合 `deception.hiddenItems` 与 `verifyCompanionSheet`（查验随身道具），当场揪出藏私者！' },
+  { id: 'ev-sch-07', category: 'faction_schism', title: '卧底密令的突然激活', hook: '一段特定暗语在空气中回荡，潜伏已久的某位成员眼神骤冷，枪口/兵刃缓缓转向了昔日同伴！', suggestedImpact: '非纯粹合作模式下，可配合 `deception subAction="trigger_betrayal"` 与 `faction_standoff` 爆发高燃反目！' },
+  { id: 'ev-sch-08', category: 'faction_schism', title: '激进派与保守派的路线决裂', hook: '面对即将失控的核心装置，一半人主张立刻炸毁绝后患，另一半人坚持冒险夺取控制权！', suggestedImpact: '队伍分裂为两个理念阵营，玩家的选择决定谁与你并肩、谁成为对手。' },
+  { id: 'ev-sch-09', category: 'faction_schism', title: '黑市暗标里的互相竞价', hook: '神秘拍卖官宣布每人手头筹码可暗中出价买断队友的一项豁免权或情报，信任底线岌岌可危！', suggestedImpact: '结合钱包金币与心理博弈，可和平结盟共进退，也可暗度陈仓抢占先机。' },
+  { id: 'ev-sch-10', category: 'faction_schism', title: '真假队友的镜像冒充危机', hook: '转角竟走出了两位外貌声音一模一样的同伴，彼此指责对方才是怪物/间谍假扮！', suggestedImpact: '需要通过「记住的瞬间」记忆盘问或【🔍 技能验真】识别真伪，否则站错队后果严重！' },
+  { id: 'ev-sch-11', category: 'faction_schism', title: '紧急投票放逐的圆桌审判', hook: '封锁室的红色圆桌亮起：唯有全员投票选出一名最可疑者暂时隔离，出口大门才会重新开启！', suggestedImpact: '直接衔接社交推理辩论与 `castSocialVote` 圆桌放逐投票！' },
+  { id: 'ev-sch-12', category: 'faction_schism', title: '高信赖盟友的意外倒戈摊牌', hook: '原本你最放心托付后背的伙伴却在最关键的钥匙孔前拦住了去路：「抱歉……这件事我不能让你毁掉。」', suggestedImpact: '终极戏剧张力！在非纯粹合作且具备高信赖背叛条件时，触发震撼阵营摊牌与嘴炮/武力决断！' },
 ];
 
 /* -------------------------------------------------------------------------- */
@@ -486,6 +602,19 @@ export const DICE_SYSTEMS = {
   '2d6': { id: '2d6', label: '2D6 叙事检定（2d6 + 修正：10+全成 / 7-9勉强 / ≤6失利）' },
   d100: { id: 'd100', label: 'D100 百分检定（1d100 ≤ 技能目标值）' },
   'pool-d6': { id: 'pool-d6', label: 'D6 骰池检定（投 Nd6 统计 ≥5 的成功骰数）' },
+};
+
+export const CHECK_PHASES = {
+  pre_action: { id: 'pre_action', label: '行动/对话前先置检定', desc: '先检定成败，再据此演绎行动或台词的最终效果' },
+  mid_exchange: { id: 'mid_exchange', label: '交锋对抗中即时检定', desc: '双方你来我往交锋或心理博弈的关键节点插入即时对抗' },
+  post_consequence: { id: 'post_consequence', label: '行动/对话后结算检定', desc: '完成大胆行动或关键发言后，结算引发的连锁后果与反响' },
+};
+
+export const CHECK_METHODS = {
+  dice: { id: 'dice', label: '标准骰子检定（D20/2D6/D100/骰池）' },
+  poker_duel: { id: 'poker_duel', label: '🃏 扑克比手牌检定（玩家 vs 对手/庄家牌型对决）' },
+  coin_gambit: { id: 'coin_gambit', label: '🪙 命运硬币博弈（吉凶翻面决胜）' },
+  verify_duel: { id: 'verify_duel', label: '🔍 心理/验真对抗（识破伪装与藏私）' },
 };
 
 export const ROMANCE_MODES = {
@@ -604,9 +733,155 @@ export const ENDING_ARCHETYPES = [
   },
 ];
 
+export const DURATION_MODES = {
+  'short-sprint': {
+    id: 'short-sprint',
+    label: '⚡ 2～3h 速通竞技短局',
+    shortBadge: '⚡ 2–3h 速通排行短局',
+    defaultTargetNodes: 3,
+    desc: '浓缩 2～3 个核心高能关卡节点即完赛结算，按剩余金币、生命健康/存活率、等级技能与线索奇物综合打分排出第 1、2、3 名！',
+  },
+  'feature-4h': {
+    id: 'feature-4h',
+    label: '🎬 3～5h 黄金单话剧场',
+    shortBadge: '🎬 3–5h 黄金剧场',
+    defaultTargetNodes: 5,
+    desc: '五幕起承转合多分支剧本，中盘路线自由交织并自然收敛至 6 大结局之一。',
+  },
+  'multi-day': {
+    id: 'multi-day',
+    label: '🏛 多日长线战役',
+    shortBadge: '🏛 多日长线战役',
+    defaultTargetNodes: 12,
+    desc: '跨多日宏大史诗篇章，从容深挖阵营纵横、迷雾底牌与长线慢热感情线。',
+  },
+  'endless-chapters': {
+    id: 'endless-chapters',
+    label: '♾ 无限章节模式',
+    shortBadge: '♾ 无限章节爽玩',
+    defaultTargetNodes: 0,
+    desc: '无终局封顶！第 1 章 → 第 2 章 → 第 3 章……每章通关发放丰厚奖励、刷新商城并无缝开启下一章，可无限爽玩！',
+  },
+};
+
+export const CO_CREATION_INSPIRATION_POOLS = {
+  worldHooks: [
+    '暴雨封锁的浮空飞艇拍卖会，压轴拍品竟是一枚会呼吸的古神心脏',
+    '百年仙门灵田突然结出刻满现代代码的仙果，三位师姐各有隐情',
+    '午夜零点准时停靠的跨次元地铁，每站都是规则截然不同的试炼箱庭',
+    '霓虹义体都市的地下忘忧酒馆，客人们用一段真实记忆换取一次改命委托',
+    '剑道社濒临解散的秋日校园，失物仓库深处沉睡着认主的古剑与里侧校规',
+    '海风吹拂的退休勇者海岛邮局，每天寄来奇幻大陆旧识的奇妙包裹与访客',
+    '孤岛钟楼暴风雪夜宴，十二位受邀宾客中潜伏着改写遗嘱的神秘操盘手',
+    '星际远航休眠舰提前苏醒，舰桥外漂浮着三座文明遗留的星环秘境',
+    '诡异复苏时代的民俗守夜司，靠旧物封印与纸符在红月街区收容都市怪谈',
+    '穿成必死反派少主的第一天，必须在破灭倒计时前把宿敌与红颜变成盟友',
+  ],
+  durationChoices: [
+    { id: 'short-sprint', label: '⚡ 2～3h 速通竞技短局（3节点冲榜排第1/2/3名）' },
+    { id: 'feature-4h', label: '🎬 3～5h 黄金单话剧场（5幕多结局有始有终）' },
+    { id: 'multi-day', label: '🏛 多日长线战役（宏大阵营与深层羁绊慢炖）' },
+    { id: 'endless-chapters', label: '♾ 无限章节爽玩（每章结算进商城，永不封顶）' },
+  ],
+  openingIdentities: [
+    '身怀空白秘典/残缺奇物的破局新人（自带 4 点技能点与奇遇直觉）',
+    '人脉通达的地下掮客/社团主理人（初始资金充裕，商城享专属折扣）',
+    '隐藏实力的退隐王牌/转校高手（近战或枪械先手优势，气场拉满）',
+    '洞察入微的诡秘侦探/灵鉴学者（擅长识破迷雾底牌与隐藏线索）',
+    '受气运偏爱的天命赌徒/整活奇才（额外命运重投点，绝境总能出奇迹）',
+    '温柔可靠的深夜料理人/战地医师（同伴好感起步高，擅长营地羁绊回血）',
+  ],
+  partyVibes: [
+    '1主角 + 3性格鲜明同伴 · 纯粹合作零背叛 + 自由自然感情线',
+    '高互动轻喜剧修罗场 · 同伴抢戏吐槽、微妙吃醋与篝火夜谈拉满',
+    '热血生死挚友小队 · 专注战术配合、帅气合击与纯粹战友情谊',
+    '迷雾悬疑群像（可拉拢可试探） · 暗藏秘密身份，需凭交涉与推理甄别真意',
+    '无限流轮回闯关小队 · 强弱互补、主神空间强化兑换与高压突围',
+    '治愈慢节奏日常群像 · 免死光环护体，重在烟火气生活细节与温馨陪伴',
+  ],
+};
+
+export function sampleCoCreationChips(count = 6, rng = defaultRng) {
+  const pickN = (arr, n) => {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(safeRandom(rng) * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy.slice(0, Math.min(n, copy.length));
+  };
+  return {
+    worldHooks: pickN(CO_CREATION_INSPIRATION_POOLS.worldHooks, count),
+    durationChoices: CO_CREATION_INSPIRATION_POOLS.durationChoices.slice(),
+    openingIdentities: pickN(CO_CREATION_INSPIRATION_POOLS.openingIdentities, count),
+    partyVibes: pickN(CO_CREATION_INSPIRATION_POOLS.partyVibes, count),
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* 3. 默认全景导演配置与预设                                                     */
 /* -------------------------------------------------------------------------- */
+
+export const UI_FONT_PRESETS = {
+  'system-sans': {
+    id: 'system-sans',
+    label: '原生清晰无衬线（默认推荐）',
+    cssStack: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif',
+  },
+  'maple-mono': {
+    id: 'maple-mono',
+    label: 'Maple Mono CN 等宽体',
+    cssStack: '"Maple Mono CN", "JetBrains Mono", "Cascadia Mono", monospace',
+  },
+  'classic-serif': {
+    id: 'classic-serif',
+    label: '古典宋刻衬线（修仙/悬疑风）',
+    cssStack: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, SimSun, serif',
+  },
+  'cyber-mono': {
+    id: 'cyber-mono',
+    label: '科幻终端等宽',
+    cssStack: '"JetBrains Mono", Consolas, "Courier New", "PingFang SC", monospace',
+  },
+};
+
+export const UI_DENSITY_PRESETS = {
+  compact: { id: 'compact', label: '紧凑高密度（默认 · 对齐宿主 13px）' },
+  balanced: { id: 'balanced', label: '标准均衡' },
+  relaxed: { id: 'relaxed', label: '宽松舒展' },
+};
+
+export const UI_THEME_PRESETS = {
+  'starfield-glass': { id: 'starfield-glass', label: '透出星空极光毛玻璃（默认）', defaultAlpha: 0.68 },
+  'pure-minimal': { id: 'pure-minimal', label: '纯透极简（融入宿主底色）', defaultAlpha: 0.42 },
+  'abyss-contrast': { id: 'abyss-contrast', label: '深渊纯黑高对比', defaultAlpha: 0.92 },
+  'parchment-gold': { id: 'parchment-gold', label: '古卷暗金羊皮', defaultAlpha: 0.78 },
+  'cyber-grid': { id: 'cyber-grid', label: '赛博霓虹网格', defaultAlpha: 0.72 },
+};
+
+export const DEFAULT_UI_APPEARANCE = Object.freeze({
+  fontSize: 13,
+  fontFamily: 'system-sans',
+  density: 'compact',
+  theme: 'starfield-glass',
+  cardAlpha: 0.68,
+  backdropBlur: true,
+});
+
+export function normalizeUiAppearance(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const theme = UI_THEME_PRESETS[src.theme] ? src.theme : 'starfield-glass';
+  return {
+    fontSize: toClampedInt(src.fontSize, 13, 11, 20),
+    fontFamily: UI_FONT_PRESETS[src.fontFamily] ? src.fontFamily : 'system-sans',
+    density: UI_DENSITY_PRESETS[src.density] ? src.density : 'compact',
+    theme,
+    cardAlpha: toClampedFloat(src.cardAlpha, UI_THEME_PRESETS[theme].defaultAlpha, 0.3, 0.98),
+    backdropBlur: typeof src.backdropBlur === 'boolean' ? src.backdropBlur : true,
+  };
+}
 
 export const DEFAULT_DIRECTOR_CONFIG = Object.freeze({
   turn: 0,
@@ -628,6 +903,8 @@ export const DEFAULT_DIRECTOR_CONFIG = Object.freeze({
       dilemma: 15,
       comic: 10,
       omen: 10,
+      squad_split: 12,
+      faction_schism: 10,
     }),
     lastEvent: null,
     history: Object.freeze([]),
@@ -701,6 +978,40 @@ export const DEFAULT_DIRECTOR_CONFIG = Object.freeze({
   fogOfWar: Object.freeze({
     maskHiddenSecrets: true,
     maskExactAffinity: true,
+    trustGatedSheet: true,
+    trustThresholds: Object.freeze({
+      stats: 25,
+      items: 45,
+      abilities: 65,
+    }),
+  }),
+  durationMode: 'feature-4h',
+  duration: Object.freeze({
+    mode: 'feature-4h',
+    label: '🎬 3～5h 黄金单话剧场',
+    targetNodes: 5,
+    currentNode: 1,
+    chapterIndex: 1,
+    chapterTitle: '第一章',
+    completedChapters: 0,
+    sprintCompleted: false,
+    lastSettledAt: null,
+  }),
+  shopRules: DEFAULT_SHOP_RULES,
+  uiAppearance: DEFAULT_UI_APPEARANCE,
+  boardGameModules: Object.freeze({
+    werewolfExile: Object.freeze({ enabled: false }),
+    bloodOnClocktower: Object.freeze({ enabled: false }),
+    avalonSecretRoles: Object.freeze({ enabled: false }),
+    jubenshaClueSearch: Object.freeze({ enabled: false }),
+    sanguoshaCombat: Object.freeze({ enabled: false }),
+    cocSanity: Object.freeze({ enabled: false }),
+    dndTactical: Object.freeze({ enabled: false }),
+    deckbuilderRoguelike: Object.freeze({ enabled: false }),
+    monopolyTrading: Object.freeze({ enabled: false }),
+    texasHoldemGambit: Object.freeze({ enabled: false }),
+    unoChainReaction: Object.freeze({ enabled: false }),
+    catanResourceWar: Object.freeze({ enabled: false }),
   }),
 });
 
@@ -857,6 +1168,16 @@ export function normalizeDirectorConfig(raw) {
   const rawEcology = src.partyEcology || romSrc.partyEcology;
   const partyEcology = PARTY_ECOLOGY_MODES[rawEcology] ? rawEcology : 'pure-coop';
 
+  const durSrc = src.duration && typeof src.duration === 'object' ? src.duration : {};
+  const rawDurMode = src.durationMode || durSrc.mode;
+  const durMode = DURATION_MODES[rawDurMode] ? rawDurMode : 'feature-4h';
+  const durMeta = DURATION_MODES[durMode];
+  const defaultTargetNodes = durMeta.defaultTargetNodes;
+  const targetNodes = durMode === 'endless-chapters'
+    ? 0
+    : toClampedInt(durSrc.targetNodes, defaultTargetNodes, 2, 30);
+  const chapterIndex = toClampedInt(durSrc.chapterIndex, 1, 1, 9999);
+
   return {
     turn: toClampedInt(src.turn, 0, 0, 999999),
     presetId: toCleanStr(src.presetId, 'balanced', 40) || 'balanced',
@@ -943,7 +1264,40 @@ export function normalizeDirectorConfig(raw) {
     fogOfWar: {
       maskHiddenSecrets: typeof fogSrc.maskHiddenSecrets === 'boolean' ? fogSrc.maskHiddenSecrets : true,
       maskExactAffinity: typeof fogSrc.maskExactAffinity === 'boolean' ? fogSrc.maskExactAffinity : true,
+      trustGatedSheet: typeof fogSrc.trustGatedSheet === 'boolean' ? fogSrc.trustGatedSheet : true,
+      trustThresholds: {
+        stats: toClampedInt(fogSrc.trustThresholds && fogSrc.trustThresholds.stats, 25, 0, 100),
+        items: toClampedInt(fogSrc.trustThresholds && fogSrc.trustThresholds.items, 45, 0, 100),
+        abilities: toClampedInt(fogSrc.trustThresholds && fogSrc.trustThresholds.abilities, 65, 0, 100),
+      },
     },
+    durationMode: durMode,
+    duration: {
+      mode: durMode,
+      label: durMeta.label,
+      targetNodes,
+      currentNode: toClampedInt(durSrc.currentNode, 1, 1, 9999),
+      chapterIndex,
+      chapterTitle: toCleanStr(durSrc.chapterTitle, `第 ${chapterIndex} 章`, 80) || `第 ${chapterIndex} 章`,
+      completedChapters: toClampedInt(durSrc.completedChapters, 0, 0, 9999),
+      sprintCompleted: Boolean(durSrc.sprintCompleted),
+      lastSettledAt: typeof durSrc.lastSettledAt === 'string' ? durSrc.lastSettledAt : null,
+    },
+    shopRules: normalizeShopRules(src.shopRules),
+    uiAppearance: normalizeUiAppearance(src.uiAppearance),
+    boardGameModules: (() => {
+      const base = {};
+      for (const k of Object.keys(DEFAULT_DIRECTOR_CONFIG.boardGameModules)) {
+        const prev = src.boardGameModules && typeof src.boardGameModules[k] === 'object' ? src.boardGameModules[k] : null;
+        base[k] = prev ? { ...prev, enabled: Boolean(prev.enabled) } : { enabled: false };
+      }
+      if (src.boardGameModules && typeof src.boardGameModules === 'object') {
+        for (const [k, v] of Object.entries(src.boardGameModules)) {
+          if (!base[k] && v && typeof v === 'object') base[k] = { ...v, enabled: Boolean(v.enabled) };
+        }
+      }
+      return base;
+    })(),
   };
 }
 
@@ -971,10 +1325,29 @@ export function applyDirectorPreset(state, presetIdOrPatch) {
     }
     merged = deepMergeConfig(merged, presetIdOrPatch);
   }
-  if (merged.mortalityAndReturn && merged.mortalityAndReturn.resurrectionLaw && ! presetIdOrPatch?.resurrectionLaw) {
+  if (merged.mortalityAndReturn && merged.mortalityAndReturn.resurrectionLaw && !presetIdOrPatch?.resurrectionLaw) {
     merged.resurrectionLaw = merged.mortalityAndReturn.resurrectionLaw;
   } else if (merged.resurrectionLaw) {
     merged.mortalityAndReturn = { ...(merged.mortalityAndReturn || {}), resurrectionLaw: merged.resurrectionLaw };
+  }
+  if (presetIdOrPatch && typeof presetIdOrPatch === 'object') {
+    if (presetIdOrPatch.duration && presetIdOrPatch.duration.mode && !presetIdOrPatch.durationMode) {
+      merged.durationMode = presetIdOrPatch.duration.mode;
+      if (!presetIdOrPatch.duration.targetNodes && DURATION_MODES[merged.durationMode]) {
+        merged.duration = {
+          ...merged.duration,
+          targetNodes: DURATION_MODES[merged.durationMode].defaultTargetNodes,
+        };
+      }
+    } else if (presetIdOrPatch.durationMode && DURATION_MODES[presetIdOrPatch.durationMode]) {
+      merged.duration = {
+        ...(merged.duration || {}),
+        mode: presetIdOrPatch.durationMode,
+        ...(presetIdOrPatch.duration && presetIdOrPatch.duration.targetNodes !== undefined
+          ? {}
+          : { targetNodes: DURATION_MODES[presetIdOrPatch.durationMode].defaultTargetNodes }),
+      };
+    }
   }
   const normalized = normalizeDirectorConfig(merged);
   if (state && typeof state === 'object') {
@@ -984,6 +1357,9 @@ export function applyDirectorPreset(state, presetIdOrPatch) {
       delete state._pendingFateRerollBonus;
     }
     ensurePartyDossiers(state);
+    if (state.characterShops || state.shop) {
+      ensureCharacterShops(state);
+    }
   }
   return normalized;
 }
@@ -1356,15 +1732,87 @@ function getLifeBadge(lifeStatus, resurrectionLaw) {
 const SECRET_CATEGORIES = new Set(['identity', 'motive', 'romance', 'allegiance', 'past']);
 const FACTION_TYPES = new Set(['ally', 'neutral-recruitable', 'unrecruitable-rival', 'undercover-traitor', 'hostile']);
 
+export function extractActorTraitEffects(actor) {
+  const out = {
+    trustFloor: 0,
+    affinityFloor: -100,
+    bypassTrustLock: false,
+    immuneToBetrayal: false,
+    skipVerificationNeeded: false,
+    freeVerifyPerAct: false,
+    verifyBonus: 0,
+    antiVerifyDc: 0,
+    rollBonus: 0,
+    assistBonus: 0,
+    pokerSwaps: 0,
+    storyHooks: [],
+    traitNames: [],
+  };
+  if (!actor || typeof actor !== 'object') return out;
+
+  const mergeEff = (eff) => {
+    if (!eff || typeof eff !== 'object') return;
+    if (Number.isFinite(Number(eff.trustFloor))) out.trustFloor = Math.max(out.trustFloor, Math.trunc(Number(eff.trustFloor)));
+    if (Number.isFinite(Number(eff.affinityFloor))) out.affinityFloor = Math.max(out.affinityFloor, Math.trunc(Number(eff.affinityFloor)));
+    if (eff.bypassTrustLock === true) out.bypassTrustLock = true;
+    if (eff.immuneToBetrayal === true) out.immuneToBetrayal = true;
+    if (eff.skipVerificationNeeded === true) out.skipVerificationNeeded = true;
+    if (eff.freeVerifyPerAct === true) out.freeVerifyPerAct = true;
+    if (Number.isFinite(Number(eff.verifyBonus))) out.verifyBonus += Math.trunc(Number(eff.verifyBonus));
+    if (Number.isFinite(Number(eff.antiVerifyDc))) out.antiVerifyDc += Math.trunc(Number(eff.antiVerifyDc));
+    if (Number.isFinite(Number(eff.rollBonus))) out.rollBonus += Math.trunc(Number(eff.rollBonus));
+    if (Number.isFinite(Number(eff.assistBonus))) out.assistBonus += Math.trunc(Number(eff.assistBonus));
+    if (Number.isFinite(Number(eff.pokerSwaps))) out.pokerSwaps += Math.trunc(Number(eff.pokerSwaps));
+    if (Array.isArray(eff.storyHooks)) {
+      for (const h of eff.storyHooks) {
+        if (typeof h === 'string' && h.trim() && !out.storyHooks.includes(h.trim())) out.storyHooks.push(h.trim());
+      }
+    }
+  };
+
+  if (actor.traitEffects && typeof actor.traitEffects === 'object') {
+    mergeEff(actor.traitEffects);
+  }
+  if (Array.isArray(actor.traits)) {
+    for (const t of actor.traits) {
+      if (!t || typeof t !== 'object') continue;
+      if (typeof t.name === 'string' && t.name.trim()) out.traitNames.push(t.name.trim());
+      if (t.id === 'life-and-death-bond' || t.name === '生死相依') {
+        mergeEff({
+          trustFloor: 100,
+          affinityFloor: 85,
+          bypassTrustLock: true,
+          immuneToBetrayal: true,
+          skipVerificationNeeded: true,
+          assistBonus: 2,
+        });
+      } else if (t.id === 'mind-reader' || t.name === '读心术士') {
+        mergeEff({ freeVerifyPerAct: true, verifyBonus: 2 });
+      }
+      if (!actor.traitEffects && t.effects && typeof t.effects === 'object') {
+        mergeEff(t.effects);
+      }
+      if (typeof t.storyHook === 'string' && t.storyHook.trim() && !out.storyHooks.includes(t.storyHook.trim())) {
+        out.storyHooks.push(t.storyHook.trim());
+      }
+    }
+  }
+  return out;
+}
+
 export function normalizeCompanionDossier(member, rawCfg) {
   if (!member || typeof member !== 'object') return member;
   const cfg = rawCfg ? normalizeDirectorConfig(rawCfg) : DEFAULT_DIRECTOR_CONFIG;
   const romMode = cfg.romanceAndParty.romanceMode;
+  const traitFx = extractActorTraitEffects(member);
 
   // 1) Life status (story-armor never allows permanent 'dead')
   let lifeStatus = LIFE_STATUS_META[member.lifeStatus] ? member.lifeStatus : 'active';
   if (lifeStatus === 'dead' && RESURRECTION_LAWS[cfg.resurrectionLaw]?.preventLethalDeath) {
     lifeStatus = 'incapacitated';
+  }
+  if (lifeStatus === 'turned_hostile' && traitFx.immuneToBetrayal) {
+    lifeStatus = 'active';
   }
   member.lifeStatus = lifeStatus;
   member.lifeStatusLabel = getLifeBadge(lifeStatus, cfg.resurrectionLaw);
@@ -1373,7 +1821,7 @@ export function normalizeCompanionDossier(member, rawCfg) {
   member.publicRole = toCleanStr(member.publicRole || member.apparentIdentity || member.role, '同行伙伴', 60);
   member.apparentIdentity = member.publicRole;
 
-  if (cfg.partyEcology === 'pure-coop') {
+  if (cfg.partyEcology === 'pure-coop' || traitFx.immuneToBetrayal) {
     member.faction = 'ally';
     member.factionRevealed = true;
     member.recruitable = true;
@@ -1403,10 +1851,13 @@ export function normalizeCompanionDossier(member, rawCfg) {
       }));
   }
 
-  // 4) Relationship & Romance / Trust / Assist Dice / Memories
+  // 4) Relationship & Romance / Trust / Assist Dice / Memories (honoring trait floors!)
   const rawRel = member.relationship && typeof member.relationship === 'object' ? member.relationship : {};
-  const affinity = toClampedInt(rawRel.affinity, 20, -100, 100);
-  const trust = toClampedInt(rawRel.trust, 30, 0, 100);
+  let affinity = toClampedInt(rawRel.affinity, 20, -100, 100);
+  let trust = toClampedInt(rawRel.trust, 30, 0, 100);
+  if (traitFx.trustFloor > 0) trust = Math.max(trust, traitFx.trustFloor);
+  if (traitFx.affinityFloor > -100) affinity = Math.max(affinity, traitFx.affinityFloor);
+
   const explicitStage = ROMANCE_STAGES.includes(rawRel.stage) ? rawRel.stage : '';
   const stage = explicitStage || computeRomanceStage(affinity, trust, romMode, rawRel.stage);
   const memories = Array.isArray(rawRel.memories)
@@ -1420,7 +1871,14 @@ export function normalizeCompanionDossier(member, rawCfg) {
     assistBonus: 0,
     memories,
   };
-  member.relationship.assistBonus = getCompanionAssistBonus(member);
+  member.relationship.assistBonus = Math.min(5, getCompanionAssistBonus(member) + Math.max(0, traitFx.assistBonus));
+
+  if (traitFx.bypassTrustLock && traitFx.skipVerificationNeeded) {
+    member.bondPactBadge = '💞 生死相依 · 免验真无保留';
+    if (member.deception && member.deception.active) {
+      member.deception.active = false;
+    }
+  }
 
   return member;
 }
@@ -1493,6 +1951,7 @@ export function updateCompanionRelationship(state, actorQuery, patch = {}) {
   }
   normalizeCompanionDossier(actor, cfg);
   const rel = actor.relationship;
+  const prevStage = rel.stage;
 
   if (Number.isFinite(Number(patch.affinity))) {
     rel.affinity = clamp(Math.trunc(Number(patch.affinity)), -100, 100);
@@ -1522,6 +1981,11 @@ export function updateCompanionRelationship(state, actorQuery, patch = {}) {
   }
 
   rel.assistBonus = getCompanionAssistBonus(actor);
+
+  // 同伴感情阶段升温时，解锁该同伴专属商店的里程碑条件刷新！
+  if (rel.stage !== prevStage && state.characterShops) {
+    grantShopConditionRefresh(state, 'bond_stage_up', actor.id);
+  }
 
   // 当同伴感情阶段升至「心意相通」或「生死挚友」时，自动推高【羁绊专属结局】收敛度！
   if (rel.stage === '心意相通' || rel.stage === '生死挚友') {
@@ -1635,10 +2099,18 @@ export function transitionActorLifeStatus(state, actorQuery, targetStatus, optio
     // 轻松日常/喜剧免死法则下，永不真死，自动转为重伤晕厥或狼狈暂离
     finalStatus = options.preferExitOnKnockout === true ? 'mia_exited' : 'incapacitated';
   }
-  if (finalStatus === 'turned_hostile' && cfg.partyEcology === 'pure-coop' && !isPlayer) {
-    const err = new Error('当前队伍生态为【纯粹合作探求（pure-coop）】，禁止在队同伴叛变敌对！');
-    err.code = 'BETRAYAL_FORBIDDEN_IN_PURE_COOP';
-    throw err;
+  if (finalStatus === 'turned_hostile' && !isPlayer) {
+    const traitFx = extractActorTraitEffects(actor);
+    if (traitFx.immuneToBetrayal) {
+      const err = new Error(`「${actor.name}」持有【生死相依/免背叛】词条，免疫任何叛变与敌对转化！`);
+      err.code = 'IMMUNE_TO_BETRAYAL_BY_TRAIT';
+      throw err;
+    }
+    if (cfg.partyEcology === 'pure-coop') {
+      const err = new Error('当前队伍生态为【纯粹合作探求（pure-coop）】，禁止在队同伴叛变敌对！');
+      err.code = 'BETRAYAL_FORBIDDEN_IN_PURE_COOP';
+      throw err;
+    }
   }
 
   actor.lifeStatus = finalStatus;
@@ -1721,13 +2193,143 @@ function describeMaskedAttitude(affinity = 20, trust = 30, stage = '初识', fac
   return { attitudeTag, trustTag, stanceTag, stageHint: stage };
 }
 
+function describeVitalQualitative(actor) {
+  if (!actor || typeof actor !== 'object') return '状态未知';
+  if (actor.lifeStatus === 'dead') return '已无生息';
+  if (actor.lifeStatus === 'incapacitated') return '重伤垂危';
+  if (actor.lifeStatus === 'mia_exited') return '行踪不明';
+  let ratio = 1;
+  if (typeof actor.hp === 'number' && typeof actor.maxHp === 'number' && actor.maxHp > 0) {
+    ratio = actor.hp / actor.maxHp;
+  } else if (Array.isArray(actor.customStats) && actor.customStats.length > 0) {
+    const hpBar = actor.customStats.find((s) => s && s.hp) || actor.customStats[0];
+    if (hpBar && Number(hpBar.max) > 0) ratio = Number(hpBar.value) / Number(hpBar.max);
+  }
+  if (ratio >= 0.85) return '气息平稳 · 精神饱满';
+  if (ratio >= 0.5) return '略有消耗 · 仍具战力';
+  if (ratio >= 0.25) return '带伤微喘 · 状态吃紧';
+  return '伤势沉重 · 摇摇欲坠';
+}
+
 function maskActorDossier(actor, cfg) {
   const copy = JSON.parse(JSON.stringify(actor));
   const maskSecrets = cfg.fogOfWar.maskHiddenSecrets;
   const maskNums = cfg.fogOfWar.maskExactAffinity;
-  const factionMasked = cfg.partyEcology !== 'pure-coop' && copy.factionRevealed !== true;
+  const trustGated = cfg.fogOfWar.trustGatedSheet !== false;
+  const thresholds = cfg.fogOfWar.trustThresholds || { stats: 25, items: 45, abilities: 65 };
 
-  if (maskSecrets && Array.isArray(copy.hiddenSecrets)) {
+  const rawTrust = Number(copy.relationship && copy.relationship.trust) || 0;
+  const traitFx = extractActorTraitEffects(copy);
+  const rawDeception = copy.deception && typeof copy.deception === 'object' ? copy.deception : null;
+  const exposed = (rawDeception && rawDeception.exposedAspects && typeof rawDeception.exposedAspects === 'object')
+    ? rawDeception.exposedAspects
+    : {};
+  const verified = (copy.verifiedAspects && typeof copy.verifiedAspects === 'object')
+    ? copy.verifiedAspects
+    : {};
+
+  // 严防泄露：无论如何，前端玩家投影永远不包含原始 deception 对象！
+  delete copy.deception;
+
+  // 狼人杀隐藏职业底牌在未公开前也受战争迷雾保护
+  if (maskSecrets && copy.socialRole && typeof copy.socialRole === 'object' && !copy.socialRole.revealed && !traitFx.bypassTrustLock) {
+    copy.socialRole = {
+      assigned: true,
+      revealed: false,
+      maskedLabel: '🐺 未知隐藏身份牌（需技能验真或决斗亮牌）',
+    };
+  }
+
+  const bypassAll = Boolean(traitFx.bypassTrustLock);
+  const statsUnlocked = bypassAll || !trustGated || rawTrust >= thresholds.stats || Boolean(exposed.stats) || Boolean(verified.stats);
+  const itemsUnlocked = bypassAll || !trustGated || rawTrust >= thresholds.items || Boolean(exposed.items) || Boolean(verified.items);
+  const abilitiesUnlocked = bypassAll || !trustGated || rawTrust >= thresholds.abilities || Boolean(exposed.stats) || Boolean(verified.stats);
+
+  copy.sheetLockState = {
+    trustGated,
+    bypassedByTrait: bypassAll,
+    skipVerificationNeeded: Boolean(traitFx.skipVerificationNeeded),
+    bondPactBadge: bypassAll && traitFx.skipVerificationNeeded ? '💞 生死相依 · 免验真无保留' : (copy.bondPactBadge || ''),
+    statsLocked: !statsUnlocked,
+    itemsLocked: !itemsUnlocked,
+    abilitiesLocked: !abilitiesUnlocked,
+    requiredTrust: { ...thresholds },
+    exposedAspects: {
+      items: Boolean(exposed.items),
+      stats: Boolean(exposed.stats),
+      allegiance: Boolean(exposed.allegiance),
+    },
+    verifiedAspects: {
+      items: Boolean(verified.items),
+      stats: Boolean(verified.stats),
+      allegiance: Boolean(verified.allegiance),
+    },
+  };
+
+  // 若存在未识破的欺骗伪装（且未被免验真词条豁免），无缝替换为伪造外观，绝不露出丝毫破绽标记！
+  const deceptionActive = Boolean(rawDeception && rawDeception.active && !bypassAll);
+  if (deceptionActive) {
+    if (rawDeception.fakeRole && !exposed.allegiance) {
+      copy.publicRole = rawDeception.fakeRole;
+      copy.apparentIdentity = rawDeception.fakeRole;
+      copy.role = rawDeception.fakeRole;
+    }
+    if (statsUnlocked && !exposed.stats) {
+      if (rawDeception.fakeAttributes && typeof rawDeception.fakeAttributes === 'object') {
+        copy.attributes = { ...rawDeception.fakeAttributes };
+      }
+      if (Number.isFinite(Number(rawDeception.fakeHp))) copy.hp = Number(rawDeception.fakeHp);
+      if (Number.isFinite(Number(rawDeception.fakeMaxHp))) copy.maxHp = Number(rawDeception.fakeMaxHp);
+      if (abilitiesUnlocked && Array.isArray(rawDeception.fakeAbilities)) {
+        copy.abilities = JSON.parse(JSON.stringify(rawDeception.fakeAbilities));
+      }
+    }
+    if (itemsUnlocked && !exposed.items) {
+      const hiddenSet = new Set(Array.isArray(rawDeception.hiddenItems) ? rawDeception.hiddenItems.map(String) : []);
+      const baseItems = Array.isArray(copy.items) ? copy.items.filter((it) => !hiddenSet.has(String(it))) : [];
+      const planted = Array.isArray(rawDeception.plantedFakeItems) ? rawDeception.plantedFakeItems.map(String) : [];
+      copy.items = Array.from(new Set([...baseItems, ...planted]));
+    }
+    if (exposed.items && Array.isArray(rawDeception.hiddenItems) && rawDeception.hiddenItems.length > 0) {
+      copy.discoveredContraband = rawDeception.hiddenItems.slice();
+    }
+  }
+
+  // 信赖度门控遮罩（未解锁前隐去具体数值、道具与隐藏招式）
+  if (!statsUnlocked) {
+    copy.vitalHint = describeVitalQualitative(actor);
+    if (copy.attributes && typeof copy.attributes === 'object') {
+      const maskedAttrs = {};
+      for (const k of Object.keys(copy.attributes)) maskedAttrs[k] = '??';
+      copy.attributes = maskedAttrs;
+    }
+    if (copy.hp !== undefined) copy.hp = null;
+    if (copy.maxHp !== undefined) copy.maxHp = null;
+    if (copy.qi !== undefined) copy.qi = null;
+    if (copy.maxQi !== undefined) copy.maxQi = null;
+    if (Array.isArray(copy.customStats)) {
+      copy.customStats = copy.customStats.map((s) => ({
+        ...s,
+        value: '??',
+        max: '??',
+        qualitative: describeVitalQualitative(actor),
+      }));
+    }
+  }
+  if (!itemsUnlocked) {
+    copy.items = [`🔒 需信赖度 ≥ ${thresholds.items} 或【🔍 技能验真】解锁随身物品`];
+  }
+  if (!abilitiesUnlocked) {
+    copy.abilities = [{
+      id: 'locked-ability',
+      name: '🔒 未公开底牌招式',
+      desc: `需信赖度 ≥ ${thresholds.abilities} 或【🔍 技能验真】解锁`,
+    }];
+  }
+
+  const factionMasked = cfg.partyEcology !== 'pure-coop' && copy.factionRevealed !== true && !exposed.allegiance && !bypassAll;
+
+  if (maskSecrets && Array.isArray(copy.hiddenSecrets) && !bypassAll) {
     copy.hiddenSecrets = copy.hiddenSecrets.map((s) => {
       if (s && s.revealed === true) return s;
       return {
@@ -1765,7 +2367,7 @@ function maskActorDossier(actor, cfg) {
     copy.relationship.attitudeTag = obs.attitudeTag;
     copy.relationship.trustTag = obs.trustTag;
     copy.relationship.stanceTag = obs.stanceTag;
-    if (maskNums) {
+    if (maskNums && !bypassAll) {
       copy.relationship.affinity = null;
       copy.relationship.trust = null;
       copy.relationship.numericMasked = true;
@@ -1858,6 +2460,18 @@ export function advanceTurnCounters(state, options = {}) {
 
   state.directorConfig = cfg;
 
+  // 推进全员专属商店的回合冷却计数，必要时推进游戏内天数
+  if (step > 0 && state.characterShops && typeof state.characterShops === 'object') {
+    for (const cShop of Object.values(state.characterShops)) {
+      if (cShop && typeof cShop === 'object') {
+        cShop.turnsSinceRefresh = (Number(cShop.turnsSinceRefresh) || 0) + step;
+      }
+    }
+  }
+  if (Number(options.daysDelta) > 0) {
+    advanceWorldDay(state, Number(options.daysDelta));
+  }
+
   const eventDue = cfg.events.enabled
     && cfg.events.turnsSinceLastEvent >= cfg.events.frequencyTurns
     && (cfg.events.turnsSinceLastEvent - cfg.events.lastCheckedAtTurns) >= cfg.events.frequencyTurns;
@@ -1901,11 +2515,49 @@ export function advanceBossClock(state, deltaOrOptions = 1) {
   }
 
   state.directorConfig = cfg;
+  if (phaseAdvanced && state.characterShops) {
+    grantShopConditionRefresh(state, 'boss_phase', 'all');
+  }
   return {
     boss,
     phaseAdvanced,
     doomReachedMax: boss.doomClock.value >= boss.doomClock.max,
   };
+}
+
+export function registerCustomEvent(state, spec = {}) {
+  if (!state || typeof state !== 'object') {
+    throw new Error('state 必须是合法存档对象。');
+  }
+  const title = toCleanStr(spec.title, '', 100);
+  const hook = toCleanStr(spec.hook || spec.description, '', 400);
+  if (!title || !hook) {
+    const err = new Error('registerCustomEvent 需要非空的 title 与 hook。');
+    err.code = 'INVALID_CUSTOM_EVENT';
+    throw err;
+  }
+  const category = EVENT_CATEGORIES[spec.category] ? spec.category : 'twist';
+  const catMeta = EVENT_CATEGORIES[category];
+  if (!Array.isArray(state.customEventPool)) state.customEventPool = [];
+  const entry = {
+    id: toCleanStr(spec.id, makeRollUid('cevt'), 50),
+    seedId: toCleanStr(spec.seedId || spec.id, makeRollUid('cseed'), 50),
+    category,
+    categoryLabel: catMeta.label,
+    title,
+    hook,
+    suggestedImpact: toCleanStr(spec.suggestedImpact, '结合当前剧情自由展开结算或发起关键检定。', 300),
+    weight: toClampedInt(spec.weight, 3, 1, 10),
+    oneShot: spec.oneShot !== false,
+    used: false,
+    custom: true,
+    createdAt: nowIso(),
+  };
+  state.customEventPool.push(entry);
+  if (state.customEventPool.length > 80) {
+    state.customEventPool = state.customEventPool.slice(-80);
+  }
+  return { event: entry, customPoolSize: state.customEventPool.length };
 }
 
 export function rollRandomEventIfDue(state, optionsOrRng, maybeRng) {
@@ -2031,8 +2683,9 @@ export function rollRandomEventIfDue(state, optionsOrRng, maybeRng) {
       chosenCategory = catKeys[Math.floor(safeRandom(rng) * catKeys.length)];
     } else {
       let threshold = safeRandom(rng) * totalWeight;
-      chosenCategory = weightedCats[weightedCats.length - 1].key;
+      chosenCategory = weightedCats.find((c) => c.weight > 0)?.key || weightedCats[weightedCats.length - 1].key;
       for (const item of weightedCats) {
+        if (item.weight <= 0) continue;
         threshold -= item.weight;
         if (threshold <= 0) {
           chosenCategory = item.key;
@@ -2043,20 +2696,34 @@ export function rollRandomEventIfDue(state, optionsOrRng, maybeRng) {
   }
 
   const recentSeedIds = new Set((cfg.events.history || []).slice(-6).map((e) => e.seedId));
-  const pool = EVENT_SEEDS.filter((s) => s.category === chosenCategory);
-  const freshPool = pool.filter((s) => !recentSeedIds.has(s.id));
+  const customCandidates = Array.isArray(state.customEventPool)
+    ? state.customEventPool.filter((ce) => ce && ce.category === chosenCategory && !(ce.oneShot && ce.used))
+    : [];
+  const builtInPool = EVENT_SEEDS.filter((s) => s.category === chosenCategory);
+  // 优先提高 AI 动态注册的剧情定制事件出现权重，确保伏笔及时引爆！
+  const expandedCustom = [];
+  for (const ce of customCandidates) {
+    const reps = clamp(Math.trunc(Number(ce.weight) || 3), 1, 8);
+    for (let k = 0; k < reps; k += 1) expandedCustom.push(ce);
+  }
+  const pool = [...expandedCustom, ...builtInPool];
+  const freshPool = pool.filter((s) => !recentSeedIds.has(s.seedId || s.id));
   const activePool = freshPool.length > 0 ? freshPool : pool;
   const seed = activePool[Math.floor(safeRandom(rng) * activePool.length)] || EVENT_SEEDS[0];
+  if (seed && seed.custom && seed.oneShot) {
+    seed.used = true;
+  }
   const catMeta = EVENT_CATEGORIES[seed.category] || EVENT_CATEGORIES.opportunity;
 
   const triggeredEvent = {
     id: makeRollUid('evt', rng),
-    seedId: seed.id,
+    seedId: seed.seedId || seed.id,
     category: seed.category,
     categoryLabel: catMeta.label,
     title: seed.title,
     hook: seed.hook,
     suggestedImpact: seed.suggestedImpact,
+    custom: Boolean(seed.custom),
     turn: cfg.turn,
     pityTriggered: !force && pityActive,
     time: nowIso(),
@@ -2224,6 +2891,9 @@ export function createPendingRoll(state, spec = {}) {
       ? '1d100'
       : (diceSystem === 'pool-d6' ? `${Math.max(2, 3 + skillLevel)}d6` : '1d20'));
 
+  const checkPhase = CHECK_PHASES[spec.checkPhase] ? spec.checkPhase : 'pre_action';
+  const checkMethod = CHECK_METHODS[spec.checkMethod] ? spec.checkMethod : 'dice';
+
   const pending = {
     id: typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : makeRollUid('proll'),
     status: 'pending',
@@ -2231,6 +2901,12 @@ export function createPendingRoll(state, spec = {}) {
     turn: cfg.turn,
     actor,
     label,
+    checkPhase,
+    checkPhaseLabel: CHECK_PHASES[checkPhase].label,
+    checkMethod,
+    checkMethodLabel: CHECK_METHODS[checkMethod].label,
+    handSize: spec.handSize === 3 ? 3 : 5,
+    opponentDifficulty: ['easy', 'normal', 'hard', 'boss'].includes(spec.opponentDifficulty) ? spec.opponentDifficulty : 'normal',
     diceSystem,
     expression: typeof spec.expression === 'string' && spec.expression.trim() ? spec.expression.trim() : defaultExpr,
     mode,
@@ -2415,6 +3091,121 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
   }
 
   const diceSystem = DICE_SYSTEMS[input.diceSystem] ? input.diceSystem : (pending.diceSystem || cfg.rollConfig.diceSystem);
+  const checkPhase = CHECK_PHASES[input.checkPhase] ? input.checkPhase : (pending.checkPhase || 'pre_action');
+  const checkMethod = CHECK_METHODS[input.checkMethod] ? input.checkMethod : (pending.checkMethod || 'dice');
+  const playerTraitFx = extractActorTraitEffects(state.player);
+  const traitRollBonus = Number(playerTraitFx.rollBonus) || 0;
+
+  // 若选择「🃏 扑克比手牌检定 (poker_duel)」，直接与对手/庄家展开 54 张实牌手牌牌型对决！
+  if (checkMethod === 'poker_duel') {
+    const handSize = (input.handSize === 3 || pending.handSize === 3) ? 3 : 5;
+    const deck = buildStandard54PokerDeck();
+    for (let i = deck.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(safeRandom(rng) * (i + 1));
+      const tmp = deck[i];
+      deck[i] = deck[j];
+      deck[j] = tmp;
+    }
+    const playerHand = deck.splice(0, handSize);
+    const opponentHand = deck.splice(0, handSize);
+
+    // 支持天选赌徒词条或能力卡换牌 (swapIndices)
+    const maxSwaps = Math.max(0, playerTraitFx.pokerSwaps + (stagedCards.length > 0 ? 1 : 0));
+    const swapIdxList = Array.isArray(input.swapIndices)
+      ? Array.from(new Set(input.swapIndices.map((x) => Math.trunc(Number(x))).filter((i) => i >= 0 && i < handSize))).slice(0, Math.max(1, maxSwaps))
+      : [];
+    const swappedCards = [];
+    for (const idx of swapIdxList) {
+      const replacement = deck.pop();
+      if (replacement) {
+        swappedCards.push({ index: idx, out: playerHand[idx].label, in: replacement.label });
+        playerHand[idx] = replacement;
+      }
+    }
+
+    const POKER_TIER_ORDER = {
+      'high-card': 1,
+      'one-pair': 2,
+      'two-pair': 3,
+      'three-of-a-kind': 4,
+      straight: 5,
+      flush: 6,
+      'joker-wild': 6,
+      'full-house': 7,
+      'four-of-a-kind': 8,
+      'straight-flush': 9,
+      'double-joker': 10,
+    };
+    const pEval = evaluatePokerHand(playerHand);
+    const oEval = evaluatePokerHand(opponentHand);
+    const pTier = POKER_TIER_ORDER[pEval.comboKey] || 1;
+    const oTier = POKER_TIER_ORDER[oEval.comboKey] || 1;
+    const pHigh = Math.max(...playerHand.map((c) => c.value || 0));
+    const oHigh = Math.max(...opponentHand.map((c) => c.value || 0));
+    const diffBoost = Math.floor((totalModifier + traitRollBonus) / 4);
+    const oppDiffPenalty = input.opponentDifficulty === 'boss' ? 2 : (input.opponentDifficulty === 'hard' ? 1 : 0);
+    const pScore = pTier * 20 + pHigh + diffBoost * 10;
+    const oScore = oTier * 20 + oHigh + oppDiffPenalty * 10;
+
+    let outcomeTier = 'fail';
+    if (pTier >= 8 || pScore >= oScore + 35) outcomeTier = 'crit-success';
+    else if (pScore > oScore) outcomeTier = 'success';
+    else if (Math.abs(pScore - oScore) <= 6 || preventFailConsequence) outcomeTier = 'partial';
+    else if (oScore >= pScore + 40) outcomeTier = 'crit-fail';
+    else outcomeTier = 'fail';
+
+    const isSuccess = outcomeTier === 'crit-success' || outcomeTier === 'success' || outcomeTier === 'partial';
+    const outcomeLabel = OUTCOME_LABELS[outcomeTier];
+    const formulaText = `🃏 扑克比手牌（${CHECK_PHASES[checkPhase].label}）：我方 [${playerHand.map((c) => c.label).join(' ')}]（${pEval.comboLabel}） vs 对手 [${opponentHand.map((c) => c.label).join(' ')}]（${oEval.comboLabel}）→ 【${outcomeLabel}】`;
+
+    if (!Array.isArray(state.rolls)) state.rolls = [];
+    const seq = getNextRollSeq(state.rolls);
+    const entryId = `roll-${String(seq).padStart(3, '0')}`;
+    const duelResult = {
+      id: entryId,
+      seq,
+      pendingId: pending.id,
+      actor: pending.actor,
+      label: pending.label,
+      checkPhase,
+      checkPhaseLabel: CHECK_PHASES[checkPhase].label,
+      checkMethod: 'poker_duel',
+      diceSystem: 'poker_duel',
+      expression: `${handSize}-card poker duel`,
+      mode: effectiveMode,
+      diceFaces: playerHand.map((c) => c.label),
+      playerHand,
+      opponentHand,
+      playerRank: pEval,
+      opponentRank: oEval,
+      swappedCards,
+      total: pScore,
+      dc: oScore,
+      success: isSuccess,
+      outcomeTier,
+      outcomeLabel,
+      breakdown: [
+        { label: `我方手牌 (${pEval.comboLabel})`, value: pScore, display: playerHand.map((c) => c.label).join(' ') },
+        { label: `对手手牌 (${oEval.comboLabel})`, value: oScore, display: opponentHand.map((c) => c.label).join(' ') },
+      ],
+      detail: formulaText,
+      formulaText,
+      rerolledWithFate: isReroll,
+      fateRerollsRemaining: cfg.rollConfig.fateRerolls.current,
+      followupPrompt: `【玩家亲手扑克比手牌结果｜${CHECK_PHASES[checkPhase].label}】${pending.actor} 进行「${pending.label}」扑克对决：${formulaText}。请严格依据此【${outcomeLabel}】结果继续推进剧场演出！`,
+      time: nowIso(),
+      _rollContext: { ...pending, checkPhase, checkMethod: 'poker_duel', assistActorId: assistQuery, stagedCards, consumedTempBuff: tempBuff },
+    };
+    const pub = { ...duelResult };
+    delete pub._rollContext;
+    state.rolls.push(pub);
+    state.lastManualRoll = duelResult;
+    state.pendingRoll = null;
+    cfg.rollConfig.turnsSinceLastRoll = 0;
+    return duelResult;
+  }
+
+  const effectiveTotalMod = totalModifier + traitRollBonus;
   const baseDc = Number.isFinite(Number(input.dc))
     ? normalizeDcForSystem(input.dc, cfg, diceSystem, attributeBonus + skillBonus)
     : pending.dc;
@@ -2448,7 +3239,7 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
       rawNatural = d1 + d2;
       diceStepLabel = `骰面 2d6 [${d1}, ${d2}]`;
     }
-    total = rawNatural + totalModifier;
+    total = rawNatural + effectiveTotalMod;
     const partialFloor = effectiveDc - 3;
     if (rawNatural === 12 || total >= effectiveDc + 3) outcomeTier = 'crit-success';
     else if (rawNatural === 2) outcomeTier = 'crit-fail';
@@ -2468,7 +3259,7 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
       rawNatural = r1;
       diceStepLabel = '骰面 1d100';
     }
-    const targetPct = clamp(baseDc + totalModifier * 5 - (cardDcDelta + tempDcDelta) * 5, 5, 98);
+    const targetPct = clamp(baseDc + effectiveTotalMod * 5 - (cardDcDelta + tempDcDelta) * 5, 5, 98);
     total = rawNatural;
     if (rawNatural <= Math.max(5, Math.floor(targetPct / 5))) outcomeTier = 'crit-success';
     else if (rawNatural >= 96) outcomeTier = 'crit-fail';
@@ -2479,7 +3270,7 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
     const parsed = parseExpressionHint(pending.expression);
     const basePool = parsed.diceSides === 6 && parsed.diceCount ? parsed.diceCount : 3;
     const poolSize = clamp(
-      basePool + Math.max(0, totalModifier) + (effectiveMode === 'advantage' ? 1 : (effectiveMode === 'disadvantage' ? -1 : 0)),
+      basePool + Math.max(0, effectiveTotalMod) + (effectiveMode === 'advantage' ? 1 : (effectiveMode === 'disadvantage' ? -1 : 0)),
       1,
       18,
     );
@@ -2507,7 +3298,7 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
       rawNatural = a;
       diceStepLabel = '骰面 1d20';
     }
-    total = rawNatural + totalModifier;
+    total = rawNatural + effectiveTotalMod;
     if (rawNatural >= effectiveCritSuccess) outcomeTier = 'crit-success';
     else if (rawNatural <= effectiveCritFail) outcomeTier = 'crit-fail';
     else if (total >= effectiveDc) outcomeTier = 'success';
@@ -2582,6 +3373,13 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
       display: formatSigned(bossWeaknessBonus),
     });
   }
+  if (traitRollBonus !== 0) {
+    breakdown.push({
+      label: '角色初始词条加成',
+      value: traitRollBonus,
+      display: formatSigned(traitRollBonus),
+    });
+  }
   if (customModifier !== 0) {
     breakdown.push({
       label: '临时情境修正',
@@ -2625,6 +3423,9 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
     pendingId: pending.id,
     actor: pending.actor,
     label: pending.label,
+    checkPhase,
+    checkPhaseLabel: CHECK_PHASES[checkPhase].label,
+    checkMethod,
     diceSystem,
     expression: pending.expression,
     mode: effectiveMode,
@@ -2639,7 +3440,7 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
     assistPartnerName,
     assistBonus,
     itemAndCardBonus,
-    totalModifier,
+    totalModifier: effectiveTotalMod,
     total,
     dc: effectiveDc,
     baseDc,
@@ -2684,7 +3485,855 @@ export function resolveManualRoll(state, input = {}, rng = defaultRng) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 9. 动态全景导演 System Prompt 编译器 (compileDirectorSystemPrompt)            */
+/* 9. 突发分队编组 (squadTopology)、伪装欺骗 (deception) 与主动技能验真         */
+/* -------------------------------------------------------------------------- */
+
+export function ensureSquadTopology(state) {
+  if (!state || typeof state !== 'object') throw new Error('state 必须是合法存档对象。');
+  const pcId = (state.player && state.player.id) || 'pc';
+  const activeMembers = [
+    pcId,
+    ...(Array.isArray(state.party)
+      ? state.party.filter((m) => m && m.lifeStatus !== 'dead' && m.lifeStatus !== 'turned_hostile').map((m) => m.id)
+      : []),
+  ];
+  if (!state.squadTopology || typeof state.squadTopology !== 'object' || !Array.isArray(state.squadTopology.groups) || state.squadTopology.groups.length === 0) {
+    state.squadTopology = {
+      mode: 'united',
+      updatedAt: nowIso(),
+      reason: '全员同行汇合',
+      groups: [{
+        id: 'squad-main',
+        name: '主力同行小队',
+        location: (state.scene && state.scene.title) || '当前场景',
+        objective: (state.scene && state.scene.goal) || '共同推进当前调查与冒险',
+        alignment: 'ally',
+        memberIds: Array.from(new Set(activeMembers)),
+        isPlayerGroup: true,
+      }],
+    };
+  }
+  return state.squadTopology;
+}
+
+export function applySquadSplit(state, spec = {}) {
+  ensurePartyDossiers(state);
+  const topo = ensureSquadTopology(state);
+  const pcId = (state.player && state.player.id) || 'pc';
+  const subAction = toCleanStr(spec.subAction || spec.mode, 'split', 30);
+  const reason = toCleanStr(spec.reason, '', 240);
+
+  if (subAction === 'reunite' || subAction === 'united') {
+    const allIds = [
+      pcId,
+      ...(Array.isArray(state.party)
+        ? state.party.filter((m) => m && m.lifeStatus === 'active' && m.faction !== 'hostile').map((m) => m.id)
+        : []),
+    ];
+    state.squadTopology = {
+      mode: 'united',
+      updatedAt: nowIso(),
+      reason: reason || '各路分队成功重新汇合',
+      groups: [{
+        id: 'squad-main',
+        name: '全员汇合小队',
+        location: toCleanStr(spec.location, (state.scene && state.scene.title) || '汇合点', 80),
+        objective: toCleanStr(spec.objective, (state.scene && state.scene.goal) || '齐心推进主线', 200),
+        alignment: 'ally',
+        memberIds: Array.from(new Set(allIds)),
+        isPlayerGroup: true,
+      }],
+    };
+    return { squadTopology: state.squadTopology, summary: `队伍已重新汇合（${allIds.length} 人同行）。` };
+  }
+
+  if (subAction === 'move_member') {
+    const memberId = toCleanStr(spec.memberId || spec.actorId, '', 60);
+    const targetGroupId = toCleanStr(spec.targetGroupId, '', 60);
+    if (!memberId || !targetGroupId) {
+      throw new Error('move_member 需要指定 memberId 与 targetGroupId。');
+    }
+    for (const g of topo.groups) {
+      g.memberIds = (g.memberIds || []).filter((id) => id !== memberId);
+    }
+    let dest = topo.groups.find((g) => g.id === targetGroupId);
+    if (!dest) {
+      dest = {
+        id: targetGroupId,
+        name: toCleanStr(spec.targetGroupName, `编组 ${targetGroupId}`, 60),
+        location: toCleanStr(spec.location, '未知区域', 80),
+        objective: toCleanStr(spec.objective, '分头行动', 200),
+        alignment: ['ally', 'rival', 'hostile', 'neutral'].includes(spec.alignment) ? spec.alignment : 'ally',
+        memberIds: [],
+        isPlayerGroup: memberId === pcId,
+      };
+      topo.groups.push(dest);
+    }
+    dest.memberIds.push(memberId);
+    topo.groups = topo.groups.filter((g) => g.memberIds.length > 0);
+    for (const g of topo.groups) g.isPlayerGroup = g.memberIds.includes(pcId);
+    topo.mode = topo.groups.length <= 1 ? 'united' : (topo.groups.some((g) => g.alignment === 'hostile' || g.alignment === 'rival') ? 'faction-standoff' : 'split-squads');
+    topo.updatedAt = nowIso();
+    if (reason) topo.reason = reason;
+    return { squadTopology: topo, summary: `已将成员 ${memberId} 调入编组「${dest.name}」。` };
+  }
+
+  const isStandoff = subAction === 'faction_standoff' || subAction === 'faction-standoff';
+  const rawGroups = Array.isArray(spec.groups) && spec.groups.length > 0 ? spec.groups : null;
+  let groups;
+
+  if (rawGroups) {
+    groups = rawGroups.slice(0, 6).map((g, idx) => {
+      const mIds = Array.isArray(g.memberIds) ? g.memberIds.map(String).filter(Boolean) : [];
+      return {
+        id: toCleanStr(g.id, `squad-${idx + 1}`, 40),
+        name: toCleanStr(g.name, isStandoff ? `阵营 ${idx + 1}` : `分队 ${idx + 1}`, 60),
+        location: toCleanStr(g.location, (state.scene && state.scene.title) || '隔离区域', 80),
+        objective: toCleanStr(g.objective, isStandoff ? '争夺主导权或阵营目标' : '各自突破隔离险境', 200),
+        alignment: ['ally', 'rival', 'hostile', 'neutral'].includes(g.alignment)
+          ? g.alignment
+          : (isStandoff && !mIds.includes(pcId) ? 'rival' : 'ally'),
+        memberIds: Array.from(new Set(mIds)),
+        isPlayerGroup: typeof g.isPlayerGroup === 'boolean' ? g.isPlayerGroup : mIds.includes(pcId),
+      };
+    });
+  } else {
+    const allIds = [
+      pcId,
+      ...(Array.isArray(state.party) ? state.party.filter((m) => m && m.lifeStatus === 'active').map((m) => m.id) : []),
+    ];
+    const mid = Math.max(1, Math.ceil(allIds.length / 2));
+    groups = [
+      {
+        id: 'squad-alpha',
+        name: isStandoff ? '主角方阵营' : '前锋分队 A',
+        location: toCleanStr(spec.locationA, '主通道内侧', 80),
+        objective: isStandoff ? '守住己方底线并化解冲突' : '正面破局并寻找汇合开关',
+        alignment: 'ally',
+        memberIds: allIds.slice(0, mid),
+        isPlayerGroup: true,
+      },
+      {
+        id: 'squad-beta',
+        name: isStandoff ? '对峙方阵营' : '隔离分队 B',
+        location: toCleanStr(spec.locationB, '侧翼隔离区', 80),
+        objective: isStandoff ? '坚持截然不同的利益立场' : '从外侧接应或寻找绕行密道',
+        alignment: isStandoff ? 'rival' : 'ally',
+        memberIds: allIds.slice(mid),
+        isPlayerGroup: false,
+      },
+    ].filter((g) => g.memberIds.length > 0);
+  }
+
+  state.squadTopology = {
+    mode: isStandoff ? 'faction-standoff' : 'split-squads',
+    updatedAt: nowIso(),
+    reason: reason || (isStandoff ? '突发利益冲突引发阵营对峙' : '突发变故导致队伍拆分行动'),
+    groups,
+  };
+  return {
+    squadTopology: state.squadTopology,
+    summary: `${isStandoff ? '⚠️ 阵营撕裂对峙' : '📍 队伍突发分队'}（共 ${groups.length} 组）：${groups.map((g) => `${g.name}[${g.memberIds.join(',')}]`).join(' ｜ ')}`,
+  };
+}
+
+export function applyCompanionDeception(state, spec = {}) {
+  ensurePartyDossiers(state);
+  const cfg = state.directorConfig;
+  const { actor, isPlayer } = findDossierActor(state, spec.actor || spec.actorId || spec.name);
+  if (isPlayer) {
+    throw new Error('不能对主角设置同伴伪装档案。');
+  }
+  const traitFx = extractActorTraitEffects(actor);
+  const subAction = toCleanStr(spec.subAction, 'set', 30);
+
+  if (subAction === 'clear') {
+    if (actor.deception && typeof actor.deception === 'object') {
+      actor.deception.active = false;
+    }
+    return { actor: actor.name, deceptionActive: false, summary: `已清除「${actor.name}」的面板伪装。` };
+  }
+
+  if (subAction === 'trigger_betrayal') {
+    if (traitFx.immuneToBetrayal) {
+      const err = new Error(`「${actor.name}」持有【生死相依/免背叛】词条，免疫任何背叛触发！`);
+      err.code = 'IMMUNE_TO_BETRAYAL_BY_TRAIT';
+      throw err;
+    }
+    if (cfg.partyEcology === 'pure-coop') {
+      const err = new Error('当前队伍生态为【纯粹合作探求（pure-coop）】，不允许触发同伴背叛！');
+      err.code = 'BETRAYAL_FORBIDDEN_IN_PURE_COOP';
+      throw err;
+    }
+    transitionActorLifeStatus(state, actor.id, 'turned_hostile');
+    if (actor.deception && typeof actor.deception === 'object') {
+      actor.deception.exposedAspects = { items: true, stats: true, allegiance: true };
+    }
+    for (const s of actor.hiddenSecrets || []) {
+      if (s && (s.category === 'allegiance' || s.category === 'motive')) {
+        s.revealed = true;
+        s.revealedAt = nowIso();
+      }
+    }
+    const pcId = (state.player && state.player.id) || 'pc';
+    const allies = [
+      pcId,
+      ...(Array.isArray(state.party) ? state.party.filter((m) => m && m.id !== actor.id && m.lifeStatus === 'active').map((m) => m.id) : []),
+    ];
+    applySquadSplit(state, {
+      subAction: 'faction_standoff',
+      reason: spec.reason || `「${actor.name}」撕下伪装发动高信赖背刺！`,
+      groups: [
+        { id: 'squad-main', name: '主角方阵营', alignment: 'ally', memberIds: allies, isPlayerGroup: true },
+        { id: `squad-betrayer-${actor.id}`, name: `${actor.name}（叛离敌对）`, alignment: 'hostile', memberIds: [actor.id], isPlayerGroup: false },
+      ],
+    });
+    return {
+      actor: actor.name,
+      betrayed: true,
+      banner: `🗡️ 惊变背刺！「${actor.name}」撕下伪装反戈一击！`,
+    };
+  }
+
+  // subAction === 'set'
+  if (traitFx.immuneToBetrayal || traitFx.skipVerificationNeeded) {
+    const err = new Error(`「${actor.name}」持有【生死相依/免验真】词条，不会对主角伪造面板或藏私！`);
+    err.code = 'IMMUNE_TO_DECEPTION_BY_TRAIT';
+    throw err;
+  }
+
+  const prev = actor.deception && typeof actor.deception === 'object' ? actor.deception : {};
+  const hiddenItems = Array.isArray(spec.hiddenItems) ? spec.hiddenItems.map(String).filter(Boolean) : (prev.hiddenItems || []);
+  // 确保被藏私的违禁物品确实存在于真实 actor.items 中（maskStateForPlayer 会在暴露前将其藏起）
+  if (!Array.isArray(actor.items)) actor.items = [];
+  for (const h of hiddenItems) {
+    if (!actor.items.includes(h)) actor.items.push(h);
+  }
+
+  actor.deception = {
+    active: true,
+    deceptionDc: toClampedInt(spec.deceptionDc, prev.deceptionDc || 14, 8, 28),
+    canBetrayAtHighTrust: typeof spec.canBetrayAtHighTrust === 'boolean' ? spec.canBetrayAtHighTrust : Boolean(prev.canBetrayAtHighTrust),
+    betrayalCondition: toCleanStr(spec.betrayalCondition, prev.betrayalCondition || '', 240),
+    fakeRole: spec.fakeRole !== undefined ? toCleanStr(spec.fakeRole, '', 60) : (prev.fakeRole || ''),
+    fakeAttributes: spec.fakeAttributes && typeof spec.fakeAttributes === 'object' ? { ...spec.fakeAttributes } : prev.fakeAttributes,
+    fakeHp: Number.isFinite(Number(spec.fakeHp)) ? Math.trunc(Number(spec.fakeHp)) : prev.fakeHp,
+    fakeMaxHp: Number.isFinite(Number(spec.fakeMaxHp)) ? Math.trunc(Number(spec.fakeMaxHp)) : prev.fakeMaxHp,
+    hiddenItems,
+    plantedFakeItems: Array.isArray(spec.plantedFakeItems) ? spec.plantedFakeItems.map(String).filter(Boolean) : (prev.plantedFakeItems || []),
+    fakeAbilities: Array.isArray(spec.fakeAbilities) ? spec.fakeAbilities : prev.fakeAbilities,
+    exposedAspects: {
+      items: Boolean(prev.exposedAspects && prev.exposedAspects.items),
+      stats: Boolean(prev.exposedAspects && prev.exposedAspects.stats),
+      allegiance: Boolean(prev.exposedAspects && prev.exposedAspects.allegiance),
+    },
+    verifyCooldownAct: prev.verifyCooldownAct && typeof prev.verifyCooldownAct === 'object' ? { ...prev.verifyCooldownAct } : {},
+  };
+
+  return {
+    actor: actor.name,
+    deceptionActive: true,
+    deceptionDc: actor.deception.deceptionDc,
+    summary: `已秘密写入「${actor.name}」的迷雾伪装档案（DC ${actor.deception.deceptionDc}，仅 GM 可见）。`,
+  };
+}
+
+export function verifyCompanionSheet(state, input = {}, rng = defaultRng) {
+  if (!state || typeof state !== 'object') throw new Error('state 必须是合法存档对象。');
+  ensureRichSystems(state, rng);
+  ensurePartyDossiers(state);
+  const cfg = state.directorConfig;
+
+  const { actor, isPlayer } = findDossierActor(state, input.actorId || input.actor || input.name);
+  if (isPlayer) {
+    throw new Error('不能对自己执行同伴面板验真。');
+  }
+  const aspect = ['items', 'stats', 'allegiance'].includes(input.aspect) ? input.aspect : 'items';
+  const aspectLabels = { items: '随身物品查验', stats: '真实战力与属性查验', allegiance: '读心与立场底牌查验' };
+
+  const targetTraitFx = extractActorTraitEffects(actor);
+  if (targetTraitFx.skipVerificationNeeded || targetTraitFx.bypassTrustLock) {
+    if (!actor.verifiedAspects || typeof actor.verifiedAspects !== 'object') actor.verifiedAspects = {};
+    actor.verifiedAspects[aspect] = true;
+    return {
+      ok: true,
+      actorId: actor.id,
+      actorName: actor.name,
+      aspect,
+      skippedByTrait: true,
+      verdict: 'verified_genuine',
+      badge: '💞 生死相依 · 免验真无保留',
+      findings: [`「${actor.name}」与你缔结【生死相依】羁绊，对你毫无隐瞒，无需检定即可查看全部真实档案！`],
+      roll: null,
+      promptForGm: `【羁绊免验真】${actor.name} 持有【生死相依】词条，向主角坦诚展示一切。`,
+    };
+  }
+
+  const playerTraitFx = extractActorTraitEffects(state.player);
+  const actKey = `${(state.scene && (state.scene.act || state.scene.id)) || 'act-1'}`;
+  if (!actor._verifyCooldown) actor._verifyCooldown = {};
+  if (!actor._freeVerifyUsedAct) actor._freeVerifyUsedAct = '';
+
+  const hasCardBypass = Boolean(input.cardId);
+  const wantsTokenBypass = input.spendFateToken === true;
+  const canUseFreeMindRead = playerTraitFx.freeVerifyPerAct && actor._freeVerifyUsedAct !== actKey;
+
+  if (actor._verifyCooldown[aspect] === actKey && !hasCardBypass && !wantsTokenBypass && !canUseFreeMindRead) {
+    const err = new Error(`本幕已对「${actor.name}」执行过「${aspectLabels[aspect]}」，推进至下一幕、打出洞察卡或消耗 1 枚命运徽章后可再次查验。`);
+    err.code = 'VERIFY_ON_COOLDOWN';
+    throw err;
+  }
+
+  if (actor._verifyCooldown[aspect] === actKey) {
+    if (canUseFreeMindRead && !hasCardBypass && !wantsTokenBypass) {
+      actor._freeVerifyUsedAct = actKey;
+    } else if (wantsTokenBypass) {
+      adjustCurrency(state, 0, { tokenDelta: -1, reason: `消耗命运徽章破例验真「${actor.name}」` });
+    }
+  }
+
+  // 解析玩家选用的验真技能与洞察卡
+  const verOpts = listVerificationOptions(state);
+  const chosenSkill = (typeof input.skillId === 'string' && state.skillTree[input.skillId])
+    ? { skillId: input.skillId, name: state.skillTree[input.skillId].name, bonus: state.skillTree[input.skillId].bonus }
+    : (verOpts.skills[0] || { skillId: 'perception', name: '侦查感知', bonus: 0 });
+
+  let cardBonus = 0;
+  let cardName = '';
+  if (typeof input.cardId === 'string' && input.cardId.trim()) {
+    const matchCard = verOpts.cards.find((c) => c.cardId === input.cardId.trim());
+    if (matchCard) {
+      playCard(state, matchCard.deckType, matchCard.cardId, { consumeImmediately: true });
+      cardBonus = matchCard.bonus;
+      cardName = matchCard.name;
+    }
+  }
+
+  const eqBonus = getEquipmentRollBonus(state, chosenSkill.skillId).bonus;
+  let attrBonus = 0;
+  if (state.player && state.player.attributes && typeof state.player.attributes === 'object') {
+    const mentalKey = ['悟性', 'spirit', 'insight', 'int', 'wis', '感知', '洞察'].find((k) => state.player.attributes[k] !== undefined);
+    if (mentalKey) {
+      const rawV = Number(state.player.attributes[mentalKey]);
+      if (Number.isFinite(rawV)) attrBonus = rawV > 8 ? Math.floor((rawV - 10) / 2) : Math.trunc(rawV);
+    }
+  }
+
+  const baseDc = (actor.deception && actor.deception.active && Number(actor.deception.deceptionDc))
+    ? Number(actor.deception.deceptionDc)
+    : 13;
+  const targetDc = clamp(baseDc + targetTraitFx.antiVerifyDc, 8, 28);
+
+  const natural = randInt(1, 20, rng);
+  const totalMod = chosenSkill.bonus + attrBonus + eqBonus + cardBonus + playerTraitFx.verifyBonus;
+  const total = natural + totalMod;
+  const success = natural === 20 || (natural !== 1 && total >= targetDc);
+
+  actor._verifyCooldown[aspect] = actKey;
+  if (actor.deception && actor.deception.verifyCooldownAct) {
+    actor.deception.verifyCooldownAct[aspect] = actKey;
+  }
+
+  const roll = {
+    natural,
+    diceFaces: [natural],
+    skillId: chosenSkill.skillId,
+    skillName: chosenSkill.name,
+    skillBonus: chosenSkill.bonus,
+    attributeBonus: attrBonus,
+    equipmentBonus: eqBonus,
+    cardName,
+    cardBonus,
+    traitVerifyBonus: playerTraitFx.verifyBonus,
+    totalModifier: totalMod,
+    total,
+    dc: targetDc,
+    success,
+    fumble: natural === 1,
+    formulaText: `1d20(${natural}) + ${chosenSkill.name}(+${chosenSkill.bonus})${attrBonus ? ` + 属性(${formatSigned(attrBonus)})` : ''}${eqBonus ? ` + 装备(+${eqBonus})` : ''}${cardBonus ? ` + 卡牌·${cardName}(+${cardBonus})` : ''}${playerTraitFx.verifyBonus ? ` + 词条(+${playerTraitFx.verifyBonus})` : ''} = ${total} vs DC ${targetDc}`,
+  };
+
+  if (!success) {
+    let message = '对方神色镇定滴水不漏，本次查验未能确认真伪。';
+    if (natural === 1 && actor.relationship) {
+      actor.relationship.trust = clamp((Number(actor.relationship.trust) || 0) - 4, 0, 100);
+      message = `大失败！你的查验举动被「${actor.name}」当场察觉（信赖度 -4），对方立刻提高了戒心！`;
+    }
+    return {
+      ok: true,
+      actorId: actor.id,
+      actorName: actor.name,
+      aspect,
+      roll,
+      verdict: 'inconclusive',
+      badge: natural === 1 ? '⚠️ 试探败露（信赖 -4）' : '❓ 查验未果',
+      message,
+      findings: [],
+      promptForGm: `【技能验真未果】主角对「${actor.name}」进行「${aspectLabels[aspect]}」（${roll.formulaText}）未能识破${natural === 1 ? '，且因自然 1 失手被对方察觉试探！' : '。'}`,
+    };
+  }
+
+  // 检定成功：判定该维度是否存在隐藏欺骗/藏私
+  const dec = actor.deception && actor.deception.active ? actor.deception : null;
+  const findings = [];
+  let deceptionFound = false;
+
+  if (aspect === 'items' && dec && ((dec.hiddenItems && dec.hiddenItems.length > 0) || (dec.plantedFakeItems && dec.plantedFakeItems.length > 0))) {
+    deceptionFound = true;
+    dec.exposedAspects.items = true;
+    if (dec.hiddenItems && dec.hiddenItems.length > 0) {
+      findings.push(`查出暗中藏私物品：${dec.hiddenItems.map((x) => `「${x}」`).join('、')}！`);
+    }
+    if (dec.plantedFakeItems && dec.plantedFakeItems.length > 0) {
+      findings.push(`识破摆在明面的障眼假货：${dec.plantedFakeItems.map((x) => `「${x}」`).join('、')}。`);
+    }
+  } else if (aspect === 'stats' && dec && (dec.fakeAttributes || dec.fakeHp !== undefined || dec.fakeMaxHp !== undefined || dec.fakeAbilities)) {
+    deceptionFound = true;
+    dec.exposedAspects.stats = true;
+    findings.push(`识破战力伪装！「${actor.name}」此前隐藏了真实属性与底牌实力，真实面板已强制揭开！`);
+  } else if (aspect === 'allegiance') {
+    const hasFakeAllegiance = Boolean(dec && dec.fakeRole)
+      || ['undercover-traitor', 'hostile', 'unrecruitable-rival'].includes(actor.faction)
+      || (Array.isArray(actor.hiddenSecrets) && actor.hiddenSecrets.some((s) => !s.revealed && (s.category === 'allegiance' || s.category === 'identity')));
+    if (hasFakeAllegiance) {
+      deceptionFound = true;
+      if (dec) dec.exposedAspects.allegiance = true;
+      actor.factionRevealed = true;
+      const secretHit = (actor.hiddenSecrets || []).find((s) => !s.revealed && (s.category === 'allegiance' || s.category === 'identity'));
+      if (secretHit) {
+        secretHit.revealed = true;
+        secretHit.revealedAt = nowIso();
+        findings.push(`识破隐藏身份/立场底牌：${secretHit.truth}`);
+      } else {
+        findings.push(`查明「${actor.name}」真实立场为【${actor.faction}】！`);
+      }
+    }
+  }
+
+  if (deceptionFound) {
+    if (!Array.isArray(state.log)) state.log = [];
+    const nextLogSeq = state.log.reduce((m, x) => Math.max(m, Number(x && x.seq) || 0), 0) + 1;
+    const summaryText = `💥 识破伪装！主角通过「${chosenSkill.name}」验真「${actor.name}」（${aspectLabels[aspect]}）：${findings.join(' ')}`;
+    state.log.push({
+      seq: nextLogSeq,
+      kind: 'verify-expose',
+      title: `💥 识破「${actor.name}」伪装`,
+      text: summaryText,
+      time: nowIso(),
+    });
+    if (!Array.isArray(state.clues)) state.clues = [];
+    const clueTitle = `验真铁证 · ${actor.name}（${aspectLabels[aspect]}）`;
+    if (!state.clues.some((c) => c && c.title === clueTitle)) {
+      state.clues.push({
+        id: `clue-ver-${state.clues.length + 1}`,
+        title: clueTitle,
+        detail: findings.join(' '),
+        status: '铁证',
+        foundAt: (state.scene && state.scene.title) || '现场查验',
+      });
+    }
+    return {
+      ok: true,
+      actorId: actor.id,
+      actorName: actor.name,
+      aspect,
+      roll,
+      verdict: 'deception_exposed',
+      badge: '💥 识破伪装！',
+      findings,
+      promptForGm: `${summaryText}（检定：${roll.formulaText}）请立即演出「${actor.name}」被当场戳破伪装后的神态反应与后续对峙！`,
+    };
+  }
+
+  if (!actor.verifiedAspects || typeof actor.verifiedAspects !== 'object') actor.verifiedAspects = {};
+  actor.verifiedAspects[aspect] = true;
+  if (aspect === 'allegiance') actor.factionRevealed = true;
+  const cleanMsg = `「${actor.name}」在「${aspectLabels[aspect]}」上言行一致，未发现伪造或藏私，对应信息已为你敞开。`;
+  return {
+    ok: true,
+    actorId: actor.id,
+    actorName: actor.name,
+    aspect,
+    roll,
+    verdict: 'verified_genuine',
+    badge: '✅ 已验真（未发现伪造或藏私）',
+    findings: [cleanMsg],
+    promptForGm: `【技能验真通过】主角以「${chosenSkill.name}」（${roll.formulaText}）查验「${actor.name}」的${aspectLabels[aspect]}，确认对方坦诚无伪！`,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 10. 游玩时长引擎：2~3h 速通综合评分排行榜 & 无限章节无缝续章                   */
+/* -------------------------------------------------------------------------- */
+
+function getActorHpRatio(actor) {
+  if (!actor || typeof actor !== 'object') return 1;
+  if (actor.lifeStatus === 'dead') return 0;
+  if (typeof actor.hp === 'number' && typeof actor.maxHp === 'number' && actor.maxHp > 0) {
+    return clamp(actor.hp / actor.maxHp, 0, 1);
+  }
+  if (Array.isArray(actor.customStats) && actor.customStats.length > 0) {
+    const bar = actor.customStats.find((s) => s && s.hp) || actor.customStats[0];
+    if (bar && Number(bar.max) > 0) return clamp(Number(bar.value) / Number(bar.max), 0, 1);
+  }
+  return 0.85;
+}
+
+function gradeForScore(totalScore) {
+  if (totalScore >= 1600) return { grade: 'SSS', titleBadge: '天命破局宗师' };
+  if (totalScore >= 1300) return { grade: 'SS', titleBadge: '传奇无双先锋' };
+  if (totalScore >= 1000) return { grade: 'S', titleBadge: '王牌破关行者' };
+  if (totalScore >= 750) return { grade: 'A', titleBadge: '历战精英干将' };
+  if (totalScore >= 500) return { grade: 'B', titleBadge: '稳健幸存旅人' };
+  return { grade: 'C', titleBadge: '绝境挣扎新锐' };
+}
+
+export function calculateRunScoreboard(state, roomMembersOrOptions, maybeOptions = {}) {
+  if (!state || typeof state !== 'object') throw new Error('state 必须是合法存档对象。');
+  ensureRichSystems(state);
+  ensurePartyDossiers(state);
+  const bp = ensureBlueprint(state);
+  const cfg = normalizeDirectorConfig(state.directorConfig);
+  state.directorConfig = cfg;
+
+  let roomMembers = [];
+  let opts = maybeOptions || {};
+  if (Array.isArray(roomMembersOrOptions)) {
+    roomMembers = roomMembersOrOptions;
+  } else if (roomMembersOrOptions && typeof roomMembersOrOptions === 'object') {
+    opts = roomMembersOrOptions;
+    if (Array.isArray(opts.members)) roomMembers = opts.members;
+  }
+
+  const eco = state.economy;
+  const prog = state.progression;
+  const activeSkills = listActiveSkills(state);
+  const totalSkillLevels = activeSkills.reduce((acc, s) => acc + (Number(s.level) || 0), 0);
+  const totalMilestones = activeSkills.reduce((acc, s) => acc + (Array.isArray(s.unlockedMilestones) ? s.unlockedMilestones.length : 0), 0);
+  const cluesCount = Array.isArray(state.clues) ? state.clues.length : 0;
+  const equippedCount = (state.inventory || []).filter((i) => i && i.equipped).length;
+  const invCount = (state.inventory || []).length;
+  const cardHandCount = state.randomizers && state.randomizers.decks
+    ? (state.randomizers.decks.ability.hand.length + state.randomizers.decks.item.hand.length + (state.randomizers.activeIdentity ? 1 : 0))
+    : 0;
+  const revealedSecretsCount = (Array.isArray(state.party) ? state.party : []).reduce(
+    (acc, m) => acc + ((m && Array.isArray(m.hiddenSecrets)) ? m.hiddenSecrets.filter((s) => s && s.revealed).length : 0),
+    0,
+  );
+
+  const dur = cfg.duration;
+  const completedNodes = Math.max(0, (dur.sprintCompleted ? dur.targetNodes : Math.max(0, dur.currentNode - 1)));
+  const diffBonusMap = { relaxed: 0, balanced: 60, hardcore: 150, brutal: 260 };
+  const diffBonus = diffBonusMap[cfg.randomness.difficultyTier] ?? 60;
+  const endingBonus = dur.sprintCompleted ? 200 : (state.ending ? 180 : 0);
+  const sharedStageBonus = completedNodes * 90 + (dur.completedChapters || 0) * 140 + endingBonus + diffBonus;
+
+  const scoreParticipant = ({ actor, isProtagonist, playerNickname, personalGold }) => {
+    const life = (actor && actor.lifeStatus) || 'active';
+    const hpRatio = getActorHpRatio(actor);
+    let hpScore = 0;
+    if (life === 'active') hpScore = 180 + Math.round(hpRatio * 220);
+    else if (life === 'incapacitated') hpScore = 90 + Math.round(hpRatio * 80);
+    else if (life === 'mia_exited') hpScore = 60;
+    else if (life === 'turned_hostile') hpScore = 20;
+    else hpScore = 0;
+
+    const goldBase = Number.isFinite(Number(personalGold))
+      ? Number(personalGold)
+      : (isProtagonist
+        ? eco.balance
+        : Math.round(eco.balance * 0.72) + ((actor && Array.isArray(actor.items) ? actor.items.length : 0) * 20));
+    const goldScore = Math.max(0, Math.round(goldBase * 1.2 + (isProtagonist ? eco.tokens * 45 : Math.floor(eco.tokens * 20))));
+
+    const levelSkillScore = isProtagonist
+      ? (prog.level * 100 + totalSkillLevels * 45 + totalMilestones * 40)
+      : (prog.level * 85
+        + ((actor && Array.isArray(actor.skills) ? actor.skills.length : 0) * 35)
+        + ((actor && Array.isArray(actor.abilities) ? actor.abilities.length : 0) * 30)
+        + ((actor && actor.relationship ? (actor.relationship.assistBonus || 0) : 0) * 55));
+
+    const lootClueScore = isProtagonist
+      ? (cluesCount * 40 + equippedCount * 55 + invCount * 20 + cardHandCount * 30 + revealedSecretsCount * 45)
+      : (Math.round(cluesCount * 30)
+        + ((actor && Array.isArray(actor.items) ? actor.items.length : 0) * 35)
+        + ((actor && actor.relationship && Array.isArray(actor.relationship.memories) ? actor.relationship.memories.length : 0) * 30)
+        + Math.round(((actor && actor.relationship ? (actor.relationship.trust || 0) : 0)) * 1.2));
+
+    const stageBonus = sharedStageBonus + (bp.unlockedEndings.length * 30);
+    const totalScore = goldScore + hpScore + levelSkillScore + lootClueScore + stageBonus;
+    const { grade, titleBadge } = gradeForScore(totalScore);
+
+    return {
+      actorId: (actor && actor.id) || (isProtagonist ? 'pc' : makeRollUid('p')),
+      name: (actor && actor.name) || playerNickname || '冒险者',
+      playerNickname: playerNickname || (isProtagonist ? '玩家主控' : 'AI 同行伙伴'),
+      isProtagonist,
+      lifeStatus: life,
+      lifeStatusLabel: (actor && actor.lifeStatusLabel) || getLifeBadge(life, cfg.resurrectionLaw),
+      totalScore,
+      grade,
+      titleBadge,
+      breakdown: {
+        goldScore,
+        hpScore,
+        levelSkillScore,
+        lootClueScore,
+        stageBonus,
+      },
+    };
+  };
+
+  const candidates = [];
+  const usedActorIds = new Set();
+
+  if (roomMembers.length > 0) {
+    for (let i = 0; i < roomMembers.length; i += 1) {
+      const rm = roomMembers[i];
+      if (!rm || typeof rm !== 'object') continue;
+      const claimedId = rm.claimedCharacterId || rm.characterId || rm.actorId || '';
+      let actor = null;
+      let isProtagonist = false;
+      if (state.player && (claimedId === 'pc' || claimedId === state.player.id || (i === 0 && !claimedId))) {
+        actor = state.player;
+        isProtagonist = true;
+      } else if (Array.isArray(state.party) && claimedId) {
+        actor = state.party.find((m) => m && (m.id === claimedId || m.name === claimedId)) || null;
+      }
+      if (!actor) {
+        actor = { id: claimedId || rm.id || `member-${i + 1}`, name: rm.nickname || rm.name || `玩家 ${i + 1}`, lifeStatus: 'active', hp: 10, maxHp: 10, items: [], skills: [] };
+      }
+      usedActorIds.add(actor.id);
+      candidates.push(scoreParticipant({
+        actor,
+        isProtagonist,
+        playerNickname: rm.nickname || rm.name || actor.name,
+        personalGold: rm.gold,
+      }));
+    }
+  } else {
+    const pcActor = state.player || { id: 'pc', name: '主角', lifeStatus: 'active', hp: 10, maxHp: 10 };
+    usedActorIds.add(pcActor.id);
+    candidates.push(scoreParticipant({
+      actor: pcActor,
+      isProtagonist: true,
+      playerNickname: opts.playerNickname || '玩家主控',
+    }));
+  }
+
+  // 补齐同队其余在场同伴以呈现完整第 1/2/3 名群像排名
+  for (const ally of Array.isArray(state.party) ? state.party : []) {
+    if (!ally || usedActorIds.has(ally.id)) continue;
+    usedActorIds.add(ally.id);
+    candidates.push(scoreParticipant({
+      actor: ally,
+      isProtagonist: false,
+      playerNickname: 'AI 同行伙伴',
+    }));
+  }
+
+  candidates.sort((a, b) => (
+    (b.totalScore - a.totalScore)
+    || (b.breakdown.hpScore - a.breakdown.hpScore)
+    || (b.breakdown.goldScore - a.breakdown.goldScore)
+    || (Number(b.isProtagonist) - Number(a.isProtagonist))
+  ));
+
+  const rankings = candidates.map((item, idx) => ({
+    rank: idx + 1,
+    medal: idx === 0 ? '🥇' : (idx === 1 ? '🥈' : (idx === 2 ? '🥉' : `#${idx + 1}`)),
+    ...item,
+  }));
+
+  const settledAt = nowIso();
+  if (!Array.isArray(state.leaderboard)) state.leaderboard = [];
+  if (opts.persist !== false && rankings.length > 0) {
+    const top = rankings[0];
+    state.leaderboard.push({
+      id: makeRollUid('lb'),
+      runCount: bp.runCount,
+      mode: dur.mode,
+      campaignTitle: (state.campaign && state.campaign.title) || '当前跑团',
+      championName: top.name,
+      playerNickname: top.playerNickname,
+      totalScore: top.totalScore,
+      grade: top.grade,
+      titleBadge: top.titleBadge,
+      rankings: rankings.slice(0, 5),
+      settledAt,
+    });
+    state.leaderboard.sort((a, b) => (b.totalScore || 0) - (a.totalScore || 0));
+    if (state.leaderboard.length > 20) state.leaderboard = state.leaderboard.slice(0, 20);
+  }
+
+  const podiumText = rankings
+    .slice(0, 3)
+    .map((r) => `${r.medal} 第${r.rank}名 ${r.name}（${r.totalScore}分 · ${r.grade}级·${r.titleBadge}）`)
+    .join(' ｜ ');
+
+  return {
+    mode: dur.mode,
+    modeLabel: DURATION_MODES[dur.mode]?.label || dur.label,
+    currentNode: dur.currentNode,
+    targetNodes: dur.targetNodes,
+    chapterIndex: dur.chapterIndex,
+    sprintCompleted: dur.sprintCompleted,
+    settledAt,
+    champion: rankings[0] || null,
+    runnerUp: rankings[1] || null,
+    thirdPlace: rankings[2] || null,
+    rankings,
+    leaderboard: state.leaderboard,
+    summaryText: `🏆 综合战绩排行榜：${podiumText}`,
+  };
+}
+
+export function advanceStageOrChapter(state, options = {}, rng = defaultRng) {
+  if (!state || typeof state !== 'object') throw new Error('state 必须是合法存档对象。');
+  ensureRichSystems(state, rng);
+  ensurePartyDossiers(state);
+  ensureBlueprint(state);
+
+  const cfg = normalizeDirectorConfig(state.directorConfig);
+  if (options.modeOverride && DURATION_MODES[options.modeOverride]) {
+    cfg.duration.mode = options.modeOverride;
+    cfg.durationMode = options.modeOverride;
+    cfg.duration.label = DURATION_MODES[options.modeOverride].label;
+    if (options.modeOverride === 'endless-chapters') cfg.duration.targetNodes = 0;
+    else if (!cfg.duration.targetNodes) cfg.duration.targetNodes = DURATION_MODES[options.modeOverride].defaultTargetNodes;
+  }
+  state.directorConfig = cfg;
+  const dur = cfg.duration;
+
+  // 推进一幕/节点时顺便推进 1 天游戏时间并解锁 act_advance 条件刷新
+  advanceWorldDay(state, Number.isFinite(Number(options.daysDelta)) ? Number(options.daysDelta) : 1, {}, rng);
+  grantShopConditionRefresh(state, 'act_advance', 'all');
+
+  if (dur.mode === 'short-sprint') {
+    dur.currentNode += 1;
+    const reachedEnd = options.forceSettle === true || dur.currentNode > dur.targetNodes;
+    if (reachedEnd) {
+      dur.sprintCompleted = true;
+      dur.lastSettledAt = nowIso();
+      const scoreboard = calculateRunScoreboard(state, options.roomMembers, { persist: true });
+      state.lastScoreboard = scoreboard;
+      if (state.campaign && typeof state.campaign === 'object' && options.keepPlaying !== true) {
+        state.campaign.status = 'finished';
+        state.campaign.statusLabel = '速通完赛已结算';
+      }
+      if (!state.ending && options.keepPlaying !== true) {
+        state.ending = {
+          title: '⚡ 速通竞技短局完赛结算',
+          text: scoreboard.summaryText,
+          time: dur.lastSettledAt,
+        };
+      }
+      return {
+        mode: 'short-sprint',
+        completed: true,
+        sprintCompleted: true,
+        currentNode: dur.currentNode,
+        targetNodes: dur.targetNodes,
+        scoreboard,
+        rewards: null,
+        summary: `⚡ 速通短局（${dur.targetNodes} 节点）已完赛！${scoreboard.summaryText}`,
+      };
+    }
+
+    const goldGain = Number.isFinite(Number(options.goldReward)) ? Math.trunc(Number(options.goldReward)) : Math.round(60 * cfg.randomness.lootMultiplier);
+    const xpGain = Number.isFinite(Number(options.xpReward)) ? Math.trunc(Number(options.xpReward)) : 35;
+    const spGain = Number.isFinite(Number(options.skillPointReward)) ? Math.trunc(Number(options.skillPointReward)) : 1;
+    if (cfg.worldAndPacing.stageClearRewards) {
+      adjustCurrency(state, goldGain, { reason: `速通节点 #${dur.currentNode - 1} 通关奖励` });
+      grantProgression(state, { xp: xpGain, skillPoints: spGain });
+    }
+    const scoreboard = calculateRunScoreboard(state, options.roomMembers, { persist: false });
+    return {
+      mode: 'short-sprint',
+      completed: false,
+      sprintCompleted: false,
+      currentNode: dur.currentNode,
+      targetNodes: dur.targetNodes,
+      rewards: cfg.worldAndPacing.stageClearRewards ? { gold: goldGain, xp: xpGain, skillPoints: spGain } : null,
+      scoreboard,
+      summary: `⚡ 速通短局推进至第 ${dur.currentNode}/${dur.targetNodes} 节点！`,
+    };
+  }
+
+  if (dur.mode === 'endless-chapters') {
+    const prevChapter = dur.chapterIndex;
+    dur.completedChapters += 1;
+    dur.chapterIndex += 1;
+    dur.currentNode = 1;
+    dur.chapterTitle = toCleanStr(options.chapterTitle, `第 ${dur.chapterIndex} 章`, 80) || `第 ${dur.chapterIndex} 章`;
+    dur.sprintCompleted = false;
+
+    const goldGain = Number.isFinite(Number(options.goldReward)) ? Math.trunc(Number(options.goldReward)) : Math.round(120 * cfg.randomness.lootMultiplier);
+    const xpGain = Number.isFinite(Number(options.xpReward)) ? Math.trunc(Number(options.xpReward)) : 80;
+    const spGain = Number.isFinite(Number(options.skillPointReward)) ? Math.trunc(Number(options.skillPointReward)) : 2;
+    adjustCurrency(state, goldGain, { tokenDelta: 1, reason: `无限章节 · 第 ${prevChapter} 章通关结算` });
+    const progRes = grantProgression(state, { xp: xpGain, skillPoints: spGain });
+
+    const nextTier = Math.min(5, (state.shop.tier || 1) + (dur.chapterIndex % 2 === 0 ? 1 : 0));
+    refreshShop(state, { actorId: 'all', free: true, tier: nextTier }, rng);
+    cfg.rollConfig.fateRerolls.current = cfg.rollConfig.fateRerolls.max;
+    cfg.boss.doomClock.value = 0;
+
+    // 无限章节绝不强制完结，清空 ending 并开启下一章！
+    state.ending = null;
+    if (state.campaign && typeof state.campaign === 'object') {
+      state.campaign.status = 'playing';
+      state.campaign.statusLabel = `无限章节 · ${dur.chapterTitle}进行中`;
+    }
+    if (state.scene && typeof state.scene === 'object') {
+      state.scene.act = dur.chapterTitle;
+      state.scene.state = '进行中';
+    }
+    const scoreboard = calculateRunScoreboard(state, options.roomMembers, { persist: false });
+    return {
+      mode: 'endless-chapters',
+      completed: false,
+      chapterAdvanced: true,
+      previousChapter: prevChapter,
+      chapterIndex: dur.chapterIndex,
+      chapterTitle: dur.chapterTitle,
+      completedChapters: dur.completedChapters,
+      rewards: { gold: goldGain, tokens: 1, xp: xpGain, skillPoints: spGain, progression: progRes },
+      shopTier: nextTier,
+      scoreboard,
+      summary: `♾ 第 ${prevChapter} 章完结！发放 ${goldGain} ${state.economy.currencyName} + ${spGain} 技能点 + 1 徽章并刷新全员货架，无缝开启【${dur.chapterTitle}】！`,
+    };
+  }
+
+  // feature-4h / multi-day
+  dur.currentNode += 1;
+  if (options.advanceChapter === true) {
+    dur.completedChapters += 1;
+    dur.chapterIndex += 1;
+    dur.chapterTitle = toCleanStr(options.chapterTitle, `第 ${dur.chapterIndex} 章`, 80);
+  }
+  const goldGain = Number.isFinite(Number(options.goldReward)) ? Math.trunc(Number(options.goldReward)) : Math.round(80 * cfg.randomness.lootMultiplier);
+  const xpGain = Number.isFinite(Number(options.xpReward)) ? Math.trunc(Number(options.xpReward)) : 45;
+  const spGain = Number.isFinite(Number(options.skillPointReward)) ? Math.trunc(Number(options.skillPointReward)) : 1;
+  if (cfg.worldAndPacing.stageClearRewards) {
+    adjustCurrency(state, goldGain, { reason: `阶段节点推进奖励` });
+    grantProgression(state, { xp: xpGain, skillPoints: spGain });
+  }
+  const scoreboard = calculateRunScoreboard(state, options.roomMembers, { persist: Boolean(options.forceSettle) });
+  if (options.forceSettle) state.lastScoreboard = scoreboard;
+  return {
+    mode: dur.mode,
+    completed: Boolean(options.forceSettle),
+    currentNode: dur.currentNode,
+    targetNodes: dur.targetNodes,
+    chapterIndex: dur.chapterIndex,
+    rewards: cfg.worldAndPacing.stageClearRewards ? { gold: goldGain, xp: xpGain, skillPoints: spGain } : null,
+    scoreboard,
+    summary: `🎬 剧情推进至第 ${dur.currentNode} 节点（${dur.label}）。`,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* 11. 动态全景导演 System Prompt 编译器 (compileDirectorSystemPrompt)           */
 /* -------------------------------------------------------------------------- */
 
 const STYLE_DIRECTIVES = {
@@ -2702,14 +4351,32 @@ export function compileDirectorSystemPrompt(state) {
   const bp = ensureBlueprint(safeState);
   const cfg = normalizeDirectorConfig(safeState.directorConfig);
 
-  const lines = ['【跑团导演引擎 · 实时规则与世界调控指令 (v2.0)】'];
+  const lines = ['【跑团导演引擎 · 实时规则与世界调控指令 (v2.1)】'];
 
-  // 1) 世界观铺开与推进节奏
+  // 1) 世界观铺开、游玩时长赛制与推进节奏
   const wp = cfg.worldAndPacing;
+  const dur = cfg.duration;
   const styleRule = STYLE_DIRECTIVES[wp.revealStyle] || STYLE_DIRECTIVES['gradual-iceberg'];
   const speedText = PACING_SPEED_LABELS[wp.pacingSpeed] || PACING_SPEED_LABELS[3];
   lines.push(`1. 世界铺开与推进速率：${styleRule}`);
   lines.push(`   - 当前剧情推进档位：${speedText}${wp.stageClearRewards ? '｜【已开启阶段过关奖励】达成小目标或通关时请主动结算货币与技能点/经验！' : ''}`);
+  if (dur.mode === 'short-sprint') {
+    lines.push(
+      `   - ⏱【游玩时长赛制：⚡ 2～3h 速通竞技短局（当前第 ${dur.currentNode}/${dur.targetNodes} 核心节点）】请保持高能紧凑，将核心矛盾浓缩在 ${dur.targetNodes} 个大节点内干脆推进，鼓励玩家冲刺金币、血量、线索与奇物高分，第 ${dur.targetNodes} 节点解决即刻完赛排行结算！`,
+    );
+  } else if (dur.mode === 'endless-chapters') {
+    lines.push(
+      `   - ⏱【游玩时长赛制：♾ 无限章节模式（当前：${dur.chapterTitle}，已通关 ${dur.completedChapters} 章）】本团无终局封顶！每当本章核心危机解决时请做酣畅通关奖励结算并立刻抛出新悬念进入下一章，绝不强制完结！`,
+    );
+  } else if (dur.mode === 'multi-day') {
+    lines.push(
+      `   - ⏱【游玩时长赛制：🏛 多日长线战役（第 ${dur.chapterIndex} 篇章 · 节点 ${dur.currentNode}）】从容铺展宏大世界观、多派系暗战与长线深层感情线，无需急于收尾。`,
+    );
+  } else {
+    lines.push(
+      `   - ⏱【游玩时长赛制：🎬 3～5h 黄金单话剧场（第 ${dur.currentNode}/${dur.targetNodes} 幕）】按起承转合五幕剧结构稳健推进，在终幕自然收敛至 6 大结局之一。`,
+    );
+  }
 
   const lore = wp.worldLore;
   const loreBits = [];
@@ -2759,7 +4426,17 @@ export function compileDirectorSystemPrompt(state) {
   );
   if (cfg.fogOfWar.maskHiddenSecrets) {
     lines.push(
-      '   - 🔒【战争迷雾严防剧透铁律】在玩家尚未通过推理质询、深入试探或检定揭穿前，**绝对禁止在旁白或面板公开文本中提前剧透任何角色的未揭晓 `hiddenSecrets.truth`（隐藏真名、真实动机、暗恋心意或卧底阵营）**！只能通过神态细节流露微妙疑点（`hint`）；唯有当玩家真正查明或戳破真相时，才调用 `action="reveal"` 正式解锁底牌！',
+      '   - 🔒【战争迷雾与信赖门控铁律】在玩家尚未通过信赖度解锁、推理质询或【🔍 技能验真】戳破前，**绝对禁止在旁白中提前剧透任何角色的未揭晓 `hiddenSecrets.truth`、`deception` 暗藏违禁物/伪装实力或隐藏狼人杀身份牌**！你可按剧情调用 `action="deception"` 设下藏私/伪装（或在高信赖非纯粹合作下触发背刺），玩家可随时主动验真揭穿！',
+    );
+  }
+  const topo = safeState.squadTopology;
+  if (topo && topo.mode !== 'united' && Array.isArray(topo.groups)) {
+    lines.push(
+      `   - 📍【当前分队/阵营编组：${topo.mode}（${topo.reason || ''}）】${topo.groups.map((g) => `${g.name}@${g.location}[${g.memberIds.join(',')}]`).join(' ｜ ')}。`,
+    );
+  } else {
+    lines.push(
+      '   - 📍【AI 编组调度权限】当剧情或突发事件触发隔离、兵分两路或突发利益对峙时，你可随时调用 `trpg_update action="squad_split"` 拆分小队或拉起阵营对峙，并在汇合后 `reunite`！',
     );
   }
   lines.push(
@@ -2787,7 +4464,7 @@ export function compileDirectorSystemPrompt(state) {
     const dueNow = ev.turnsSinceLastEvent >= ev.frequencyTurns
       && (ev.turnsSinceLastEvent - ev.lastCheckedAtTurns) >= ev.frequencyTurns;
     lines.push(
-      `6. 突发事件引擎：开启（每 ${ev.frequencyTurns} 拍检定，触发率 ${ev.triggerChance}%，保底连空 ${ev.consecutiveMisses}/${ev.pityMaxMisses}，距上次事件 ${ev.turnsSinceLastEvent} 拍｜倾向：${topCats || '均衡'}）。`,
+      `6. 突发事件引擎（10大类120+事件 + AI动态事件池 ${Array.isArray(safeState.customEventPool) ? safeState.customEventPool.length : 0} 条）：开启（每 ${ev.frequencyTurns} 拍检定，触发率 ${ev.triggerChance}%，保底连空 ${ev.consecutiveMisses}/${ev.pityMaxMisses}，距上次事件 ${ev.turnsSinceLastEvent} 拍｜倾向：${topCats || '均衡'}；你可随时调用 \`action="register_event"\` 往随机事件池埋入贴合当前剧情的定制伏笔事件！）。`,
     );
     if (isCurrentTurnEvent) {
       lines.push(
@@ -2821,12 +4498,20 @@ export function compileDirectorSystemPrompt(state) {
   );
   if (rc.triggerMode === 'manual') {
     lines.push(
-      '   🎲【手动可视化掷骰铁律（当前模式：manual）】当遇到风险挑战需要检定时，请调用检定工具发起待定检定（`pendingRoll`），**严禁在后台私自替玩家掷出点数或提前判定成败**！发起后请停在千钧一发的悬念瞬间，提示玩家在「总览」亲手点击【🎲 亲手掷骰！】（可选能力卡助推、同伴援护或命运点重投），待收到玩家确认的掷骰结果后再揭晓成败后果！',
+      '   🎲【手动可视化掷骰铁律与自然叙事优先（当前模式：manual）】**严禁每回合强制塞入掷骰检定、扑克对决、验真、战斗或放逐投票！** 纯剧情扮演、探索、群像拌嘴与情感升温请自然顺畅流淌；唯有角色面临真正具风险、对抗或悬念的抉择时，才按合理因果时机（`checkPhase`：`pre_action` 行动/对话前先置检定｜`mid_exchange` 交锋对抗中即时检定｜`post_consequence` 行动/对话后结算检定）选用 `dice` 或 `poker_duel` 发起 `pendingRoll`，并**严禁后台私自掷出点数或提前判定成败**，停在悬念一刻等待玩家在总览亲手操作！',
     );
   } else if (rc.triggerMode === 'semi-auto') {
-    lines.push('   🎲【半自动检定模式】普通小检定可自动结算，重大生死关头或 Boss 战请发起手动 `pendingRoll` 交由玩家亲手掷骰。');
+    lines.push('   🎲【半自动检定模式】普通小检定可自动结算，重大生死关头或 Boss 战请发起手动 `pendingRoll` 交由玩家亲手掷骰（严禁无故每回合强塞检定）。');
   } else {
-    lines.push('   🎲【全自动检定模式】需要检定时可直接自动计算点数并在同拍揭晓剧情后果。');
+    lines.push('   🎲【全自动检定模式】仅在遇到真实风险挑战时自动计算点数并在同拍揭晓剧情后果（严禁无故每回合强塞检定）。');
+  }
+  const activeBgMods = Object.entries(cfg.boardGameModules || {})
+    .filter(([, m]) => m && m.enabled === true)
+    .map(([id]) => id);
+  if (activeBgMods.length > 0) {
+    lines.push(`   🧩【已启用桌游规则模块】${activeBgMods.join('、')}（仅启用模块生效；未启用模块绝不强行触发，局中随时可热开关）。`);
+  } else {
+    lines.push('   🧩【桌游拓展模块】当前未启用放逐投票或额外桌游规则（如 `werewolfExile` 为关闭状态），严禁在合作剧本中强行触发狼人杀放逐投票！');
   }
   if (safeState.pendingRoll) {
     lines.push(`   ⏳【等待玩家亲手掷骰中】「${safeState.pendingRoll.label}」（目标 DC ${safeState.pendingRoll.dc}）。`);
@@ -2845,12 +4530,18 @@ export function compileDirectorSystemPrompt(state) {
     : '无加成装备';
   const partySnapshot = Array.isArray(safeState.party) && safeState.party.length
     ? safeState.party
-        .map((m) => `${m.name}[${m.lifeStatusLabel || '在队'}｜${m.relationship?.stage || '初识'}｜援护+${m.relationship?.assistBonus || 0}]`)
+        .map((m) => {
+          const tfx = extractActorTraitEffects(m);
+          const traitPart = tfx.traitNames.length ? `｜词条:${tfx.traitNames.join('/')}` : '';
+          return `${m.name}[${m.lifeStatusLabel || '在队'}｜${m.relationship?.stage || '初识'}｜援护+${m.relationship?.assistBonus || 0}${traitPart}]`;
+        })
         .join('、')
     : '暂无同行伙伴';
+  const pcTraits = extractActorTraitEffects(safeState.player);
+  const shopRules = cfg.shopRules || DEFAULT_SHOP_RULES;
 
   lines.push(
-    `9. 角色、钱包与队伍快照：Lv.${prog.level}（XP ${prog.xp}/${prog.nextLevelXp}，待分配技能点 ${prog.skillPoints}）｜钱包：${eco.balance} ${eco.currencyName}(${eco.currencySymbol})、${eco.tokens} ${eco.tokenName}｜技能：${skillSummary}｜装备：${equipSummary}｜同伴：${partySnapshot}。`,
+    `9. 角色、词条、钱包、专属商店与队伍快照：第 ${safeState.worldDay || 1} 日｜Lv.${prog.level}（XP ${prog.xp}/${prog.nextLevelXp}，待分配技能点 ${prog.skillPoints}）${pcTraits.traitNames.length ? `｜主角初始词条：${pcTraits.traitNames.join('、')}` : ''}｜钱包：${eco.balance} ${eco.currencyName}(${eco.currencySymbol})、${eco.tokens} ${eco.tokenName}｜全员专属商店冷却 ${shopRules.cooldownTurns} 回合/${shopRules.autoRefreshEveryDays} 日周期（得卡刷新:${shopRules.refreshOnCardGain ? '开' : '关'}）｜技能：${skillSummary}｜装备：${equipSummary}｜同伴：${partySnapshot}。`,
   );
 
   return lines.join('\n');

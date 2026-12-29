@@ -24,7 +24,7 @@ const __dirname = path.dirname(__filename);
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '../..');
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
-const VERSION = '2.0.0';
+const VERSION = '2.2.0';
 
 // Precompute IEEE 802.3 CRC32 table for PKZIP entries
 const CRC_TABLE = new Uint32Array(256);
