@@ -1,0 +1,91 @@
+name: Build Standalone Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'apps/android/**'
+      - 'packages/dsh-trpg-desk/systems/**'
+      - 'tests/android-app.test.mjs'
+      - '.github/workflows/build-apk.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'packages/dsh-trpg-desk/systems/**'
+      - 'tests/android-app.test.mjs'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Verify TRPG Desk Standalone APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Platform 36 & Build-Tools 36.1.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.1.0"
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Sync Mega-Engine assets & run standalone Android tests
+        run: |
+          node apps/android/scripts/sync-assets.mjs
+          node tests/android-app.test.mjs
+          node scripts/audit-clean.mjs
+
+      - name: Build & Sign Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          node apps/android/scripts/build-apk.mjs
+          sha256sum dist/dsh-trpg-desk-v2.0.0.apk > dist/dsh-trpg-desk-v2.0.0.apk.sha256
+          cat dist/dsh-trpg-desk-v2.0.0.apk.sha256
+
+      - name: Upload Signed APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-trpg-desk-v2.0.0-apk
+          path: |
+            dist/dsh-trpg-desk-v2.0.0.apk
+            dist/dsh-trpg-desk-v2.0.0.apk.sha256
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/dsh-trpg-desk-v2.0.0.apk
+            dist/dsh-trpg-desk-v2.0.0.apk.sha256

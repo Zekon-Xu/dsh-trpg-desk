@@ -1,0 +1,11 @@
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}
+
+def extBuildRoot = providers.gradleProperty('externalBuildDir').orNull
+if (extBuildRoot != null && !extBuildRoot.trim().isEmpty()) {
+    layout.buildDirectory.set(file("${extBuildRoot}/root-build"))
+    subprojects { sub ->
+        sub.layout.buildDirectory.set(file("${extBuildRoot}/${sub.name}-build"))
+    }
+}

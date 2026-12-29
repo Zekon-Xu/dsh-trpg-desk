@@ -1,0 +1,10 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+
+# Signing keystores & secrets (never commit binary secrets)
+*.jks
+*.keystore
+*.p12

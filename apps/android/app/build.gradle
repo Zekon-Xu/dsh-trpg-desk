@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+def resolvedCompileSdk = (findProperty('compileSdkVersion') ?: System.getenv('ANDROID_COMPILE_SDK') ?: '36').toInteger()
+def resolvedBuildTools = (findProperty('buildToolsVersion') ?: System.getenv('ANDROID_BUILD_TOOLS') ?: '36.1.0').toString()
+
+def ksFileProp = (findProperty('releaseStoreFile') ?: System.getenv('ANDROID_KEYSTORE_PATH') ?: '').toString().trim()
+def ksPassProp = (findProperty('releaseStorePassword') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: '').toString().trim()
+def ksAliasProp = (findProperty('releaseKeyAlias') ?: System.getenv('ANDROID_KEY_ALIAS') ?: '').toString().trim()
+def ksKeyPassProp = (findProperty('releaseKeyPassword') ?: System.getenv('ANDROID_KEY_PASSWORD') ?: ksPassProp).toString().trim()
+def hasReleaseKeystore = !ksFileProp.isEmpty() && file(ksFileProp).exists()
+
+android {
+    namespace 'io.github.zekonxu.trpgdesk'
+    compileSdk resolvedCompileSdk
+    buildToolsVersion resolvedBuildTools
+
+    defaultConfig {
+        applicationId 'io.github.zekonxu.trpgdesk'
+        minSdk 26
+        targetSdk 35
+        versionCode 20000
+        versionName '2.0.0'
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(ksFileProp)
+                storePassword ksPassProp
+                keyAlias ksAliasProp
+                keyPassword ksKeyPassProp
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    packaging {
+        resources {
+            excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+        }
+    }
+}
+
+dependencies {
+    // Pure zero-bloat Android SDK native WebView + HttpURLConnection host
+}

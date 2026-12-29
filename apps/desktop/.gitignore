@@ -1,0 +1,7 @@
+# Compiled desktop launcher binaries & local staging outputs
+*.exe
+*.pdb
+*.dll
+build/
+bin/
+obj/
