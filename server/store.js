@@ -11,12 +11,25 @@ import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 import {
   normalizeDirectorConfig,
   applyDirectorPreset,
+  DEFAULT_DIRECTOR_PIN,
+  verifyDirectorPin,
+  setDirectorPin,
   ensureBlueprint,
   updateBlueprint,
   resetRunKeepEndings,
   normalizePartyBeats,
   normalizeCompanionDossier,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
+  updatePerceivedSheet,
+  adjustPerceivedVital,
+  ensureNpcBoard,
+  upsertNpc,
+  interactWithNpc,
+  setActorAutopilot,
+  generateConservativeAutopilotAction,
+  recordAwayDigestEntry,
+  consumeAwayDigest,
   ensureSquadTopology,
   applySquadSplit,
   applyCompanionDeception,
@@ -93,10 +106,17 @@ import {
   TRAIT_CATEGORIES,
   TRAIT_RARITIES,
   POKER_HAND_TIERS,
+  INITIAL_CORE_TRAITS,
   getTotalTraitCount,
   getTraitById,
   searchTraits,
   rollRandomTraits,
+  rollOpeningTraits,
+  drawMidGameTraitChoices,
+  rerollTraitDraft,
+  claimTraitDraftChoice,
+  getPendingTraitDraft,
+  listPendingTraitDrafts,
   ensureActorTraits,
   getActorTraitEffects,
   applyCharacterTraits,
@@ -195,6 +215,8 @@ export function hydrateCampaignSystems(state) {
   ensureCharacterShops(state);
   ensureBlueprint(state);
   ensurePartyDossiers(state);
+  ensurePerceivedLedger(state);
+  ensureNpcBoard(state);
   ensureSquadTopology(state);
   ensureWorldMap(state);
   if (state.player) ensureActorTraits(state.player);
@@ -673,11 +695,19 @@ export class RoomStore {
 
   getMaskedState(room, options = {}) {
     if (!room || !room.state) return null;
-    const masked = maskStateForPlayer(room.state, { gmView: Boolean(options.gmView) });
-    // Attach dynamic skill, shop eligibility, verification & trait metadata for rich UI rendering
+    const viewMode = (options.viewMode === 'director' || options.gmView === true) ? 'director' : 'player';
+    const viewerId = cleanString(options.viewerId || 'pc', 60) || 'pc';
+    const masked = maskStateForPlayer(room.state, {
+      viewerId,
+      viewMode,
+      gmView: viewMode === 'director',
+    });
+    // Attach dynamic skill, perspective-isolated shop eligibility, verification, trait draft & map metadata
     const effSkills = getEffectiveSkillCatalog(room.state);
     const shopEligibility = {};
-    const actorIds = ['pc', ...(Array.isArray(room.state.party) ? room.state.party.map((m) => m && m.id).filter(Boolean) : [])];
+    const actorIds = viewMode === 'director'
+      ? ['pc', ...(Array.isArray(room.state.party) ? room.state.party.map((m) => m && m.id).filter(Boolean) : [])]
+      : [viewerId];
     for (const aid of actorIds) {
       try {
         shopEligibility[aid] = checkShopRefreshEligibility(room.state, aid);
@@ -691,8 +721,14 @@ export class RoomStore {
     try {
       worldMapOverview = getWorldMapOverview(room.state);
     } catch { /* ignore */ }
+    const pendingTraitDraft = getPendingTraitDraft(room.state, viewerId);
+    const awayDigestCount = Array.isArray(room.state.awayDigests?.[viewerId])
+      ? room.state.awayDigests[viewerId].length
+      : 0;
 
     masked._catalogMeta = {
+      viewMode,
+      viewerId,
       skills: Array.isArray(effSkills) ? effSkills : (Array.isArray(effSkills?.skills) ? effSkills.skills : []),
       skillCategories: Array.isArray(effSkills?.categories) ? effSkills.categories : SKILL_CATEGORIES,
       pokerEvaluation: room.state.randomizers?.poker?.hand
@@ -701,7 +737,12 @@ export class RoomStore {
       shopEligibility,
       verificationOptions,
       worldMapOverview,
+      pendingTraitDraft,
+      pendingTraitDrafts: viewMode === 'director' ? listPendingTraitDrafts(room.state) : (pendingTraitDraft ? [pendingTraitDraft] : []),
+      awayDigestCount,
+      autopilot: room.state.autopilot || {},
       totalTraitCount: getTotalTraitCount(),
+      openingCoreTraitCount: Array.isArray(INITIAL_CORE_TRAITS) ? INITIAL_CORE_TRAITS.length : 0,
     };
     return masked;
   }
@@ -1041,6 +1082,7 @@ export class RoomStore {
     }
 
     const now = nowIso();
+    let awayDigest = null;
     if (member) {
       if (nicknameCandidate) member.nickname = nicknameCandidate;
       if (clientIdCandidate && !room.members.some((m) => m !== member && m.clientId === clientIdCandidate)) {
@@ -1050,6 +1092,14 @@ export class RoomStore {
       }
       member.online = true;
       member.lastSeenAt = now;
+      if (member.claimedActorId) {
+        try {
+          const consumed = consumeAwayDigest(room.state, member.claimedActorId, { disableAutopilot: true });
+          if (consumed && Array.isArray(consumed.entries) && consumed.entries.length > 0) {
+            awayDigest = consumed;
+          }
+        } catch { /* ignore */ }
+      }
     } else {
       if (!nicknameCandidate) {
         throw httpError(400, 'NICKNAME_REQUIRED', '加入房间必须填写昵称（nickname）。');
@@ -1074,8 +1124,9 @@ export class RoomStore {
       playerToken: member.playerToken,
       role: member.role,
       member: this.toPublicMember(room, member),
+      awayDigest,
       room: this.toPublicRoom(room),
-      state: this.getMaskedState(room),
+      state: this.getMaskedState(room, { viewerId: member.claimedActorId || 'pc', viewMode: 'player' }),
     };
   }
 
@@ -1086,7 +1137,18 @@ export class RoomStore {
       throw httpError(401, 'UNAUTHORIZED', '无效的玩家凭证（x-player-token）。');
     }
     const leavingClientId = member.clientId;
-    if (member.role === 'host' || member.clientId === room.hostClientId || options.markOfflineOnly) {
+    if (member.claimedActorId && room.members.length > 1) {
+      try {
+        setActorAutopilot(room.state, member.claimedActorId, {
+          enabled: true,
+          style: 'conservative',
+          ownerClientId: member.clientId,
+          ownerNickname: member.nickname,
+          reason: '玩家离席，已自动开启稳妥保守 AI 托管',
+        });
+      } catch { /* ignore */ }
+    }
+    if (member.role === 'host' || member.clientId === room.hostClientId || options.markOfflineOnly || options.keepSlotForAutopilot) {
       member.online = false;
       member.lastSeenAt = nowIso();
     } else {
@@ -1111,10 +1173,31 @@ export class RoomStore {
     const changed = Boolean(member.online) !== nextOnline;
     member.online = nextOnline;
     member.lastSeenAt = nowIso();
+    let awayDigest = null;
+    if (changed && member.claimedActorId) {
+      if (!nextOnline && room.members.length > 1) {
+        try {
+          setActorAutopilot(room.state, member.claimedActorId, {
+            enabled: true,
+            style: 'conservative',
+            ownerClientId: member.clientId,
+            ownerNickname: member.nickname,
+            reason: '玩家离线暂离，已切入稳妥保守 AI 托管',
+          });
+        } catch { /* ignore */ }
+      } else if (nextOnline) {
+        try {
+          const consumed = consumeAwayDigest(room.state, member.claimedActorId, { disableAutopilot: true });
+          if (consumed && Array.isArray(consumed.entries) && consumed.entries.length > 0) {
+            awayDigest = consumed;
+          }
+        } catch { /* ignore */ }
+      }
+    }
     if (changed) {
       this._persistRoom(room);
     }
-    return { changed, room: this.toPublicRoom(room) };
+    return { changed, awayDigest, room: this.toPublicRoom(room) };
   }
 
   claimCharacter(roomCode, playerToken, body = {}) {
@@ -1226,6 +1309,37 @@ export class RoomStore {
     const now = nowIso();
     const state = room.state;
     const scene = state.scene || {};
+
+    // Auto-append conservative AI autopilot actions for away/offline claimed characters
+    if (state.autopilot && typeof state.autopilot === 'object') {
+      const submittedActorIds = new Set(submissions.map((s) => s.actorId).filter(Boolean));
+      for (const [aid, ap] of Object.entries(state.autopilot)) {
+        if (!ap || !ap.enabled || submittedActorIds.has(aid)) continue;
+        try {
+          const autoAct = generateConservativeAutopilotAction(state, aid);
+          const resolved = resolveActorInState(state, aid);
+          const actorName = resolved ? (resolved.actor.name || aid) : aid;
+          submissions.push({
+            clientId: ap.ownerClientId || `autopilot-${aid}`,
+            nickname: `${ap.ownerNickname || actorName}（🤖稳妥托管）`,
+            actorId: aid,
+            actorName,
+            indexes: [],
+            texts: [],
+            custom: autoAct?.actionText || autoAct?.summary || '保持稳妥防卫、保护队友并节省资源。',
+            autopilot: true,
+            submittedAt: now,
+          });
+          recordAwayDigestEntry(state, {
+            actorId: aid,
+            sceneTitle: scene.title || '',
+            summary: `小队在「${scene.title || '当前场景'}」推进了一拍行动。`,
+            actorAction: autoAct?.actionText || autoAct?.summary || '稳妥保守托管行动',
+          });
+        } catch { /* ignore */ }
+      }
+    }
+
     const turnBatch = {
       batchId: randomUUID(),
       roomCode: room.roomCode,
@@ -1662,6 +1776,8 @@ export class RoomStore {
       'register-event',
       'squad-split',
       'deception-update',
+      'update-perceived',
+      'npc-upsert',
       'board-module-toggle',
       'social-assign',
       'blueprint-update',
@@ -1671,13 +1787,17 @@ export class RoomStore {
       'skill-grant',
     ]);
     if (hostOnlyActions.has(action) && !isHostOrAdmin) {
-      throw httpError(403, 'FORBIDDEN', `操作「${action}」仅限房间房主或管理员执行。`);
+      throw httpError(403, 'FORBIDDEN', `操作「${action}」仅限房间房主、导演或管理员执行。`);
     }
 
-    const activeActorId = cleanString(
-      body.actorId || authContext?.member?.claimedActorId || state.shop?.activeActorId || 'pc',
+    const viewMode = authContext?.viewMode === 'director' ? 'director' : 'player';
+    const viewerId = cleanString(
+      authContext?.viewerId || authContext?.member?.claimedActorId || 'pc',
       60,
     ) || 'pc';
+    const activeActorId = viewMode === 'director'
+      ? (cleanString(body.actorId || viewerId || state.shop?.activeActorId || 'pc', 60) || 'pc')
+      : viewerId;
 
     let result = null;
     let resetRound = false;
@@ -1770,6 +1890,50 @@ export class RoomStore {
           }
           break;
         }
+        case 'traits-roll-opening': {
+          const drawn = rollOpeningTraits(Number(body.count) || 3, {
+            category: body.category || undefined,
+            allowCursed: body.allowCursed !== false,
+            excludeIds: Array.isArray(body.excludeIds) ? body.excludeIds : undefined,
+          });
+          if (body.apply === true) {
+            result = applyCharacterTraits(
+              state,
+              activeActorId,
+              drawn.map((t) => t.id),
+              { replace: body.replace === true },
+            );
+            result.drawnTraits = drawn;
+          } else {
+            result = { drawnTraits: drawn, summary: `已从开局核心词条池抽取 ${drawn.length} 个候选词条` };
+          }
+          break;
+        }
+        case 'trait-draft-draw':
+          result = drawMidGameTraitChoices(state, activeActorId, {
+            count: Number(body.count) || 3,
+            triggerReason: cleanString(body.triggerReason || body.reason, 120) || '局中词条觉醒抽卡',
+            category: body.category || undefined,
+            allowCursed: body.allowCursed !== false,
+          });
+          break;
+        case 'trait-draft-reroll':
+          result = rerollTraitDraft(state, activeActorId, body);
+          break;
+        case 'trait-draft-claim':
+          result = claimTraitDraftChoice(state, activeActorId, cleanString(body.traitId, 80));
+          break;
+        case 'update-perceived':
+          result = (body.hpDelta !== undefined || body.qiDelta !== undefined) && !body.attributes && !body.items
+            ? adjustPerceivedVital(state, body)
+            : updatePerceivedSheet(state, body);
+          break;
+        case 'npc-upsert':
+          result = upsertNpc(state, body.npc || body);
+          break;
+        case 'npc-interact':
+          result = interactWithNpc(state, { ...body, actorId: activeActorId });
+          break;
         case 'board-module-toggle':
           result = toggleBoardGameModule(
             state,
@@ -1920,7 +2084,7 @@ export class RoomStore {
       result,
       summary: (result && typeof result === 'object' && result.summary) ? result.summary : '',
       room: this.toPublicRoom(room),
-      state: this.getMaskedState(room),
+      state: this.getMaskedState(room, { viewerId, viewMode }),
     };
   }
 
@@ -2110,7 +2274,7 @@ export class RoomStore {
     return {
       exportedAt: nowIso(),
       service: 'dsh-trpg-server',
-      version: '2.2.0',
+      version: '2.3.0',
       roomMeta: {
         roomCode: room.roomCode,
         title: room.state?.campaign?.title || room.title || '',
@@ -2649,6 +2813,130 @@ export class RoomStore {
     };
   }
 
+  /**
+   * Director Mode Password Auth (`POST /api/rooms/:code/director-auth`).
+   */
+  handleDirectorAuth(roomCode, body = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const act = cleanString(body.action || 'verify', 30).toLowerCase();
+    if (act === 'set-pin' || act === 'change-pin') {
+      try {
+        const res = setDirectorPin(room.state, body.newPin || body.pin, body.currentPin);
+        this._persistRoom(room);
+        return { ok: true, action: 'set-pin', ...res };
+      } catch (err) {
+        throw httpError(403, err.code || 'DIRECTOR_PIN_INVALID', err.message || '导演密码校验失败。');
+      }
+    }
+    const ver = verifyDirectorPin(room.state, body.pin || '');
+    if (!ver.ok) {
+      throw httpError(403, 'DIRECTOR_PIN_INVALID', ver.message || '导演密码错误。');
+    }
+    return {
+      ok: true,
+      action: 'verify',
+      viewMode: 'director',
+      message: ver.message || '已通过密码验证，切换至导演模式。',
+      state: this.getMaskedState(room, { viewMode: 'director' }),
+    };
+  }
+
+  /**
+   * Living World NPC Board (`GET|POST /api/rooms/:code/npcs`).
+   */
+  getNpcBoard(roomCode, viewOptions = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const masked = this.getMaskedState(room, viewOptions);
+    return {
+      ok: true,
+      roomCode: room.roomCode,
+      npcs: Array.isArray(masked.npcs) ? masked.npcs : [],
+      room: this.toPublicRoom(room),
+      state: masked,
+    };
+  }
+
+  executeNpcAction(roomCode, authContext, body = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const sub = cleanString(body.subAction || body.action || 'interact', 30).toLowerCase();
+    const viewMode = authContext?.viewMode === 'director' ? 'director' : 'player';
+    const viewerId = cleanString(authContext?.viewerId || authContext?.member?.claimedActorId || 'pc', 60) || 'pc';
+
+    let result;
+    try {
+      if (sub === 'upsert') {
+        if (!(authContext && authContext.isHostOrAdmin)) {
+          throw httpError(403, 'FORBIDDEN', '新建/修改世界 NPC 仅限房主、导演或管理员操作。');
+        }
+        result = upsertNpc(room.state, body.npc || body);
+      } else {
+        result = interactWithNpc(room.state, {
+          ...body,
+          actorId: viewerId,
+          actionType: body.actionType || body.kind || 'chat',
+        });
+      }
+    } catch (err) {
+      if (err && err.status) throw err;
+      throw httpError(400, err.code || 'NPC_ACTION_FAILED', err.message || 'NPC 互动执行失败。');
+    }
+
+    this.commitDirectStateMutation(roomCode, { resetRound: false });
+    const masked = this.getMaskedState(room, { viewerId, viewMode });
+    return {
+      ok: true,
+      subAction: sub,
+      result,
+      summary: (result && result.summary) || '',
+      npcs: Array.isArray(masked.npcs) ? masked.npcs : [],
+      room: this.toPublicRoom(room),
+      state: masked,
+    };
+  }
+
+  /**
+   * Away Digest & Conservative AI Autopilot Control (`GET|POST /api/rooms/:code/away-digest`).
+   */
+  handleAwayDigest(roomCode, authContext, body = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    const actorId = cleanString(
+      body.actorId || authContext?.member?.claimedActorId || 'pc',
+      60,
+    ) || 'pc';
+    const act = cleanString(body.action || 'consume', 30).toLowerCase();
+
+    if (act === 'set-autopilot') {
+      const res = setActorAutopilot(room.state, actorId, {
+        enabled: body.enabled !== false,
+        style: 'conservative',
+        ownerClientId: authContext?.member?.clientId,
+        ownerNickname: authContext?.member?.nickname,
+        reason: cleanString(body.reason, 120) || '手动切换稳妥保守 AI 托管',
+      });
+      this.commitDirectStateMutation(roomCode, { resetRound: false });
+      return { ok: true, action: 'set-autopilot', autopilot: res, room: this.toPublicRoom(room), state: this.getMaskedState(room, { viewerId: actorId }) };
+    }
+
+    const peek = act === 'peek';
+    const digest = consumeAwayDigest(room.state, actorId, {
+      peek,
+      disableAutopilot: !peek && body.disableAutopilot !== false,
+    });
+    if (!peek) this._persistRoom(room);
+    return {
+      ok: true,
+      action: peek ? 'peek' : 'consume',
+      actorId,
+      digest,
+      autopilot: room.state.autopilot?.[actorId] || null,
+      room: this.toPublicRoom(room),
+    };
+  }
+
   findRoomByCampaignOrCode({ roomCode = '', campaignId = '' } = {}) {
     const cleanCode = cleanString(roomCode, 16).toUpperCase();
     if (cleanCode && this.rooms.has(cleanCode)) {
@@ -2756,6 +3044,21 @@ export class RoomStore {
         roomCode: item.roomCode || '',
         campaignId,
       });
+
+      // v2.3.0: Strictly limit Cloud<->Local Auto-Sync (`/api/sync/handshake`) to SOLO mode ONLY!
+      const isExplicitMultiplayer =
+        String(body.mode || item.mode || item.sessionKind || '').toLowerCase() === 'multiplayer'
+        || Boolean(existingRoom && existingRoom.members.filter((m) => m.clientId !== clientId).length > 0);
+      if (isExplicitMultiplayer) {
+        results.push({
+          campaignId,
+          roomCode: existingRoom ? existingRoom.roomCode : cleanString(item.roomCode || '', 16).toUpperCase(),
+          action: 'skipped_multiplayer_session',
+          message: '联机多人房间采用按局实时同步，不覆盖单人云端存档。',
+          shouldBroadcast: false,
+        });
+        continue;
+      }
 
       // Case A: No matching room on server yet -> upload as new room
       if (!existingRoom) {

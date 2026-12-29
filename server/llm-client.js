@@ -16,31 +16,31 @@ import { randomInt } from 'node:crypto';
 export const PROVIDER_PRESETS = [
   {
     id: 'deepseek',
-    label: 'DeepSeek 官方开放平台',
+    label: 'DeepSeek 官方开放平台 (api.deepseek.com)',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-v4.1-flash',
+    defaultModel: 'deepseek-chat',
     thinkingFormat: 'deepseek',
     requiresApiKey: true,
     supportsBalance: true,
     portalUrl: 'https://platform.deepseek.com/api_keys',
     models: [
       {
-        id: 'deepseek-v4.1-flash',
-        name: 'DeepSeek-V4.1-Flash',
-        label: 'DeepSeek-V4.1-Flash（原生极速无思考 · 1000K）',
-        contextWindow: 1000000,
-        maxTokens: 384000,
-        input: ['text', 'image'],
+        id: 'deepseek-chat',
+        name: 'DeepSeek 官方最新对话模型 (deepseek-chat)',
+        label: 'DeepSeek 官方最新对话模型 (deepseek-chat) · 极速关闭思考 [推荐默认]',
+        contextWindow: 128000,
+        maxTokens: 8192,
+        input: ['text'],
         supportsThinking: false,
         efforts: ['off'],
       },
       {
-        id: 'deepseek-v4.1-flash-1214',
-        name: 'DeepSeek-V4.1-Flash-1214',
-        label: 'DeepSeek-V4.1-Flash-1214（支持 off/low/high/max 思考切换 · 1000K）',
-        contextWindow: 1000000,
-        maxTokens: 384000,
-        input: ['text', 'image'],
+        id: 'deepseek-reasoner',
+        name: 'DeepSeek 官方深度思考模型 (deepseek-reasoner)',
+        label: 'DeepSeek 官方深度思考模型 (deepseek-reasoner)',
+        contextWindow: 128000,
+        maxTokens: 32768,
+        input: ['text'],
         supportsThinking: true,
         reasoningEfforts: { low: 'low', high: 'high', max: 'max', off: null },
         efforts: ['off', 'low', 'high', 'max'],
@@ -663,7 +663,8 @@ export class LlmConfigStore {
       dshProviderId: '',
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: '',
-      model: 'deepseek-v4.1-flash',
+      savedKeysByPreset: {},
+      model: 'deepseek-chat',
       thinkingMode: 'off',
       reasoningEffort: 'off',
       thinkingFormat: 'deepseek',
@@ -754,22 +755,30 @@ export class LlmConfigStore {
     const presetId = typeof raw.providerPreset === 'string' && raw.providerPreset.trim()
       ? raw.providerPreset.trim()
       : (previous.providerPreset || 'deepseek');
-    const dshProviderId = typeof raw.dshProviderId === 'string'
+    const explicitDsh = typeof raw.dshProviderId === 'string'
       ? raw.dshProviderId.trim()
-      : (presetId.startsWith('dsh:') ? presetId.slice(4) : (previous.dshProviderId || ''));
+      : (typeof raw.providerId === 'string' ? raw.providerId.trim() : null);
+    let dshProviderId = '';
+    if (explicitDsh !== null) {
+      dshProviderId = explicitDsh;
+    } else if (presetId.startsWith('dsh:')) {
+      dshProviderId = presetId.slice(4);
+    } else if (presetId === previous.providerPreset) {
+      dshProviderId = previous.dshProviderId || '';
+    }
 
     const cat = this.getDiscoveredCatalog();
     const matchedDshProv = dshProviderId
       ? cat.providers.find((p) => p.id === dshProviderId)
-      : cat.providers.find((p) => p.id === presetId);
+      : (presetId !== 'deepseek' ? cat.providers.find((p) => p.id === presetId) : null);
     const matchedPreset = PROVIDER_PRESETS.find((p) => p.id === presetId) || PROVIDER_PRESETS[0];
 
     const baseUrl = normalizeBaseUrl(
-      raw.baseUrl || (matchedDshProv && matchedDshProv.baseUrl) || previous.baseUrl || matchedPreset.baseUrl,
+      raw.baseUrl || (matchedDshProv && matchedDshProv.baseUrl) || (presetId !== previous.providerPreset ? matchedPreset.baseUrl : previous.baseUrl) || matchedPreset.baseUrl,
     );
     const model = typeof raw.model === 'string' && raw.model.trim()
       ? raw.model.trim().slice(0, 120)
-      : (previous.model || (matchedDshProv?.models?.[0]?.id) || matchedPreset.defaultModel || 'deepseek-v4.1-flash');
+      : (previous.model || (matchedDshProv?.models?.[0]?.id) || matchedPreset.defaultModel || 'deepseek-chat');
 
     const rawEffort = typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort.trim().toLowerCase() : '';
     let thinkingMode = raw.thinkingMode === 'on' ? 'on' : (raw.thinkingMode === 'off' ? 'off' : '');
@@ -796,21 +805,45 @@ export class LlmConfigStore {
       ? maxTokNum
       : (previous.maxTokens ?? 4096);
 
-    let apiKey = previous.apiKey || '';
+    // Per-provider saved API key vault (never wipes DeepSeek Official key when switching to DSH directory!)
+    const savedKeysByPreset = {
+      ...(previous.savedKeysByPreset && typeof previous.savedKeysByPreset === 'object' ? previous.savedKeysByPreset : {}),
+      ...(raw.savedKeysByPreset && typeof raw.savedKeysByPreset === 'object' ? raw.savedKeysByPreset : {}),
+    };
+    const prevKeySlot = previous.dshProviderId ? `dsh:${previous.dshProviderId}` : (previous.providerPreset || 'deepseek');
+    if (previous.apiKey && !savedKeysByPreset[prevKeySlot]) {
+      savedKeysByPreset[prevKeySlot] = previous.apiKey;
+    }
+
+    const nextKeySlot = (matchedDshProv || dshProviderId)
+      ? `dsh:${matchedDshProv ? matchedDshProv.id : dshProviderId}`
+      : presetId;
+
+    let apiKey = savedKeysByPreset[nextKeySlot] || (nextKeySlot === prevKeySlot ? (previous.apiKey || '') : '');
     if (raw.clearApiKey === true) {
       apiKey = '';
+      delete savedKeysByPreset[nextKeySlot];
     } else if (typeof raw.apiKey === 'string') {
       const candidate = raw.apiKey.trim();
       if (candidate && !candidate.includes('****')) {
         apiKey = candidate;
+        savedKeysByPreset[nextKeySlot] = candidate;
       }
     }
 
+    const isBuiltInPreset = PROVIDER_PRESETS.some((p) => p.id === presetId);
+    const resolvedPreset = (matchedDshProv || dshProviderId)
+      ? (PROVIDER_PRESETS.some((p) => p.id === (matchedDshProv ? matchedDshProv.id : dshProviderId))
+        ? (matchedDshProv ? matchedDshProv.id : dshProviderId)
+        : 'custom')
+      : (isBuiltInPreset ? presetId : 'custom');
+
     return {
-      providerPreset: presetId,
+      providerPreset: resolvedPreset,
       dshProviderId: matchedDshProv ? matchedDshProv.id : dshProviderId,
       baseUrl,
       apiKey,
+      savedKeysByPreset,
       model,
       thinkingMode,
       reasoningEffort,
@@ -837,7 +870,7 @@ export class LlmConfigStore {
 
       current = {
         ...current,
-        providerPreset: `dsh:${chosenProv.id}`,
+        providerPreset: PROVIDER_PRESETS.some((p) => p.id === chosenProv.id) ? chosenProv.id : 'custom',
         dshProviderId: chosenProv.id,
         baseUrl: chosenProv.baseUrl || current.baseUrl,
         apiKey: current.apiKey || chosenProv._resolvedKey || '',
@@ -926,6 +959,17 @@ export class LlmConfigStore {
 
   getPublicConfig() {
     const eff = this.getEffectiveConfig();
+    const savedMap = this.config.savedKeysByPreset && typeof this.config.savedKeysByPreset === 'object'
+      ? this.config.savedKeysByPreset
+      : {};
+    const savedPresetsWithKey = [];
+    const savedPresetKeyMasks = {};
+    for (const [k, v] of Object.entries(savedMap)) {
+      if (typeof v === 'string' && v.trim()) {
+        savedPresetsWithKey.push(k);
+        savedPresetKeyMasks[k] = maskApiKey(v);
+      }
+    }
     return {
       providerPreset: eff.providerPreset,
       dshProviderId: eff.dshProviderId || '',
@@ -941,6 +985,8 @@ export class LlmConfigStore {
       efforts: eff.modelMeta?.efforts || ['off', 'low', 'high', 'max'],
       hasApiKey: Boolean(eff.apiKey),
       apiKeyMasked: maskApiKey(eff.apiKey),
+      savedPresetsWithKey,
+      savedPresetKeyMasks,
       source: eff.source,
       updatedAt: this.config.updatedAt,
     };
@@ -948,18 +994,14 @@ export class LlmConfigStore {
 
   getFullModalPayload() {
     const cat = this.getDiscoveredCatalog();
-    const suppressed = new Set(cat.suppressedProviders);
-    // Filter out built-in presets explicitly suppressed when discovered DSH providers are active
-    const filteredPresets = cat.providers.length > 0
-      ? PROVIDER_PRESETS.filter((p) => !suppressed.has(p.id))
-      : PROVIDER_PRESETS;
-
+    // Always keep ALL bottom standard presets (incl. DeepSeek Official API with `deepseek-chat`/`deepseek-reasoner`)
+    // alongside top DSH `discoveredProviders` so users can 1-click switch between both sections!
     return {
       config: this.getPublicConfig(),
       discoveredProviders: this.getPublicDiscoveredProviders(),
       agentDefault: cat.agentDefault,
       suppressedProviders: cat.suppressedProviders,
-      presets: filteredPresets,
+      presets: PROVIDER_PRESETS,
     };
   }
 

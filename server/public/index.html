@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>跑团台 · 巨型世界引擎与联机中枢 v2.2 (DSH TRPG Desk)</title>
+  <title>跑团台 · 巨型世界引擎与联机中枢 v2.3 (DSH TRPG Desk)</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -31,7 +31,7 @@
           </svg>
         </div>
         <div class="brand-copy">
-          <div class="brand-eyebrow">DSH TRPG DESK · MEGA ENGINE v2.2</div>
+          <div class="brand-eyebrow">DSH TRPG DESK · MEGA ENGINE v2.3</div>
           <h1 class="brand-title">跑团台 · 巨型世界引擎与联机中枢</h1>
         </div>
       </div>
@@ -50,6 +50,15 @@
       </nav>
 
       <div class="topbar-actions">
+        <button type="button" class="btn btn-sm" id="btn-open-vault" title="管理多槽位云端存档库、下载旧档离线玩或上传平行时空分支">
+          💾 云端存档库
+        </button>
+        <button type="button" class="btn btn-sm" id="btn-view-mode" title="切换游玩模式（严格视角隔离）或输入密码进入导演模式">
+          🎭 游玩模式
+        </button>
+        <button type="button" class="btn btn-sm" id="btn-server-update" title="检查 GitHub Release 最新版本并一键更新服务端内核">
+          🔄 更新 <span class="hud-badge hud-badge--warn hidden" id="update-avail-badge">NEW</span>
+        </button>
         <button type="button" class="btn btn-sm" id="btn-ui-appearance" title="调节字号、字体、卡片毛玻璃通透度与排版密度">
           🎨 外观
         </button>
@@ -70,7 +79,7 @@
     <main id="view-library" class="main-view">
       <section class="hud-card forge-hero">
         <div class="forge-hero-copy">
-          <div class="kicker">MEGA WORLD ENGINE v2.2 · 默认主推《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》+ 27 套世界 + 迷雾大地图 + 4,010 词条</div>
+          <div class="kicker">MEGA WORLD ENGINE v2.3 · 28 套世界 + 导演/游玩视角隔离 + 活态 NPC 支线 + 迷雾大地图 + 4,010 词条</div>
           <h2 class="forge-hero-title">28 套完整世界骨架 · 非线性迷雾大地图与多视角平行叙事 · 12 款热插拔桌游</h2>
           <p class="forge-hero-desc">
             支持一键开启默认主推轻小说恋爱悬疑《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》，或任选 28 套内置世界（含 7 套豪华桌游专场）；自由探索迷雾世界地图、邀约同伴闯副本，支持「⚡ 速通积分榜」与「♾ 无限章节模式」。
@@ -181,9 +190,10 @@
         <nav class="trpg-tabs" id="trpg-tabs" role="tablist" aria-label="跑团全功能视图">
           <button type="button" class="trpg-tab active" data-tab="overview" role="tab">总览与检定</button>
           <button type="button" class="trpg-tab" data-tab="map" role="tab">🗺 世界地图</button>
-          <button type="button" class="trpg-tab" data-tab="player" role="tab">主角与技能</button>
-          <button type="button" class="trpg-tab" data-tab="party" role="tab">同队与迷雾</button>
-          <button type="button" class="trpg-tab" data-tab="shop" role="tab">专属商店与卡牌</button>
+          <button type="button" class="trpg-tab" data-tab="player" role="tab">我的角色卡与验真</button>
+          <button type="button" class="trpg-tab" data-tab="party" role="tab">同队与底牌档案</button>
+          <button type="button" class="trpg-tab" data-tab="npcs" role="tab">🧑‍🤝‍🧑 NPC 看板</button>
+          <button type="button" class="trpg-tab" data-tab="shop" role="tab">我的专属商店</button>
           <button type="button" class="trpg-tab" data-tab="director" role="tab">导演与终局</button>
           <button type="button" class="trpg-tab" data-tab="clues" role="tab">线索簿</button>
           <button type="button" class="trpg-tab" data-tab="choices" role="tab">选择记录</button>
@@ -203,7 +213,7 @@
         <article class="hud-card stat-card">
           <div class="stat-kicker">SERVICE STATUS · 服务状态</div>
           <div class="stat-value" id="stat-status">检测中</div>
-          <div class="stat-sub" id="stat-version">dsh-trpg-server v2.2.0</div>
+          <div class="stat-sub" id="stat-version">dsh-trpg-server v2.3.0</div>
         </article>
         <article class="hud-card stat-card">
           <div class="stat-kicker">UPTIME · 运行时长</div>
@@ -229,6 +239,7 @@
             <h2 class="section-title">房间管理、时长赛制热调与存档调度</h2>
           </div>
           <div class="toolbar">
+            <button type="button" class="btn btn-gold" id="btn-console-server-update">🔄 在线更新服务端</button>
             <button type="button" class="btn btn-primary" id="btn-open-create-room">+ 创建房间</button>
             <button type="button" class="btn" id="btn-open-import-save">导入 JSON 存档</button>
             <button type="button" class="btn btn-ghost" id="btn-refresh-console">刷新列表</button>

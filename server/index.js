@@ -15,10 +15,13 @@ import {
   queryDeepSeekBalance,
 } from './llm-client.js';
 import { ServerGmRunner } from './gm-runner.js';
+import { checkServerUpdate, applyServerUpdate } from './updater.js';
+import { SaveVaultStore } from './save-vault.js';
+import { verifyDirectorPin, DEFAULT_DIRECTOR_PIN } from './engine-core/director-config.js';
 import * as worldPresetsModule from './engine-core/world-presets.js';
 
 export const SERVICE_NAME = 'dsh-trpg-server';
-export const SERVICE_VERSION = '2.2.0';
+export const SERVICE_VERSION = '2.3.0';
 export const SUBPATH_PREFIX = '/trpg-hub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,7 +45,7 @@ function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, x-player-token, x-admin-pin, x-dsh-trpg-action',
+    'Content-Type, x-player-token, x-admin-pin, x-director-pin, x-view-mode, x-dsh-trpg-action',
   );
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
 }
@@ -167,6 +170,7 @@ export function createTrpgServer(options = {}) {
 
   const startedAtMs = Date.now();
   const store = new RoomStore({ dataDir });
+  const vaultStore = new SaveVaultStore(dataDir);
   const llmStore = new LlmConfigStore(dataDir, {
     dshHome: options.dshHome,
     disableDshDiscovery: options.disableDshDiscovery,
@@ -305,6 +309,42 @@ export function createTrpgServer(options = {}) {
     return '';
   }
 
+  function extractDirectorPin(req, urlObj, body = null) {
+    const header = req.headers['x-director-pin'];
+    if (typeof header === 'string' && header.trim()) return header.trim();
+    const queryPin = urlObj.searchParams.get('directorPin');
+    if (typeof queryPin === 'string' && queryPin.trim()) return queryPin.trim();
+    if (body && typeof body.directorPin === 'string' && body.directorPin.trim()) {
+      return body.directorPin.trim();
+    }
+    return '';
+  }
+
+  function resolveViewContext(req, urlObj, body, room, member) {
+    const viewerId = cleanString(
+      (member && member.claimedActorId) || urlObj.searchParams.get('viewerId') || (body && body.viewerId) || 'pc',
+      60,
+    ) || 'pc';
+    const requestedMode = cleanString(
+      req.headers['x-view-mode'] || urlObj.searchParams.get('view') || (body && body.viewMode) || 'player',
+      30,
+    ).toLowerCase();
+    const wantsDirector = requestedMode === 'director' || requestedMode === 'gm_secrets';
+    if (!wantsDirector) {
+      return { viewerId, viewMode: 'player', isDirectorAuthed: false };
+    }
+    const dirPin = extractDirectorPin(req, urlObj, body);
+    const pinOk = Boolean(dirPin) && Boolean(room?.state) && verifyDirectorPin(room.state, dirPin).ok;
+    const hostOrAdmin = isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body);
+    // Strict Director Mode: requires either valid Director PIN OR legacy `?view=gm_secrets` by room host/admin
+    const allowed = pinOk || (requestedMode === 'gm_secrets' && hostOrAdmin) || (isAdminAuthorized(req, urlObj, body) && !dirPin && requestedMode === 'director');
+    return {
+      viewerId,
+      viewMode: allowed ? 'director' : 'player',
+      isDirectorAuthed: allowed,
+    };
+  }
+
   function isAdminAuthorized(req, urlObj, body = null) {
     if (adminPin) {
       const provided = extractAdminPin(req, urlObj, body);
@@ -391,7 +431,47 @@ export function createTrpgServer(options = {}) {
       return;
     }
 
-    // GET /api/presets — 22 Built-in Standard Campaigns + Engine Metadata
+    // GET /api/update/check (One-Click GitHub Online Self-Update Check — #104)
+    if (req.method === 'GET' && pathname === '/api/update/check') {
+      const info = await checkServerUpdate(SERVICE_VERSION, {
+        repo: options.updateRepo,
+        apiBase: options.updateApiBase,
+      });
+      sendJson(res, 200, info);
+      return;
+    }
+
+    // POST /api/update/apply (Requires Admin PIN or Director PIN -> Backup + Overlay + Auto Kernel Restart)
+    if (req.method === 'POST' && pathname === '/api/update/apply') {
+      const body = await readJsonBody(req);
+      const dirPin = extractDirectorPin(req, urlObj, body);
+      const dirPinValid = Boolean(dirPin) && safeCompareStrings(dirPin, DEFAULT_DIRECTOR_PIN);
+      const adminOk = adminPin
+        ? isAdminAuthorized(req, urlObj, body)
+        : (isAdminAuthorized(req, urlObj, body) || dirPinValid);
+      if (!adminOk && !dirPinValid) {
+        const err = new Error('执行服务端在线更新需要管理员口令（x-admin-pin）或导演密码（x-director-pin）。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      const applied = await applyServerUpdate({
+        currentVersion: SERVICE_VERSION,
+        serverDir: options.updateServerDir || __dirname,
+        dataDir,
+        repo: options.updateRepo,
+        apiBase: options.updateApiBase,
+        targetUrl: body.tarballUrl || undefined,
+        targetVersion: body.targetVersion || undefined,
+        expectedSha256: body.expectedSha256 || undefined,
+        dryRunRestart: Boolean(options.dryRunRestart || body.dryRunRestart),
+        onRestart: options.onRestart,
+      });
+      sendJson(res, 200, applied);
+      return;
+    }
+
+    // GET /api/presets — 28 Built-in Standard Campaigns + Engine Metadata
     if (req.method === 'GET' && pathname === '/api/presets') {
       const meta = store.getEngineMetadata();
       sendJson(res, 200, {
@@ -474,11 +554,24 @@ export function createTrpgServer(options = {}) {
       return;
     }
 
-    // POST /api/sync/handshake (Dynamic Hybrid Frontend/Backend Continuity — #57)
+    // POST /api/sync/handshake (Dynamic Hybrid Frontend/Backend Continuity — SOLO only + Auto-Copy to Vault!)
     if (req.method === 'POST' && pathname === '/api/sync/handshake') {
       const body = await readJsonBody(req);
       const synced = store.syncHandshake(body);
       for (const item of synced.results) {
+        if (item.roomCode && item.action !== 'skipped_multiplayer_session') {
+          try {
+            const rawRoom = store.getRoomRaw(item.roomCode);
+            if (rawRoom && rawRoom.state) {
+              const autoSlot = vaultStore.autoSnapshotIfNew({
+                state: rawRoom.state,
+                campaignId: item.campaignId,
+                sourceDevice: body.deviceKind || 'client',
+              });
+              if (autoSlot) item.vaultSlotId = autoSlot.slotId;
+            }
+          } catch { /* non-fatal vault copy error */ }
+        }
         if (item.shouldBroadcast) {
           broadcastToRoom(item.roomCode, {
             type: 'state_updated',
@@ -495,6 +588,83 @@ export function createTrpgServer(options = {}) {
       }
       sendJson(res, 200, synced);
       return;
+    }
+
+    // =========================================================================
+    // Cloud Save Vault & Parallel-Timeline Branching (`/api/vault/*` — #112)
+    // =========================================================================
+
+    // GET /api/vault
+    if (req.method === 'GET' && pathname === '/api/vault') {
+      const campaignId = cleanString(urlObj.searchParams.get('campaignId') || '', 100);
+      const slotKind = cleanString(urlObj.searchParams.get('slotKind') || '', 40);
+      sendJson(res, 200, {
+        ok: true,
+        slots: vaultStore.listSlots({ campaignId, slotKind }),
+      });
+      return;
+    }
+
+    // POST /api/vault/save
+    if (req.method === 'POST' && pathname === '/api/vault/save') {
+      const body = await readJsonBody(req);
+      let stateToSave = body.state;
+      if (!stateToSave && body.roomCode) {
+        const srcRoom = store.requireRoom(body.roomCode);
+        stateToSave = srcRoom.state;
+      }
+      const saved = vaultStore.saveSlot({
+        ...body,
+        state: stateToSave,
+      });
+      sendJson(res, 201, saved);
+      return;
+    }
+
+    // POST /api/vault/:slotId/load-room
+    const vaultLoadMatch = pathname.match(/^\/api\/vault\/([A-Za-z0-9_-]{4,100})\/load-room$/);
+    if (vaultLoadMatch && req.method === 'POST') {
+      const slotId = vaultLoadMatch[1];
+      const body = await readJsonBody(req);
+      const { slot, state } = vaultStore.getSlot(slotId);
+      const created = store.createRoom({
+        nickname: cleanString(body.nickname, 40) || '存档旅人',
+        clientId: cleanString(body.clientId, 80) || undefined,
+        pin: body.pin || '',
+        turnMode: body.turnMode || 'all-ready',
+        gmMode: body.gmMode || 'server-engine',
+        originCampaignId: slot.campaignId,
+        title: body.title || slot.title,
+        state,
+      });
+      sendJson(res, 201, {
+        ok: true,
+        slot,
+        ...created,
+      });
+      return;
+    }
+
+    // GET / DELETE /api/vault/:slotId
+    const vaultItemMatch = pathname.match(/^\/api\/vault\/([A-Za-z0-9_-]{4,100})$/);
+    if (vaultItemMatch) {
+      const slotId = vaultItemMatch[1];
+      if (req.method === 'GET') {
+        const data = vaultStore.getSlot(slotId);
+        sendJson(res, 200, { ok: true, slot: data.slot, state: data.state });
+        return;
+      }
+      if (req.method === 'DELETE') {
+        if (adminPin && !isAdminAuthorized(req, urlObj)) {
+          const err = new Error('删除云端存档槽位需要管理员口令（x-admin-pin）。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const del = vaultStore.deleteSlot(slotId);
+        sendJson(res, 200, del);
+        return;
+      }
     }
 
     // GET or POST /api/llm-balance (DeepSeek Official /user/balance query)
@@ -609,16 +779,131 @@ export function createTrpgServer(options = {}) {
           err.code = 'PIN_REQUIRED';
           throw err;
         }
-        const wantGmView =
-          urlObj.searchParams.get('view') === 'gm_secrets'
-          && (isRoomHost(req, urlObj, null, room) || isAdminAuthorized(req, urlObj));
+        const viewCtx = resolveViewContext(req, urlObj, null, room, member);
         sendJson(res, 200, {
           ok: true,
+          viewMode: viewCtx.viewMode,
+          viewerId: viewCtx.viewerId,
           room: store.toPublicRoom(room),
-          state: store.getMaskedState(room, { gmView: wantGmView }),
+          state: store.getMaskedState(room, viewCtx),
           pendingDispatch: room.lastTurnBatch || null,
           gmRunning: gmRunner.isRunning(roomCode),
         });
+        return;
+      }
+
+      // POST /api/rooms/:code/director-auth (Verify or Change Director Mode PIN)
+      if (req.method === 'POST' && subaction === 'director-auth') {
+        const body = await readJsonBody(req);
+        const resAuth = store.handleDirectorAuth(roomCode, body);
+        sendJson(res, 200, resAuth);
+        return;
+      }
+
+      // GET|POST /api/rooms/:code/npcs (Living World NPC & Non-Main-Plot Side-Quest Board)
+      if ((req.method === 'GET' || req.method === 'POST') && subaction === 'npcs') {
+        const room = store.requireRoom(roomCode);
+        const body = req.method === 'POST' ? await readJsonBody(req) : {};
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const hostOrAdmin = isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body);
+        const viewCtx = resolveViewContext(req, urlObj, body, room, member);
+        if (req.method === 'GET') {
+          if (room.pinHash && !member && !hostOrAdmin) {
+            const err = new Error('查看 NPC 看板需要成员凭证或管理员口令。');
+            err.status = 403;
+            err.code = 'FORBIDDEN';
+            throw err;
+          }
+          sendJson(res, 200, store.getNpcBoard(roomCode, viewCtx));
+          return;
+        }
+        if (!member && !hostOrAdmin && !viewCtx.isDirectorAuthed) {
+          const err = new Error('与 NPC 互动需要成员凭证或导演权限。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const acted = store.executeNpcAction(roomCode, {
+          member,
+          isHostOrAdmin: hostOrAdmin || viewCtx.isDirectorAuthed,
+          viewerId: viewCtx.viewerId,
+          viewMode: viewCtx.viewMode,
+        }, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: acted.room,
+          state: acted.state,
+          source: 'npc-action',
+        });
+        sendJson(res, 200, acted);
+        return;
+      }
+
+      // POST /api/rooms/:code/perceived (Update Viewer's Perceived Sheet Ledger)
+      if (req.method === 'POST' && subaction === 'perceived') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        const dirPin = extractDirectorPin(req, urlObj, body);
+        const canEdit = isRoomHost(req, urlObj, body, room)
+          || isAdminAuthorized(req, urlObj, body)
+          || (Boolean(dirPin) && verifyDirectorPin(room.state, dirPin).ok);
+        if (!canEdit) {
+          const err = new Error('修改认知档案需要房主、导演或管理员权限。');
+          err.status = 403;
+          err.code = 'FORBIDDEN';
+          throw err;
+        }
+        const acted = store.executePlayerAction(roomCode, { isHostOrAdmin: true, viewMode: 'director' }, {
+          action: 'update-perceived',
+          ...body,
+        });
+        broadcastToRoom(roomCode, { type: 'state_updated', room: acted.room, state: acted.state, source: 'perceived' });
+        sendJson(res, 200, acted);
+        return;
+      }
+
+      // POST /api/rooms/:code/trait-draft (Mid-Game 3-Choice Trait Awakening Drafts)
+      if (req.method === 'POST' && subaction === 'trait-draft') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const hostOrAdmin = isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body);
+        const viewCtx = resolveViewContext(req, urlObj, body, room, member);
+        if (!member && !hostOrAdmin && !viewCtx.isDirectorAuthed) {
+          const err = new Error('进行词条觉醒抽卡需要成员凭证或导演权限。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const sub = cleanString(body.action || body.subAction || 'draw', 30).toLowerCase();
+        const mappedAct = sub === 'claim' ? 'trait-draft-claim' : (sub === 'reroll' ? 'trait-draft-reroll' : 'trait-draft-draw');
+        const acted = store.executePlayerAction(roomCode, {
+          member,
+          isHostOrAdmin: hostOrAdmin || viewCtx.isDirectorAuthed,
+          viewerId: viewCtx.viewerId,
+          viewMode: viewCtx.viewMode,
+        }, { ...body, action: mappedAct });
+        broadcastToRoom(roomCode, { type: 'state_updated', room: acted.room, state: acted.state, source: mappedAct });
+        sendJson(res, 200, acted);
+        return;
+      }
+
+      // GET|POST /api/rooms/:code/away-digest (Multiplayer Away Digest & Conservative AI Autopilot)
+      if ((req.method === 'GET' || req.method === 'POST') && subaction === 'away-digest') {
+        const room = store.requireRoom(roomCode);
+        const body = req.method === 'POST' ? await readJsonBody(req) : { action: 'peek' };
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        if (!member && !isAdminAuthorized(req, urlObj, body)) {
+          const err = new Error('查看或切换托管摘要需要成员凭证。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const out = store.handleAwayDigest(roomCode, { member }, body);
+        sendJson(res, 200, out);
         return;
       }
 
@@ -767,10 +1052,16 @@ export function createTrpgServer(options = {}) {
           err.code = 'UNAUTHORIZED';
           throw err;
         }
+        const viewCtx = resolveViewContext(req, urlObj, body, room, member);
         const effectiveBody = subaction === 'director' && !body.action
           ? { ...body, action: 'director-update' }
           : body;
-        const acted = store.executePlayerAction(roomCode, { member, isHostOrAdmin: hostOrAdmin }, effectiveBody);
+        const acted = store.executePlayerAction(roomCode, {
+          member,
+          isHostOrAdmin: hostOrAdmin || viewCtx.isDirectorAuthed,
+          viewerId: viewCtx.viewerId,
+          viewMode: viewCtx.viewMode,
+        }, effectiveBody);
         broadcastToRoom(roomCode, {
           type: 'state_updated',
           room: acted.room,
@@ -1279,15 +1570,19 @@ export function createTrpgServer(options = {}) {
     const socketSet = getRoomSocketSet(room.roomCode, true);
     socketSet.add(ws);
 
+    let awayDigest = null;
     if (member) {
       cancelDisconnectTimer(room.roomCode, member.clientId);
-      store.setMemberOnline(room.roomCode, member.clientId, true);
+      const onlineRes = store.setMemberOnline(room.roomCode, member.clientId, true);
+      if (onlineRes && onlineRes.awayDigest) awayDigest = onlineRes.awayDigest;
     }
 
+    const wsViewerId = (member && member.claimedActorId) || 'pc';
     ws.sendJson({
       type: 'hello',
       room: store.toPublicRoom(room),
-      state: store.getMaskedState(room),
+      state: store.getMaskedState(room, { viewerId: wsViewerId, viewMode: 'player' }),
+      awayDigest,
       turnBatch: room.lastTurnBatch || null,
       gmRunning: gmRunner.isRunning(room.roomCode),
     });
@@ -1422,6 +1717,7 @@ export function createTrpgServer(options = {}) {
   return {
     httpServer,
     store,
+    vaultStore,
     llmStore,
     gmRunner,
     config: { port, host, dataDir, adminPin, pingIntervalMs, disconnectGraceMs },

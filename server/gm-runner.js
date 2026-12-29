@@ -18,6 +18,14 @@ import {
   normalizePartyBeats,
   normalizeCompanionDossier,
   ensurePartyDossiers,
+  ensurePerceivedLedger,
+  updatePerceivedSheet,
+  adjustPerceivedVital,
+  ensureNpcBoard,
+  upsertNpc,
+  interactWithNpc,
+  generateConservativeAutopilotAction,
+  recordAwayDigestEntry,
   ensureSquadTopology,
   applySquadSplit,
   applyCompanionDeception,
@@ -52,6 +60,7 @@ import {
   ensureActorTraits,
   compileTraitsPrompt,
   compileBoardGameModulesPrompt,
+  drawMidGameTraitChoices,
   assignSocialRoles,
   useWerewolfSkill,
   castSocialVote,
@@ -101,6 +110,8 @@ export function hydrateMegaEngineState(state) {
   ensureCharacterShops(state);
   ensureBlueprint(state);
   ensurePartyDossiers(state);
+  ensurePerceivedLedger(state);
+  ensureNpcBoard(state);
   ensureSquadTopology(state);
   ensureWorldMap(state);
   if (state.player) ensureActorTraits(state.player);
@@ -362,6 +373,21 @@ export function executeGmToolCall(state, toolName, rawArgs = {}, hooks = {}) {
       if (dueEvt && dueEvt.triggered && dueEvt.event) {
         state.lastTriggeredEvent = dueEvt.event;
         eventNotice = `（🎲 导演引擎触发了本拍随机突发事件：【${dueEvt.event.categoryLabel} · ${dueEvt.event.title}】${dueEvt.event.hook} —— 可在下一拍自然融入剧情！）`;
+      }
+
+      // Record conservative AI autopilot digest entries for any currently away/autopiloted actors
+      if (state.autopilot && typeof state.autopilot === 'object') {
+        for (const [aid, ap] of Object.entries(state.autopilot)) {
+          if (ap && ap.enabled) {
+            const autoAct = generateConservativeAutopilotAction(state, aid);
+            recordAwayDigestEntry(state, {
+              actorId: aid,
+              sceneTitle: scene.title || '',
+              summary: scene.summary || '线上小队推进了新一幕剧情。',
+              actorAction: autoAct?.actionText || autoAct?.summary || '保持稳妥防卫、照应队友并节省资源',
+            });
+          }
+        }
       }
 
       return {
@@ -794,6 +820,40 @@ export function executeGmToolCall(state, toolName, rawArgs = {}, hooks = {}) {
       };
     }
 
+    if (action === 'update_perceived') {
+      let res;
+      if ((args.hpDelta !== undefined || args.qiDelta !== undefined) && !args.attributes && !args.items) {
+        res = adjustPerceivedVital(state, args);
+      } else {
+        res = updatePerceivedSheet(state, args);
+      }
+      return {
+        textResult: res?.summary || '已更新玩家视角的认知档案（perceivedBy）。',
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'npc_action') {
+      const sub = typeof args.subAction === 'string' ? args.subAction.trim().toLowerCase() : 'interact';
+      const res = sub === 'upsert' ? upsertNpc(state, args.npc || args) : interactWithNpc(state, args);
+      return {
+        textResult: res?.summary || '已更新活态世界 NPC 互动状态。',
+        stateMutated: true,
+      };
+    }
+
+    if (action === 'trait_draft') {
+      const res = drawMidGameTraitChoices(state, args.actorId || 'pc', {
+        count: Number(args.count) || 3,
+        triggerReason: args.triggerReason || args.reason || '局中里程碑觉醒',
+        category: args.category || undefined,
+      });
+      return {
+        textResult: res?.summary || '已为角色派发局中三选一词条觉醒抽卡！',
+        stateMutated: true,
+      };
+    }
+
     throw new Error(`不支持的 trpg_update action: ${action}`);
   }
 
@@ -863,10 +923,15 @@ export const GM_TOOL_DEFINITIONS = [
             enum: [
               'scene', 'character', 'reveal', 'blueprint', 'forge_world', 'economy', 'boss',
               'squad_split', 'deception', 'register_event', 'social_skill', 'stage_advance', 'map_action',
+              'update_perceived', 'npc_action', 'trait_draft',
               'clue', 'clock', 'flag', 'log', 'ending',
             ],
           },
-          subAction: { type: 'string', description: '用于 squad_split(split/faction_standoff/move_member/reunite)、deception(set/clear/trigger_betrayal)、social_skill(assign/use_skill/vote/board_module)、map_action(travel/travel_realm/unlock_location/unlock_realm/explore/rest_home/enter_dungeon/return_base/register_location/move_actor)。' },
+          subAction: { type: 'string', description: '用于 squad_split / deception / social_skill / map_action / npc_action(upsert|interact)。' },
+          viewerId: { type: 'string', description: 'update_perceived 的观察者角色 ID（默认 pc）。' },
+          npcId: { type: 'string' },
+          actionType: { type: 'string', enum: ['chat', 'barter', 'intel', 'side_quest', 'spar'] },
+          triggerReason: { type: 'string' },
           destinationId: { type: 'string' },
           locationId: { type: 'string' },
           realmId: { type: 'string' },
@@ -983,15 +1048,15 @@ function buildServerGmSystemPrompt(state) {
   const stateBlock = buildGmOverviewText(state);
 
   return [
-    '你是《跑团台 · TRPG Desk v2.2》服务端巨型游戏引擎的专属 AI 主持人（AI GM）。',
+    '你是《跑团台 · TRPG Desk v2.3》服务端巨型游戏引擎的专属 AI 主持人（AI GM）。',
     '你通过调用工具 `trpg_status`、`trpg_roll`、`trpg_update` 直接驱动权威跑团存档与所有联机玩家的实时画面。',
     '',
     '【核心主持铁律】',
     '1. 正式跑团剧场分镜：在 `scene.context` 与回复正文中，采用高沉浸度的【GM 场面】环境镜头 + 【角色名 · 神态/小动作】「角色个性化台词」，绝不把跑团写成只有主角一个人自言自语的单机小说！',
     '2. 同伴自主行动 (`partyBeats`) 与平行视角旁白 (`offscreenNarratives`)：每次调用 `trpg_update(action="scene")` 时，为在场同伴填写 `partyBeats`；若有未同行同伴身处世界地图其他地点，填写 1~2 条 `offscreenNarratives` 展现此时另一边正在发生的事！',
     '3. 叙事流畅优先 · 绝不强迫每回合掷骰或放逐：纯对话、情感升温、探索与日常场景请自然推进，仅在真正高风险或强对抗动作时才按逻辑时机 (`pre_action` / `mid_exchange` / `post_consequence`) 发起 `trpg_roll`（支持常规掷骰或 `poker_duel` 扑克比手牌）。合作剧本严禁强行发动放逐投票！',
-    '4. 战争迷雾与严禁剧透：在玩家通过信赖度解锁、技能验真或剧情推理揭开真相前，严禁在台词、选项或 `publicRole` 中直接剧透同伴尚未解锁的 `hiddenSecrets.truth`、`deception` 或潜伏阵营！若角色持有【生死相依】词条，则严格遵守无保留、免背叛誓约。',
-    '5. 善用新工具与状态同步：可根据剧情动态调用 `map_action`（移动、解锁迷雾/位面、注册新地点）、`squad_split`（临时分队/阵营对峙）、`deception`、`register_event`（向随机池注入新奇遇）、`stage_advance`（速通节点/无限章节推进）与 `scene`（提供非空 `choices` 与等长 `choiceContexts`）。',
+    '4. 底牌档案与严格视角隔离：在玩家通过信赖度解锁、技能验真或剧情推理揭开真相前，严禁剧透同伴尚未解锁的 `hiddenSecrets.truth`、`deception` 或潜伏阵营！当同伴在对话中向玩家透露或谎报自身属性/随身物品时，调用 `trpg_update(action="update_perceived")` 将其声称的数值写入玩家认知账本 (`perceivedBy`)！',
+    '5. 活态世界支线与局中觉醒：尊重玩家与世界 NPC 的闲聊/换物/支线任务 (`npc_action`) 而不强推主线；在角色突破里程碑时可调用 `trait_draft` 发放三选一词条觉醒抽卡；对离线托管角色执行稳妥保守策略！',
     '',
     directorBlock,
     traitsBlock || '',
