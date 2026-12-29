@@ -1,10 +1,65 @@
 /**
- * Multiplayer Room & Authoritative Campaign State Store.
+ * Multiplayer Room & Authoritative Mega-Engine State Store (v2.0.0).
  * Zero external dependencies — atomic JSON persistence + .bak + snapshot backups.
+ * Integrates Director Config, 20 World Presets, Fog-of-War secret masking,
+ * Economy/Shop, 54-Card Poker & 3 TRPG Decks, Skill Points, 6-Ending Blueprint, and Manual Visual Rolls.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  normalizeDirectorConfig,
+  applyDirectorPreset,
+  ensureBlueprint,
+  updateBlueprint,
+  resetRunKeepEndings,
+  normalizePartyBeats,
+  normalizeCompanionDossier,
+  ensurePartyDossiers,
+  reviveOrRecallCharacter,
+  maskStateForPlayer,
+  rollRandomEventIfDue,
+  createPendingRoll,
+  resolveManualRoll,
+  DIRECTOR_PRESETS,
+  EVENT_CATEGORIES,
+  DIFFICULTY_TIERS,
+  REVEAL_STYLES,
+  PACING_SPEED_LABELS,
+  BOSS_ARCHETYPES,
+  DICE_SYSTEMS,
+  ROMANCE_MODES,
+  PARTY_ECOLOGY_MODES,
+  RESURRECTION_LAWS,
+  LIFE_STATUS_META,
+  ENDING_ARCHETYPES,
+} from './engine-core/director-config.js';
+import {
+  ensureRichSystems,
+  syncWorldFrameworkToSystems,
+  setCurrencyPreset,
+  buyShopItem,
+  sellInventoryItem,
+  refreshShop,
+  toggleEquipItem,
+  useInventoryItem,
+  drawPoker,
+  discardPoker,
+  shufflePoker,
+  evaluatePokerHand,
+  drawCard,
+  playCard,
+  resetDeck,
+  flipCoin,
+  drawFortuneStick,
+  spinRoulette,
+  allocateSkillPoint,
+  getEffectiveSkillCatalog,
+  getEffectiveItemCatalog,
+  CURRENCY_PRESETS,
+  SKILL_CATEGORIES,
+} from './engine-core/items-economy-skills.js';
+import * as worldPresetsModule from './engine-core/world-presets.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -64,19 +119,31 @@ function httpError(status, code, message, extra = {}) {
   return err;
 }
 
+export function hydrateCampaignSystems(state) {
+  if (!state || typeof state !== 'object') return state;
+  state.directorConfig = normalizeDirectorConfig(state.directorConfig);
+  ensureRichSystems(state);
+  ensureBlueprint(state);
+  ensurePartyDossiers(state);
+  if (state.scene && Array.isArray(state.scene.partyBeats)) {
+    state.scene.partyBeats = normalizePartyBeats(state.scene.partyBeats, state);
+  }
+  return state;
+}
+
 export function createBlankCampaignState(input = {}) {
   const now = nowIso();
   const id = `mp-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
   const title = cleanString(input.title, 80) || '新建联机跑团';
   const episode = cleanString(input.episode, 60) || '第一话';
-  const edition = cleanString(input.edition, 60) || '自由规则';
+  const edition = cleanString(input.edition, 60) || 'D20 轻检定';
   const premise = cleanString(input.premise, 2000) || '';
   const storyDirection =
     cleanString(input.storyDirection, 1000)
-    || '多人联机小队跑团。按在场角色与队友本拍提交的行动协同推进剧情。';
+    || '小队群像互动跑团。按在场角色、同伴自主行动与玩家抉择协同推进剧情。';
 
-  return {
-    schemaVersion: 1,
+  const draft = {
+    schemaVersion: 2,
     revision: 1,
     createdAt: now,
     updatedAt: now,
@@ -95,10 +162,11 @@ export function createBlankCampaignState(input = {}) {
       act: '序幕',
       title: '等待开场',
       state: '准备中',
-      summary: premise || '联机房间已经建好。队友们可以先认领或新建角色卡，等待房主开启第一幕。',
-      goal: '认领或创建角色卡，确定第一幕行动。',
+      summary: premise || '联机房间已经建好。队友们可以先认领或新建角色卡，或由 AI 主持人锻造开场第一幕。',
+      goal: '认领或创建角色卡，开启第一幕冒险。',
       context:
-        '小队正在集结。你可以在角色栏中认领现有角色或直接创建一张新角色卡，也可以在下方输入开场行动，等待房主唤醒 AI GM 推进场景。',
+        '【GM 场面】小队正在集结。你可以在上方认领角色卡、在「主角与技能」中分配初始 4 点技能点、在「商店与卡牌」选购补给，或在下方输入开场行动唤醒 AI 主持人。',
+      partyBeats: [],
       choices: [],
       choiceContexts: [],
       selectionMode: 'single',
@@ -112,7 +180,7 @@ export function createBlankCampaignState(input = {}) {
         seq: 1,
         kind: 'system',
         title: '联机房间建立',
-        text: `《${title}》联机房间已建立，等待队友加入。`,
+        text: `《${title}》跑团房间已建立，巨型世界引擎已就绪。`,
         time: now,
       },
     ],
@@ -121,6 +189,11 @@ export function createBlankCampaignState(input = {}) {
     choiceHistory: [],
     ending: null,
   };
+
+  if (input.directorPreset && DIRECTOR_PRESETS[input.directorPreset]) {
+    applyDirectorPreset(draft, input.directorPreset);
+  }
+  return hydrateCampaignSystems(draft);
 }
 
 function normalizeCampaignState(rawState, fallbackOptions = {}) {
@@ -129,7 +202,7 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
   }
   const cloned = structuredClone(rawState);
   const now = nowIso();
-  if (!Number.isInteger(cloned.schemaVersion)) cloned.schemaVersion = 1;
+  if (!Number.isInteger(cloned.schemaVersion)) cloned.schemaVersion = 2;
   if (!Number.isInteger(cloned.revision) || cloned.revision < 0) cloned.revision = 1;
   if (!cloned.createdAt) cloned.createdAt = now;
   if (!cloned.updatedAt) cloned.updatedAt = now;
@@ -156,6 +229,7 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
       summary: '',
       goal: '',
       context: '',
+      partyBeats: [],
       choices: [],
       choiceContexts: [],
       selectionMode: 'single',
@@ -163,6 +237,7 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
   } else {
     if (!Array.isArray(cloned.scene.choices)) cloned.scene.choices = [];
     if (!Array.isArray(cloned.scene.choiceContexts)) cloned.scene.choiceContexts = [];
+    if (!Array.isArray(cloned.scene.partyBeats)) cloned.scene.partyBeats = [];
     if (cloned.scene.selectionMode !== 'multiple' && cloned.scene.selectionMode !== 'single') {
       cloned.scene.selectionMode = 'single';
     }
@@ -175,13 +250,15 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
     cloned.player.id = 'pc';
   }
   if (!Array.isArray(cloned.party)) cloned.party = [];
-  cloned.party = cloned.party.map((member, index) => {
-    if (!member || typeof member !== 'object') return null;
-    return {
-      ...member,
-      id: cleanString(member.id, 80) || `ally-${index + 1}`,
-    };
-  }).filter(Boolean);
+  cloned.party = cloned.party
+    .map((member, index) => {
+      if (!member || typeof member !== 'object') return null;
+      return {
+        ...member,
+        id: cleanString(member.id, 80) || `ally-${index + 1}`,
+      };
+    })
+    .filter(Boolean);
 
   if (!Array.isArray(cloned.clues)) cloned.clues = [];
   if (!Array.isArray(cloned.log)) cloned.log = [];
@@ -190,10 +267,42 @@ function normalizeCampaignState(rawState, fallbackOptions = {}) {
   if (!cloned.flags || typeof cloned.flags !== 'object' || Array.isArray(cloned.flags)) {
     cloned.flags = {};
   }
-  return cloned;
+
+  return hydrateCampaignSystems(cloned);
 }
 
-function buildCharacterCard(id, input = {}) {
+/**
+ * Preserve unrevealed Fog-of-War `hiddenSecrets[].truth` and masked `faction` if a client
+ * pushed back a state derived from a player-masked snapshot.
+ */
+function preserveUnrevealedSecrets(prevState, nextState) {
+  if (!prevState || !nextState || !Array.isArray(prevState.party) || !Array.isArray(nextState.party)) {
+    return;
+  }
+  const prevById = new Map();
+  for (const pm of prevState.party) {
+    if (pm && pm.id) prevById.set(pm.id, pm);
+  }
+  for (const nm of nextState.party) {
+    if (!nm || !nm.id) continue;
+    const pm = prevById.get(nm.id);
+    if (!pm) continue;
+
+    if (Array.isArray(pm.hiddenSecrets) && Array.isArray(nm.hiddenSecrets)) {
+      const prevSecrets = new Map(pm.hiddenSecrets.filter((s) => s && s.id).map((s) => [s.id, s]));
+      for (const ns of nm.hiddenSecrets) {
+        if (!ns || !ns.id) continue;
+        const ps = prevSecrets.get(ns.id);
+        if (ps && !ns.revealed && !ns.truth && ps.truth) {
+          ns.truth = ps.truth;
+          delete ns.maskedLabel;
+        }
+      }
+    }
+  }
+}
+
+function buildCharacterCard(id, input = {}, directorConfig = null) {
   const name = cleanString(input.name, 60);
   if (!name) {
     throw httpError(400, 'CHARACTER_NAME_REQUIRED', '创建角色卡时必须填写角色姓名。');
@@ -208,6 +317,7 @@ function buildCharacterCard(id, input = {}) {
     id,
     name,
     role: cleanString(input.role, 60),
+    publicRole: cleanString(input.publicRole || input.role, 60),
     path: cleanString(input.path, 60),
     realm: cleanString(input.realm, 60),
     school: cleanString(input.school, 60),
@@ -215,6 +325,7 @@ function buildCharacterCard(id, input = {}) {
     hp: hasHp ? hp : 12,
     maxHp: hasHp ? maxHp : 12,
     status: '正常',
+    lifeStatus: 'active',
     conditions: [],
     skills: Array.isArray(input.skills)
       ? input.skills.map((s) => cleanString(String(s), 40)).filter(Boolean)
@@ -262,7 +373,7 @@ function buildCharacterCard(id, input = {}) {
       }));
   }
 
-  return card;
+  return id === 'pc' ? card : normalizeCompanionDossier(card, directorConfig);
 }
 
 function resolveActorInState(state, actorId) {
@@ -295,7 +406,12 @@ function atomicWriteJson(filePath, data, keepBak = true) {
   }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${randomInt(1000, 9999)}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    fs.copyFileSync(tmpPath, filePath);
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+  }
 }
 
 function sceneSignature(scene) {
@@ -345,6 +461,7 @@ export class RoomStore {
         if (!raw || typeof raw !== 'object' || typeof raw.roomCode !== 'string') continue;
         const code = raw.roomCode.toUpperCase();
         raw.roomCode = code;
+        raw.gmMode = raw.gmMode === 'host-dsh' ? 'host-dsh' : 'server-engine';
         raw.state = normalizeCampaignState(raw.state, { title: raw.title });
         raw.members = Array.isArray(raw.members)
           ? raw.members.map((m) => ({
@@ -363,6 +480,8 @@ export class RoomStore {
           raw.currentRound.submissions = [];
         }
         if (raw.lastTurnBatch === undefined) raw.lastTurnBatch = null;
+        if (!Array.isArray(raw.gmMessages)) raw.gmMessages = [];
+        if (!Array.isArray(raw.gmChatLog)) raw.gmChatLog = [];
         this.rooms.set(code, raw);
       } catch {
         // Ignore corrupt files on boot
@@ -373,6 +492,75 @@ export class RoomStore {
   _persistRoom(room) {
     room.updatedAt = nowIso();
     atomicWriteJson(this._roomFilePath(room.roomCode), room, true);
+  }
+
+  persistRoomDirect(room) {
+    this._persistRoom(room);
+  }
+
+  commitDirectStateMutation(roomCode, options = {}) {
+    const room = this.requireRoom(roomCode);
+    hydrateCampaignSystems(room.state);
+    room.state.revision = (Number.isInteger(room.state.revision) ? room.state.revision : 0) + 1;
+    room.state.updatedAt = nowIso();
+    room.title = room.state.campaign?.title || room.title;
+
+    if (options.resetRound) {
+      room.currentRound = {
+        revision: room.state.revision,
+        submissions: [],
+        dispatchedAt: null,
+      };
+      room.lastTurnBatch = null;
+    } else if (room.currentRound && !room.currentRound.dispatchedAt) {
+      room.currentRound.revision = room.state.revision;
+    }
+    this._persistRoom(room);
+    return room;
+  }
+
+  getMaskedState(room, options = {}) {
+    if (!room || !room.state) return null;
+    const masked = maskStateForPlayer(room.state, { gmView: Boolean(options.gmView) });
+    // Also attach dynamic skill & item catalog metadata for rich browser/desktop UI rendering
+    masked._catalogMeta = {
+      skills: getEffectiveSkillCatalog(room.state),
+      skillCategories: SKILL_CATEGORIES,
+      pokerEvaluation: room.state.randomizers?.poker?.hand
+        ? evaluatePokerHand(room.state.randomizers.poker.hand)
+        : null,
+    };
+    return masked;
+  }
+
+  getEngineMetadata() {
+    const presets = typeof worldPresetsModule.listPresetSummaries === 'function'
+      ? worldPresetsModule.listPresetSummaries()
+      : [];
+    return {
+      presets,
+      directorPresets: DIRECTOR_PRESETS,
+      eventCategories: EVENT_CATEGORIES,
+      difficultyTiers: DIFFICULTY_TIERS,
+      revealStyles: REVEAL_STYLES,
+      pacingSpeedLabels: PACING_SPEED_LABELS,
+      bossArchetypes: BOSS_ARCHETYPES,
+      diceSystems: DICE_SYSTEMS,
+      romanceModes: ROMANCE_MODES,
+      partyEcologyModes: PARTY_ECOLOGY_MODES,
+      resurrectionLaws: RESURRECTION_LAWS,
+      lifeStatusMeta: LIFE_STATUS_META,
+      endingArchetypes: ENDING_ARCHETYPES,
+      currencyPresets: CURRENCY_PRESETS,
+      skillCategories: SKILL_CATEGORIES,
+    };
+  }
+
+  listPresets() {
+    if (typeof worldPresetsModule.listPresetSummaries === 'function') {
+      return worldPresetsModule.listPresetSummaries();
+    }
+    return [];
   }
 
   _generateRoomCode(preferredCode = '') {
@@ -436,8 +624,10 @@ export class RoomStore {
       title: state.campaign?.title || room.title || '未命名跑团',
       episode: state.campaign?.episode || '',
       edition: state.campaign?.edition || '',
+      presetId: room.presetId || state.campaign?.presetId || '',
       hasPin: Boolean(room.pinHash),
       turnMode: room.turnMode === 'instant' ? 'instant' : 'all-ready',
+      gmMode: room.gmMode === 'host-dsh' ? 'host-dsh' : 'server-engine',
       hostClientId: room.hostClientId,
       hostNickname: hostMember ? hostMember.nickname : '',
       hostOnline: Boolean(hostMember && hostMember.online),
@@ -446,6 +636,7 @@ export class RoomStore {
       revision: Number.isInteger(state.revision) ? state.revision : 0,
       sceneTitle: state.scene?.title || '',
       sceneAct: state.scene?.act || '',
+      hasPendingRoll: Boolean(state.pendingRoll),
       members: room.members.map((m) => this.toPublicMember(room, m)),
       currentRound: {
         revision: room.currentRound?.revision ?? (state.revision || 0),
@@ -462,6 +653,7 @@ export class RoomStore {
         dispatchedAt: room.currentRound?.dispatchedAt || null,
       },
       lastTurnBatch: room.lastTurnBatch || null,
+      gmChatLog: Array.isArray(room.gmChatLog) ? room.gmChatLog.slice(-25) : [],
       createdAt: room.createdAt,
       updatedAt: room.updatedAt,
     };
@@ -474,10 +666,12 @@ export class RoomStore {
       title: pub.title,
       episode: pub.episode,
       edition: pub.edition,
+      presetId: pub.presetId,
       hasPin: pub.hasPin,
       hostNickname: pub.hostNickname,
       hostOnline: pub.hostOnline,
       turnMode: pub.turnMode,
+      gmMode: pub.gmMode,
       playerCount: pub.playerCount,
       onlineCount: pub.onlineCount,
       revision: pub.revision,
@@ -512,14 +706,30 @@ export class RoomStore {
     }
     const clientId = cleanString(input.clientId, 80) || `client-${randomUUID().slice(0, 12)}`;
     const turnMode = input.turnMode === 'instant' ? 'instant' : 'all-ready';
+    const gmMode = input.gmMode === 'host-dsh' ? 'host-dsh' : 'server-engine';
     const pinHash = input.pin ? hashSecret(String(input.pin)) : '';
-    const state = normalizeCampaignState(input.state, {
-      title: input.title,
-      episode: input.episode,
-      edition: input.edition,
-      premise: input.premise,
-      storyDirection: input.storyDirection,
-    });
+    const presetId = cleanString(input.presetId, 80);
+
+    let state;
+    if (presetId && typeof worldPresetsModule.instantiatePresetCampaign === 'function') {
+      const instantiated = worldPresetsModule.instantiatePresetCampaign(presetId, {
+        title: input.title,
+        episode: input.episode,
+        playerName: input.playerName,
+        storyDirection: input.storyDirection,
+      });
+      state = normalizeCampaignState(instantiated, { title: input.title });
+    } else {
+      state = normalizeCampaignState(input.state, {
+        title: input.title,
+        episode: input.episode,
+        edition: input.edition,
+        premise: input.premise,
+        storyDirection: input.storyDirection,
+        directorPreset: input.directorPreset,
+      });
+    }
+
     const roomCode = this._generateRoomCode(input.preferredRoomCode);
     const now = nowIso();
     const playerToken = generateToken();
@@ -529,7 +739,7 @@ export class RoomStore {
       nickname,
       role: 'host',
       playerToken,
-      claimedActorId: null,
+      claimedActorId: presetId && state.player ? 'pc' : null,
       online: true,
       joinedAt: now,
       lastSeenAt: now,
@@ -538,8 +748,10 @@ export class RoomStore {
     const room = {
       roomCode,
       title: state.campaign?.title || cleanString(input.title, 80) || '新建联机跑团',
+      presetId: presetId || state.campaign?.presetId || '',
       pinHash,
       turnMode,
+      gmMode,
       hostClientId: clientId,
       members: [hostMember],
       state,
@@ -549,6 +761,8 @@ export class RoomStore {
         dispatchedAt: null,
       },
       lastTurnBatch: null,
+      gmMessages: [],
+      gmChatLog: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -563,7 +777,7 @@ export class RoomStore {
       role: 'host',
       member: this.toPublicMember(room, hostMember),
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
     };
   }
 
@@ -621,7 +835,7 @@ export class RoomStore {
       role: member.role,
       member: this.toPublicMember(room, member),
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
     };
   }
 
@@ -677,7 +891,7 @@ export class RoomStore {
       let targetActorId;
       if (!room.state.player) {
         targetActorId = 'pc';
-        room.state.player = buildCharacterCard('pc', body.createCharacter);
+        room.state.player = buildCharacterCard('pc', body.createCharacter, room.state.directorConfig);
       } else {
         let candidateId = '';
         for (let i = 0; i < 20; i += 1) {
@@ -688,10 +902,11 @@ export class RoomStore {
           }
         }
         targetActorId = candidateId || `ally-${Date.now()}`;
-        const created = buildCharacterCard(targetActorId, body.createCharacter);
+        const created = buildCharacterCard(targetActorId, body.createCharacter, room.state.directorConfig);
         room.state.party.push(created);
       }
 
+      hydrateCampaignSystems(room.state);
       room.state.revision = (Number.isInteger(room.state.revision) ? room.state.revision : 0) + 1;
       room.state.updatedAt = now;
       if (!room.currentRound.dispatchedAt) {
@@ -723,7 +938,6 @@ export class RoomStore {
       throw httpError(400, 'INVALID_CLAIM_BODY', '请提供 actorId 或 createCharacter。');
     }
 
-    // Update actorId/actorName on any pending submission by this member
     const pendingSub = (room.currentRound.submissions || []).find((s) => s.clientId === member.clientId);
     if (pendingSub) {
       const resolved = member.claimedActorId ? resolveActorInState(room.state, member.claimedActorId) : null;
@@ -738,7 +952,7 @@ export class RoomStore {
       stateModified,
       claimedActorId: member.claimedActorId,
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
     };
   }
 
@@ -760,7 +974,6 @@ export class RoomStore {
       return onlineNonHost.every((m) => submittedIds.has(m.clientId));
     }
 
-    // Host alone (or all online members submitted)
     return onlineMembers.length > 0 ? onlineMembers.every((m) => submittedIds.has(m.clientId)) : true;
   }
 
@@ -927,7 +1140,254 @@ export class RoomStore {
       dispatched: Boolean(turnBatch),
       turnBatch,
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Manual Visual Roll endpoint (`POST /api/rooms/:code/roll`):
+   * Supports creating a pendingRoll, resolving/rerolling with ability cards & companion assist,
+   * and optionally dispatching the roll result to wake the AI GM (`dispatchToGm: true`).
+   */
+  rollManualAction(roomCode, playerToken, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const member = this.findMemberByToken(room, playerToken);
+    if (!member) {
+      throw httpError(401, 'UNAUTHORIZED', '无效的玩家凭证（x-player-token）。');
+    }
+
+    hydrateCampaignSystems(room.state);
+    const resolvedActor = member.claimedActorId ? resolveActorInState(room.state, member.claimedActorId) : null;
+    const defaultActorName = resolvedActor
+      ? (resolvedActor.actor.name || resolvedActor.canonicalId)
+      : (room.state.player?.name || member.nickname || '主角');
+
+    let rollResult = null;
+    let turnBatch = null;
+
+    if (body.action === 'create' || body.createOnly === true) {
+      const pending = createPendingRoll(room.state, {
+        actor: cleanString(body.actor, 60) || defaultActorName,
+        label: cleanString(body.label, 80) || '现场检定',
+        dc: Number.isFinite(Number(body.dc)) ? Math.trunc(Number(body.dc)) : undefined,
+        skillId: cleanString(body.skillId, 60) || undefined,
+        mode: body.mode || 'normal',
+        expression: cleanString(body.expression, 40) || undefined,
+      });
+      this.commitDirectStateMutation(roomCode, { resetRound: false });
+      return {
+        ok: true,
+        action: 'create',
+        pendingRoll: pending,
+        rollResult: null,
+        dispatched: false,
+        turnBatch: null,
+        room: this.toPublicRoom(room),
+        state: this.getMaskedState(room),
+      };
+    }
+
+    if (body.action === 'cancel') {
+      room.state.pendingRoll = null;
+      this.commitDirectStateMutation(roomCode, { resetRound: false });
+      return {
+        ok: true,
+        action: 'cancel',
+        pendingRoll: null,
+        rollResult: null,
+        dispatched: false,
+        turnBatch: null,
+        room: this.toPublicRoom(room),
+        state: this.getMaskedState(room),
+      };
+    }
+
+    if (body.action === 'confirm') {
+      rollResult = room.state.lastManualRoll || null;
+      if (!rollResult) {
+        throw httpError(400, 'NO_ROLL_TO_CONFIRM', '当前没有待确认的手动掷骰结果。');
+      }
+    } else {
+      try {
+        rollResult = resolveManualRoll(room.state, {
+          actor: cleanString(body.actor, 60) || defaultActorName,
+          label: cleanString(body.label, 80) || undefined,
+          dc: Number.isFinite(Number(body.dc)) ? Math.trunc(Number(body.dc)) : undefined,
+          skillId: cleanString(body.skillId, 60) || undefined,
+          mode: body.mode || undefined,
+          abilityCardId: body.abilityCardId,
+          abilityCardIds: body.abilityCardIds,
+          assistActorId: body.assistActorId,
+          customModifier: Number.isFinite(Number(body.customModifier)) ? Number(body.customModifier) : 0,
+          reroll: Boolean(body.reroll),
+        });
+      } catch (err) {
+        throw httpError(400, err.code || 'ROLL_ERROR', err.message || '手动掷骰执行失败。');
+      }
+      this.commitDirectStateMutation(roomCode, { resetRound: false });
+    }
+
+    if (body.dispatchToGm === true && rollResult) {
+      const promptText =
+        rollResult.followupPrompt
+        || `【手动检定结果】${rollResult.actor} 进行「${rollResult.label}」检定：${rollResult.formulaText || rollResult.detail}，总值 ${rollResult.total} vs DC ${rollResult.dc} => 【${rollResult.outcomeLabel}】。请根据此检定成败推进下一幕剧情！`;
+
+      room.currentRound = {
+        revision: room.state.revision,
+        submissions: [
+          {
+            clientId: member.clientId,
+            nickname: member.nickname,
+            actorId: member.claimedActorId || null,
+            actorName: defaultActorName,
+            indexes: [],
+            texts: [],
+            custom: promptText,
+            submittedAt: nowIso(),
+          },
+        ],
+        dispatchedAt: null,
+      };
+      turnBatch = this._dispatchCurrentRound(room);
+    }
+
+    return {
+      ok: true,
+      action: body.action || (body.reroll ? 'reroll' : 'resolve'),
+      rollResult,
+      dispatched: Boolean(turnBatch),
+      turnBatch,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
+    };
+  }
+
+  /**
+   * Unified Multiplayer Player & Director Action Handler (`POST /api/rooms/:code/player-action`):
+   * Shop buy/sell/refresh/equip/use, 54-card Poker, 3 TRPG Decks, Coin/Stick/Wheel,
+   * Skill point allocation, Director presets/sliders, 6-Ending NG+ reset, and Resurrection/Recall.
+   */
+  executePlayerAction(roomCode, authContext, body = {}) {
+    const room = this.requireRoom(roomCode);
+    const action = cleanString(body.action, 60);
+    if (!action) {
+      throw httpError(400, 'ACTION_REQUIRED', '必须指定要执行的 action 类型。');
+    }
+
+    hydrateCampaignSystems(room.state);
+    const state = room.state;
+    const isHostOrAdmin = Boolean(authContext && authContext.isHostOrAdmin);
+
+    const hostOnlyActions = new Set([
+      'director-update',
+      'event-roll',
+      'blueprint-update',
+      'new-game-plus',
+      'currency-preset',
+      'forge-framework',
+    ]);
+    if (hostOnlyActions.has(action) && !isHostOrAdmin) {
+      throw httpError(403, 'FORBIDDEN', `操作「${action}」仅限房间房主或管理员执行。`);
+    }
+
+    let result = null;
+    let resetRound = false;
+
+    try {
+      switch (action) {
+        case 'shop-buy':
+          result = buyShopItem(state, body.stockId || body.itemId || body.tplId, { qty: Number(body.qty) || 1 });
+          break;
+        case 'shop-sell':
+          result = sellInventoryItem(state, body.itemId, Number(body.qty) || 1);
+          break;
+        case 'shop-refresh':
+          result = refreshShop(state, { free: Boolean(body.free && isHostOrAdmin) });
+          break;
+        case 'item-equip':
+          result = toggleEquipItem(state, body.itemId, body.equipped);
+          break;
+        case 'item-use':
+          result = useInventoryItem(state, body.itemId, body);
+          break;
+        case 'currency-preset':
+          result = setCurrencyPreset(state, body.preset || body);
+          break;
+        case 'poker-draw':
+          result = drawPoker(state, Number(body.count) || 1);
+          break;
+        case 'poker-discard':
+          result = discardPoker(state, body.cardId);
+          break;
+        case 'poker-shuffle':
+          result = shufflePoker(state);
+          break;
+        case 'deck-draw':
+          result = drawCard(state, body.deckType || 'ability', Number(body.count) || 1);
+          break;
+        case 'deck-play':
+          result = playCard(state, body.deckType || 'ability', body.cardId, body);
+          break;
+        case 'deck-reset':
+          result = resetDeck(state, body.deckType || 'all');
+          break;
+        case 'coin-flip':
+          result = flipCoin(state);
+          break;
+        case 'fortune-stick':
+          result = drawFortuneStick(state);
+          break;
+        case 'crisis-wheel':
+          result = spinRoulette(state, body);
+          break;
+        case 'skill-allocate':
+          result = allocateSkillPoint(state, body.skillId, Number(body.delta) || 1);
+          break;
+        case 'revive-character':
+          result = reviveOrRecallCharacter(state, body.actorId || body.actor, body);
+          break;
+        case 'director-update':
+          result = applyDirectorPreset(
+            state,
+            body.presetId ? body.presetId : (body.directorConfig || body.patch || body),
+          );
+          break;
+        case 'event-roll':
+          result = rollRandomEventIfDue(state, { force: true, category: body.category || undefined });
+          if (result && result.event) state.lastTriggeredEvent = result.event;
+          break;
+        case 'blueprint-update':
+          result = updateBlueprint(state, body.patch || body);
+          break;
+        case 'new-game-plus':
+          result = resetRunKeepEndings(state, body);
+          resetRound = true;
+          room.gmMessages = [];
+          break;
+        case 'forge-framework':
+          if (typeof worldPresetsModule.applyWorldFramework === 'function') {
+            result = worldPresetsModule.applyWorldFramework(state, body.worldFramework || body);
+          } else {
+            state.worldFramework = body.worldFramework || body;
+            result = syncWorldFrameworkToSystems(state);
+          }
+          hydrateCampaignSystems(state);
+          break;
+        default:
+          throw httpError(400, 'UNKNOWN_PLAYER_ACTION', `不支持的行动指令：${action}`);
+      }
+    } catch (err) {
+      if (err && err.status) throw err;
+      throw httpError(400, err.code || 'ACTION_FAILED', err.message || '执行失败');
+    }
+
+    this.commitDirectStateMutation(roomCode, { resetRound });
+    return {
+      ok: true,
+      action,
+      result,
+      room: this.toPublicRoom(room),
+      state: this.getMaskedState(room),
     };
   }
 
@@ -938,21 +1398,34 @@ export class RoomStore {
       dispatched: true,
       turnBatch,
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
+    };
+  }
+
+  setRoomModes(roomCode, patch = {}) {
+    const room = this.requireRoom(roomCode);
+    if (patch.turnMode !== undefined) {
+      if (patch.turnMode !== 'all-ready' && patch.turnMode !== 'instant') {
+        throw httpError(400, 'INVALID_TURN_MODE', 'turnMode 只能是 "all-ready" 或 "instant"。');
+      }
+      room.turnMode = patch.turnMode;
+    }
+    if (patch.gmMode !== undefined) {
+      if (patch.gmMode !== 'server-engine' && patch.gmMode !== 'host-dsh') {
+        throw httpError(400, 'INVALID_GM_MODE', 'gmMode 只能是 "server-engine" 或 "host-dsh"。');
+      }
+      room.gmMode = patch.gmMode;
+    }
+    this._persistRoom(room);
+    return {
+      turnMode: room.turnMode,
+      gmMode: room.gmMode,
+      room: this.toPublicRoom(room),
     };
   }
 
   setTurnMode(roomCode, turnMode) {
-    const room = this.requireRoom(roomCode);
-    if (turnMode !== 'all-ready' && turnMode !== 'instant') {
-      throw httpError(400, 'INVALID_TURN_MODE', 'turnMode 只能是 "all-ready" 或 "instant"。');
-    }
-    room.turnMode = turnMode;
-    this._persistRoom(room);
-    return {
-      turnMode: room.turnMode,
-      room: this.toPublicRoom(room),
-    };
+    return this.setRoomModes(roomCode, { turnMode });
   }
 
   updateAuthoritativeState(roomCode, incomingState, source = '') {
@@ -971,13 +1444,16 @@ export class RoomStore {
       && prevState.campaign.id !== nextState.campaign.id,
     );
 
+    if (!campaignSwitched) {
+      preserveUnrevealedSecrets(prevState, nextState);
+    }
+
     const incomingRev = Number.isInteger(incomingState.revision) ? incomingState.revision : 0;
     nextState.revision = campaignSwitched
       ? Math.max(1, incomingRev)
       : (incomingRev > prevRev ? incomingRev : prevRev + 1);
     nextState.updatedAt = nowIso();
 
-    // Preserve server-side multiplayer choiceHistory entries if the host's local engine state omitted them
     if (!campaignSwitched && Array.isArray(prevState.choiceHistory) && prevState.choiceHistory.length > 0) {
       const existingIds = new Set(
         nextState.choiceHistory.map((item) => item && (item.batchId || item.id)).filter(Boolean),
@@ -1002,7 +1478,6 @@ export class RoomStore {
     room.state = nextState;
     room.title = nextState.campaign?.title || room.title;
 
-    // Release any claimedActorId that no longer exists in the updated state
     for (const m of room.members) {
       if (m.claimedActorId && !resolveActorInState(nextState, m.claimedActorId)) {
         m.claimedActorId = null;
@@ -1024,7 +1499,7 @@ export class RoomStore {
     return {
       resetRound,
       room: this.toPublicRoom(room),
-      state: room.state,
+      state: this.getMaskedState(room),
     };
   }
 
@@ -1090,21 +1565,26 @@ export class RoomStore {
     return { deletedRoomCode: code };
   }
 
-  exportRoomBundle(roomCode) {
+  exportRoomBundle(roomCode, options = {}) {
     const room = this.requireRoom(roomCode);
+    const exportedState = options.includeSecrets === false
+      ? this.getMaskedState(room)
+      : room.state;
     return {
       exportedAt: nowIso(),
       service: 'dsh-trpg-server',
-      version: '1.2.0',
+      version: '2.0.0',
       roomMeta: {
         roomCode: room.roomCode,
         title: room.state?.campaign?.title || room.title || '',
+        presetId: room.presetId || '',
         turnMode: room.turnMode,
+        gmMode: room.gmMode || 'server-engine',
         hasPin: Boolean(room.pinHash),
         createdAt: room.createdAt,
         updatedAt: room.updatedAt,
       },
-      state: room.state,
+      state: exportedState,
     };
   }
 
@@ -1144,7 +1624,7 @@ export class RoomStore {
         mode: 'updated',
         roomCode: wantedCode,
         room: this.toPublicRoom(latest),
-        state: latest.state,
+        state: this.getMaskedState(latest),
         resetRound: updated.resetRound,
       };
     }
@@ -1154,6 +1634,7 @@ export class RoomStore {
       clientId: cleanString(payload.clientId, 80) || undefined,
       pin: payload.pin || '',
       turnMode: payload.turnMode || roomMeta.turnMode || 'all-ready',
+      gmMode: payload.gmMode || roomMeta.gmMode || 'server-engine',
       preferredRoomCode: wantedCode || roomMeta.roomCode || '',
       title: payload.title || roomMeta.title || extractedState.campaign?.title || '导入跑团',
       state: extractedState,
@@ -1196,6 +1677,7 @@ export class RoomStore {
       roomMeta: {
         roomCode: room.roomCode,
         turnMode: room.turnMode,
+        gmMode: room.gmMode || 'server-engine',
         playerCount: room.members.length,
       },
       state: room.state,

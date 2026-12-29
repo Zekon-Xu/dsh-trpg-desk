@@ -1,9 +1,9 @@
 {
   "name": "dsh-trpg-server",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Zero-dependency Multiplayer Room Sync Hub, Web Management Console, and Browser Play Table for DSH TRPG Desk",
+  "description": "Zero-dependency Mega-Engine Server Backend, Autonomous AI GM Runner, Multiplayer Sync Hub & Web Console for DSH TRPG Desk",
   "main": "index.js",
   "engines": {
     "node": ">=20.0.0"

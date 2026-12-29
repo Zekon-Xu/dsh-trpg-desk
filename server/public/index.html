@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>跑团台 · 联机同步中枢与网页跑团台 (DSH TRPG Desk)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>跑团台 · 巨型世界引擎与联机中枢 v2.0 (DSH TRPG Desk)</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -22,7 +22,7 @@
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="24" height="24" fill="none">
-            <polygon points="16,3 27,9.5 27,22.5 16,29 5,22.5 5,9.5" stroke="currentColor" stroke-width="1.8" fill="rgba(88,189,230,0.1)"/>
+            <polygon points="16,3 27,9.5 27,22.5 16,29 5,22.5 5,9.5" stroke="currentColor" stroke-width="1.8" fill="rgba(88,189,230,0.12)"/>
             <line x1="16" y1="3" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
             <line x1="27" y1="9.5" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
             <line x1="5" y1="9.5" x2="16" y2="16" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.7"/>
@@ -30,110 +30,84 @@
           </svg>
         </div>
         <div class="brand-copy">
-          <div class="brand-eyebrow">DSH TRPG DESK · SYNC HUB v1.2</div>
-          <h1 class="brand-title">跑团台 · 联机中枢与网页桌台</h1>
+          <div class="brand-eyebrow">DSH TRPG DESK · MEGA ENGINE v2.0</div>
+          <h1 class="brand-title">跑团台 · 巨型世界引擎与联机中枢</h1>
         </div>
       </div>
 
       <nav class="mode-switch" role="tablist" aria-label="主界面模式">
-        <button type="button" class="mode-btn active" id="nav-console-btn" data-mode="console" role="tab" aria-selected="true">
-          <span class="mode-dot"></span>管理控制台
+        <button type="button" class="mode-btn active" id="nav-library-btn" data-mode="library" role="tab" aria-selected="true">
+          <span class="mode-dot"></span>📚 剧本库与大厅
         </button>
         <button type="button" class="mode-btn" id="nav-play-btn" data-mode="play" role="tab" aria-selected="false">
-          <span class="mode-dot"></span>联机跑团台
+          <span class="mode-dot"></span>⚔ 跑团台
           <span class="mode-room-pill hidden" id="nav-active-room-pill"></span>
+        </button>
+        <button type="button" class="mode-btn" id="nav-console-btn" data-mode="console" role="tab" aria-selected="false">
+          <span class="mode-dot"></span>🖥 运维管理台
         </button>
       </nav>
 
       <div class="topbar-actions">
-        <span class="conn-pill" id="global-health-pill" title="服务端状态">连接检测中…</span>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-admin-pin" title="设置管理员口令（可选）">
-          管理口令
+        <!-- Placed immediately to the LEFT of navigation/status controls -->
+        <button type="button" class="btn btn-sm btn-model-cfg" id="btn-llm-config" title="配置服务端大模型、关闭深度思考与查询 DeepSeek 余额">
+          <span>⚙ 模型配置</span>
+          <span class="hud-badge hud-badge--accent" id="top-llm-pill">⚡关思考</span>
         </button>
+        <span class="conn-pill" id="global-health-pill" title="服务端引擎状态">连接中…</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-admin-pin" title="设置管理员口令（可选）">管理口令</button>
       </div>
     </header>
 
-    <!-- Toast Notification Container -->
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
     <!-- =================================================================== -->
-    <!-- MODE 1: 管理控制台 (Server & Room Admin Console)                      -->
+    <!-- MODE 1: 📚 剧本库与大厅 (20 Built-in Worlds + `+` AI Custom Forge)     -->
     <!-- =================================================================== -->
-    <main id="view-console" class="main-view">
-      <section class="stats-grid" aria-label="服务端实时概览">
-        <article class="hud-card stat-card">
-          <div class="stat-kicker">SERVICE STATUS · 服务状态</div>
-          <div class="stat-value" id="stat-status">检测中</div>
-          <div class="stat-sub" id="stat-version">dsh-trpg-server</div>
-        </article>
-        <article class="hud-card stat-card">
-          <div class="stat-kicker">UPTIME · 运行时长</div>
-          <div class="stat-value mono" id="stat-uptime">00:00:00</div>
-          <div class="stat-sub" id="stat-endpoint">—</div>
-        </article>
-        <article class="hud-card stat-card">
-          <div class="stat-kicker">ACTIVE ROOMS · 活跃房间</div>
-          <div class="stat-value mono" id="stat-rooms">0</div>
-          <div class="stat-sub">原子持久化存档已启用</div>
-        </article>
-        <article class="hud-card stat-card">
-          <div class="stat-kicker">ONLINE PLAYERS · 在线玩家</div>
-          <div class="stat-value mono" id="stat-online">0</div>
-          <div class="stat-sub">DSH 客户端 + 网页端实时互通</div>
-        </article>
+    <main id="view-library" class="main-view">
+      <section class="hud-card forge-hero">
+        <div class="forge-hero-copy">
+          <div class="kicker">MEGA WORLD ENGINE · 20 套标准世界 + AI 自适应无限锻造</div>
+          <h2 class="forge-hero-title">选择一套完整剧本一键开团，或输入任意脑洞由 AI 实时锻造新世界</h2>
+          <p class="forge-hero-desc">
+            每一套世界均配备专属属性与资源面板、专属货币与四大分类商城、专属主题技能树、带战争迷雾底牌的鲜活同伴群像，以及可多周目收集的 6 大收敛结局。支持单人直玩与多人实时联机。
+          </p>
+        </div>
+        <div class="forge-hero-actions">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-open-ai-forge">✨ ＋ AI 自适应创造新剧本</button>
+          <button type="button" class="btn btn-lg" id="btn-quick-join-modal">🔑 输入房间码加入联机</button>
+        </div>
       </section>
 
+      <!-- Active Rooms Quick Strip -->
+      <section class="hud-card section-card hidden" id="library-active-rooms-card">
+        <div class="section-header" style="margin-bottom:10px;">
+          <div>
+            <div class="kicker">ACTIVE SESSIONS · 正在进行的跑团房间</div>
+            <h3 class="section-title" style="font-size:15.5px;">点击即可继续跑团或加入小队</h3>
+          </div>
+        </div>
+        <div id="library-active-rooms-list" class="active-rooms-strip"></div>
+      </section>
+
+      <!-- 20 Built-in Standard Campaigns Gallery -->
       <section class="hud-card section-card">
         <div class="section-header">
           <div>
-            <div class="kicker">ROOM REGISTRY · 联机房间总表</div>
-            <h2 class="section-title">房间管理与存档调度</h2>
+            <div class="kicker">STANDARD CAMPAIGN GALLERY · 内置标准剧本库</div>
+            <h2 class="section-title">精选多题材完整世界模板 (<span id="preset-count-label">20</span> 套)</h2>
           </div>
           <div class="toolbar">
-            <button type="button" class="btn btn-primary" id="btn-open-create-room">+ 创建联机房间</button>
-            <button type="button" class="btn" id="btn-open-import-save">导入 JSON 存档</button>
-            <button type="button" class="btn btn-ghost" id="btn-refresh-console">刷新列表</button>
+            <input type="search" id="preset-search-input" class="hud-input" style="width:220px;" placeholder="搜索题材 / 剧本 / 关键词…" />
           </div>
         </div>
-
-        <div id="rooms-table-wrap" class="table-wrap">
-          <div class="empty-box" id="rooms-empty">
-            <p class="empty-title">当前还没有活跃的联机房间</p>
-            <p class="empty-desc">可以点击右上角「+ 创建联机房间」直接开房，或在 DeepSeek Harness 插件「联机」面板中把现有跑团一键开成联机房。</p>
-          </div>
-          <table class="hud-table hidden" id="rooms-table">
-            <thead>
-              <tr>
-                <th>房间码</th>
-                <th>剧本 / 当前场景</th>
-                <th>房主</th>
-                <th>回合模式</th>
-                <th>在线 / 人数</th>
-                <th>修订</th>
-                <th>更新时间</th>
-                <th class="col-actions">操作</th>
-              </tr>
-            </thead>
-            <tbody id="rooms-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- Selected Room Inspector Panel -->
-      <section class="hud-card section-card hidden" id="admin-inspector">
-        <div class="section-header">
-          <div>
-            <div class="kicker">ROOM INSPECTOR · 房间调度详情</div>
-            <h2 class="section-title" id="insp-title">房间详情</h2>
-          </div>
-          <div class="toolbar" id="insp-top-actions"></div>
-        </div>
-        <div id="insp-body" class="inspector-grid"></div>
+        <div id="preset-filter-chips" class="chip-bar"></div>
+        <div id="presets-gallery-grid" class="presets-grid"></div>
       </section>
     </main>
 
     <!-- =================================================================== -->
-    <!-- MODE 2: 联机跑团台 (Browser Play & Spectate Table)                    -->
+    <!-- MODE 2: ⚔ 跑团台 (9-View Mega Play Table + Live AI GM Theatre)       -->
     <!-- =================================================================== -->
     <main id="view-play" class="main-view hidden">
       <!-- Room Join / Connection Bar -->
@@ -153,7 +127,7 @@
           </div>
           <div class="join-actions">
             <button type="submit" class="btn btn-primary" id="btn-join-submit">加入 / 重连房间</button>
-            <button type="button" class="btn btn-ghost" id="btn-spectate-room" title="公开房间可直接旁观">仅旁观</button>
+            <button type="button" class="btn btn-ghost" id="btn-spectate-room">仅旁观</button>
           </div>
         </form>
         <div id="play-quick-rooms" class="quick-rooms"></div>
@@ -161,53 +135,134 @@
 
       <!-- Active Play Workspace -->
       <div id="play-workspace" class="play-workspace hidden">
-        <!-- Campaign & Room Status Header -->
         <section class="hud-card play-header-card">
           <div class="play-header-top">
             <div>
-              <div class="kicker" id="play-campaign-kicker">联机跑团台 · 实时同步</div>
+              <div class="kicker" id="play-campaign-kicker">跑团台 · 实时同步</div>
               <div class="play-title-row">
                 <h2 class="play-campaign-title" id="play-campaign-title">未命名跑团</h2>
                 <span class="hud-badge hud-badge--accent mono" id="play-room-badge">ROOM</span>
+                <span class="hud-badge" id="play-gm-mode-badge">🤖 服务端 AI 主持</span>
                 <span class="hud-badge" id="play-mode-badge">全员表态</span>
                 <span class="hud-badge" id="play-ws-badge">同步中</span>
               </div>
               <p class="play-tagline" id="play-campaign-tagline"></p>
             </div>
             <div class="play-header-tools">
-              <button type="button" class="btn btn-sm" id="btn-copy-play-link">复制网页邀请链接</button>
-              <button type="button" class="btn btn-sm" id="btn-toggle-claim-panel">角色认领 / 建卡</button>
-              <button type="button" class="btn btn-sm hidden" id="btn-host-settle">立即结算本拍</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-toggle-gm-drawer">💬 AI 剧场实况</button>
+              <button type="button" class="btn btn-sm" id="btn-toggle-claim-panel">👤 角色认领 / 建卡</button>
+              <button type="button" class="btn btn-sm" id="btn-copy-play-link">🔗 邀请链接</button>
+              <button type="button" class="btn btn-sm hidden" id="btn-host-settle">⚡ 立即结算本拍</button>
               <button type="button" class="btn btn-sm hidden" id="btn-host-mode">切换回合模式</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-leave-room">离开房间</button>
+              <button type="button" class="btn btn-sm hidden" id="btn-host-gmmode">切换主持源</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-leave-room">离开</button>
             </div>
           </div>
 
-          <!-- Live Teammate Roster & Ready Indicators -->
+          <!-- Live Teammate Roster -->
           <div class="roster-strip" id="play-roster-strip" aria-label="在线小队成员与表态进度"></div>
+
+          <!-- Live Streaming AI GM Theatre Drawer -->
+          <div class="gm-theatre-drawer hidden" id="play-gm-drawer"></div>
 
           <!-- Collapsible Character Claim & Create Drawer -->
           <div class="claim-drawer hidden" id="play-claim-drawer"></div>
         </section>
 
-        <!-- 7 TRPG Views Tab Bar -->
-        <nav class="trpg-tabs" id="trpg-tabs" role="tablist" aria-label="跑团视图">
-          <button type="button" class="trpg-tab active" data-tab="overview" role="tab">总览</button>
-          <button type="button" class="trpg-tab" data-tab="player" role="tab">主角卡</button>
-          <button type="button" class="trpg-tab" data-tab="party" role="tab">同队</button>
+        <!-- 9 Mega-Engine Views Scrollable Touch Tab Strip -->
+        <nav class="trpg-tabs" id="trpg-tabs" role="tablist" aria-label="跑团全功能视图">
+          <button type="button" class="trpg-tab active" data-tab="overview" role="tab">总览与检定</button>
+          <button type="button" class="trpg-tab" data-tab="player" role="tab">主角与技能</button>
+          <button type="button" class="trpg-tab" data-tab="party" role="tab">同队与迷雾</button>
+          <button type="button" class="trpg-tab" data-tab="shop" role="tab">商店与卡牌</button>
+          <button type="button" class="trpg-tab" data-tab="director" role="tab">导演与终局</button>
           <button type="button" class="trpg-tab" data-tab="clues" role="tab">线索簿</button>
           <button type="button" class="trpg-tab" data-tab="choices" role="tab">选择记录</button>
           <button type="button" class="trpg-tab" data-tab="log" role="tab">战报</button>
-          <button type="button" class="trpg-tab" data-tab="rolls" role="tab">骰点</button>
+          <button type="button" class="trpg-tab" data-tab="rolls" role="tab">骰点历史</button>
         </nav>
 
-        <!-- Dynamic 7-View Content Area -->
         <section id="trpg-tab-panel" class="trpg-panel"></section>
       </div>
     </main>
+
+    <!-- =================================================================== -->
+    <!-- MODE 3: 🖥 运维管理台 (Server & Room Admin Console)                  -->
+    <!-- =================================================================== -->
+    <main id="view-console" class="main-view hidden">
+      <section class="stats-grid" aria-label="服务端实时概览">
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">SERVICE STATUS · 服务状态</div>
+          <div class="stat-value" id="stat-status">检测中</div>
+          <div class="stat-sub" id="stat-version">dsh-trpg-server v2.0.0</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">UPTIME · 运行时长</div>
+          <div class="stat-value mono" id="stat-uptime">00:00:00</div>
+          <div class="stat-sub" id="stat-endpoint">—</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">ACTIVE ROOMS · 活跃房间</div>
+          <div class="stat-value mono" id="stat-rooms">0</div>
+          <div class="stat-sub">原子持久化存档 + 快照备份</div>
+        </article>
+        <article class="hud-card stat-card">
+          <div class="stat-kicker">ONLINE PLAYERS · 在线玩家</div>
+          <div class="stat-value mono" id="stat-online">0</div>
+          <div class="stat-sub">APK + 独立桌面版 + DSH + 网页互通</div>
+        </article>
+      </section>
+
+      <section class="hud-card section-card">
+        <div class="section-header">
+          <div>
+            <div class="kicker">ROOM REGISTRY · 联机房间总表</div>
+            <h2 class="section-title">房间管理与存档调度</h2>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn btn-primary" id="btn-open-create-room">+ 创建空白/自定义房间</button>
+            <button type="button" class="btn" id="btn-open-import-save">导入 JSON 存档</button>
+            <button type="button" class="btn btn-ghost" id="btn-refresh-console">刷新列表</button>
+          </div>
+        </div>
+
+        <div id="rooms-table-wrap" class="table-wrap">
+          <div class="empty-box" id="rooms-empty">
+            <p class="empty-title">当前还没有活跃的跑团房间</p>
+            <p class="empty-desc">可前往「📚 剧本库与大厅」从 20 套标准剧本一键开团，或点击右上角「+ 创建空白/自定义房间」。</p>
+          </div>
+          <table class="hud-table hidden" id="rooms-table">
+            <thead>
+              <tr>
+                <th>房间码</th>
+                <th>剧本 / 当前场景</th>
+                <th>房主 / 引擎</th>
+                <th>回合模式</th>
+                <th>在线 / 人数</th>
+                <th>修订</th>
+                <th>更新时间</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rooms-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="hud-card section-card hidden" id="admin-inspector">
+        <div class="section-header">
+          <div>
+            <div class="kicker">ROOM INSPECTOR · 房间调度详情</div>
+            <h2 class="section-title" id="insp-title">房间详情</h2>
+          </div>
+          <div class="toolbar" id="insp-top-actions"></div>
+        </div>
+        <div id="insp-body" class="inspector-grid"></div>
+      </section>
+    </main>
   </div>
 
-  <!-- Modal Overlay (Create Room / Import JSON / Admin PIN / Host Transfer) -->
+  <!-- Modal Overlay -->
   <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true">
     <div class="hud-card modal-card" id="modal-card">
       <div class="modal-head">

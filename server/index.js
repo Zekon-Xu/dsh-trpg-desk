@@ -1,5 +1,5 @@
 /**
- * DSH TRPG Desk — Standalone Zero-Dependency Multiplayer Sync Hub & Web Console
+ * DSH TRPG Desk — Standalone Zero-Dependency Mega-Engine Backend, AI GM Runner & Web Console (v2.0.0)
  * Built exclusively on Node.js v20/v22+ core modules (node:http, node:fs, node:path, node:url, node:crypto).
  */
 import http from 'node:http';
@@ -8,9 +8,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RoomStore, cleanString, safeCompareStrings, verifyHash } from './store.js';
 import { rejectUpgrade, upgradeToWebSocket } from './ws.js';
+import { LlmConfigStore, PROVIDER_PRESETS, queryDeepSeekBalance } from './llm-client.js';
+import { ServerGmRunner } from './gm-runner.js';
+import * as worldPresetsModule from './engine-core/world-presets.js';
 
 export const SERVICE_NAME = 'dsh-trpg-server';
-export const SERVICE_VERSION = '1.2.0';
+export const SERVICE_VERSION = '2.0.0';
 export const SUBPATH_PREFIX = '/trpg-hub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,7 +31,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
-const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024; // 8 MiB
+const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -57,7 +60,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > MAX_JSON_BODY_BYTES) {
-        const err = new Error('请求体过大（上限 8MB）。');
+        const err = new Error('请求体过大（上限 10MB）。');
         err.status = 413;
         err.code = 'PAYLOAD_TOO_LARGE';
         reject(err);
@@ -122,6 +125,24 @@ function stripSubpath(pathname) {
   return { stripped: pathname, needsSlashRedirect: false };
 }
 
+function formatTurnBatchPromptForServerGm(batch) {
+  const subs = Array.isArray(batch?.submissions) ? batch.submissions : [];
+  const lines = subs.map((s, idx) => {
+    const who = s.actorName ? `${s.actorName}（玩家：${s.nickname || idx + 1}）` : (s.nickname || `玩家${idx + 1}`);
+    const picked = Array.isArray(s.texts) && s.texts.length > 0
+      ? s.texts.map((txt, i) => `选项 ${(s.indexes?.[i] ?? i) + 1}「${txt}」`).join('、')
+      : '';
+    const custom = s.custom ? `自由行动：「${s.custom}」` : '';
+    return `- 【${who}】：${[picked, custom].filter(Boolean).join('；') || '待命观察'}`;
+  });
+  return [
+    `【联机小队本拍行动汇总】场景：${[batch?.act, batch?.sceneTitle].filter(Boolean).join(' · ') || '当前场景'}`,
+    ...lines,
+    '',
+    '请作为本房间的 AI 主持人推进剧情：若需要关键行动检定且当前为手动检定模式，调用 trpg_roll 挂起可视化掷骰并定格悬念；否则直接调用 trpg_update(action="scene", ...)（含在场同伴自主行动 partyBeats 与新选项 choices/choiceContexts）推进下一拍！',
+  ].join('\n');
+}
+
 export function createTrpgServer(options = {}) {
   const port = options.port !== undefined
     ? Number(options.port)
@@ -141,6 +162,7 @@ export function createTrpgServer(options = {}) {
 
   const startedAtMs = Date.now();
   const store = new RoomStore({ dataDir });
+  const llmStore = new LlmConfigStore(dataDir);
 
   // Track all raw TCP sockets (including upgraded WS sockets) for clean server shutdown
   const rawSockets = new Set();
@@ -198,6 +220,35 @@ export function createTrpgServer(options = {}) {
         ws.sendText(raw);
       }
     }
+  }
+
+  const gmRunner = new ServerGmRunner({
+    store,
+    llmStore,
+    broadcastToRoom,
+  });
+
+  function canServerEngineAutoRun(roomCode) {
+    const rawRoom = store.getRoomRaw(roomCode);
+    if (!rawRoom || rawRoom.gmMode === 'host-dsh') return false;
+    const eff = llmStore.getEffectiveConfig();
+    const isLocalLlm = /^https?:\/\/(?:127\.0\.0\.1|localhost|192\.168\.|10\.|172\.)/i.test(eff.baseUrl || '');
+    const preset = PROVIDER_PRESETS.find((p) => p.id === eff.providerPreset);
+    const needsKey = preset ? preset.requiresApiKey !== false : true;
+    return Boolean(eff.apiKey || !needsKey || isLocalLlm);
+  }
+
+  function triggerAsyncServerGmIfReady(roomCode, turnBatch, llmOverride = null) {
+    if (!turnBatch) return;
+    const rawRoom = store.getRoomRaw(roomCode);
+    if (!rawRoom || rawRoom.gmMode === 'host-dsh') return;
+    if (!llmOverride && !canServerEngineAutoRun(roomCode)) return;
+    if (gmRunner.isRunning(roomCode)) return;
+
+    const prompt = formatTurnBatchPromptForServerGm(turnBatch);
+    gmRunner.runTurn(roomCode, prompt, { llmOverride }).catch(() => {
+      // Error already broadcast via gm_status event
+    });
   }
 
   function closeMemberSockets(roomCode, clientId, kickPayload = null) {
@@ -315,6 +366,7 @@ export function createTrpgServer(options = {}) {
     // GET /api/health
     if (req.method === 'GET' && pathname === '/api/health') {
       const stats = store.getStats();
+      const pubLlm = llmStore.getPublicConfig();
       sendJson(res, 200, {
         ok: true,
         service: SERVICE_NAME,
@@ -322,8 +374,60 @@ export function createTrpgServer(options = {}) {
         uptimeSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
         roomCount: stats.roomCount,
         onlineCount: stats.onlineCount,
+        presetCount: store.listPresets().length,
         adminPinRequired: Boolean(adminPin),
+        serverEngineReady: pubLlm.hasApiKey || pubLlm.providerPreset === 'ollama',
+        llmModel: pubLlm.model,
+        thinkingMode: pubLlm.thinkingMode,
       });
+      return;
+    }
+
+    // GET /api/presets — 20 Built-in Standard Campaigns + Engine Metadata
+    if (req.method === 'GET' && pathname === '/api/presets') {
+      const meta = store.getEngineMetadata();
+      sendJson(res, 200, {
+        ok: true,
+        presets: meta.presets,
+        meta,
+      });
+      return;
+    }
+
+    // GET /api/llm-config (Always masks API key as `sk-****xxxx`)
+    if (req.method === 'GET' && pathname === '/api/llm-config') {
+      sendJson(res, 200, {
+        ok: true,
+        config: llmStore.getPublicConfig(),
+        presets: PROVIDER_PRESETS,
+      });
+      return;
+    }
+
+    // POST /api/llm-config
+    if (req.method === 'POST' && pathname === '/api/llm-config') {
+      const body = await readJsonBody(req);
+      if (adminPin && !isAdminAuthorized(req, urlObj, body)) {
+        const err = new Error('修改服务端全局模型配置需要管理员口令（x-admin-pin）。');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      const updated = llmStore.updateConfig(body);
+      sendJson(res, 200, {
+        ok: true,
+        config: updated,
+        presets: PROVIDER_PRESETS,
+      });
+      return;
+    }
+
+    // GET or POST /api/llm-balance (DeepSeek Official /user/balance query)
+    if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/llm-balance') {
+      const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const eff = llmStore.getEffectiveConfig(body);
+      const balance = await queryDeepSeekBalance(eff);
+      sendJson(res, 200, balance);
       return;
     }
 
@@ -392,7 +496,7 @@ export function createTrpgServer(options = {}) {
       const roomCode = roomMatch[1].toUpperCase();
       const subaction = roomMatch[2] || '';
 
-      // GET /api/rooms/:code
+      // GET /api/rooms/:code (Fog-of-War masked by default!)
       if (req.method === 'GET' && !subaction) {
         const room = store.requireRoom(roomCode);
         const token = extractPlayerToken(req, urlObj);
@@ -409,11 +513,15 @@ export function createTrpgServer(options = {}) {
           err.code = 'PIN_REQUIRED';
           throw err;
         }
+        const wantGmView =
+          urlObj.searchParams.get('view') === 'gm_secrets'
+          && (isRoomHost(req, urlObj, null, room) || isAdminAuthorized(req, urlObj));
         sendJson(res, 200, {
           ok: true,
           room: store.toPublicRoom(room),
-          state: room.state,
+          state: store.getMaskedState(room, { gmView: wantGmView }),
           pendingDispatch: room.lastTurnBatch || null,
+          gmRunning: gmRunner.isRunning(roomCode),
         });
         return;
       }
@@ -503,6 +611,7 @@ export function createTrpgServer(options = {}) {
             state: submitted.state,
             turnBatch: submitted.turnBatch,
           });
+          triggerAsyncServerGmIfReady(roomCode, submitted.turnBatch, body.llmOverride || null);
         } else {
           broadcastToRoom(roomCode, {
             type: 'submission_updated',
@@ -519,6 +628,127 @@ export function createTrpgServer(options = {}) {
         return;
       }
 
+      // POST /api/rooms/:code/roll (Inline Visual Manual Roll + Ability Card + Companion Assist + Fate Reroll)
+      if (req.method === 'POST' && subaction === 'roll') {
+        const body = await readJsonBody(req);
+        const token = extractPlayerToken(req, urlObj, body);
+        const rolled = store.rollManualAction(roomCode, token, body);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: rolled.room,
+          state: rolled.state,
+          source: 'player-roll',
+          rollResult: rolled.rollResult,
+        });
+        if (rolled.dispatched && rolled.turnBatch) {
+          broadcastToRoom(roomCode, {
+            type: 'turn_dispatched',
+            room: rolled.room,
+            state: rolled.state,
+            turnBatch: rolled.turnBatch,
+          });
+          triggerAsyncServerGmIfReady(roomCode, rolled.turnBatch, body.llmOverride || null);
+        } else {
+          broadcastToRoom(roomCode, {
+            type: 'room_updated',
+            room: rolled.room,
+          });
+        }
+        sendJson(res, 200, rolled);
+        return;
+      }
+
+      // POST /api/rooms/:code/player-action & /api/rooms/:code/director
+      if (req.method === 'POST' && (subaction === 'player-action' || subaction === 'director')) {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        const hostOrAdmin = isRoomHost(req, urlObj, body, room) || isAdminAuthorized(req, urlObj, body);
+        if (!member && !hostOrAdmin) {
+          const err = new Error('执行房间操作需要成员凭证（x-player-token）或管理员权限。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const effectiveBody = subaction === 'director' && !body.action
+          ? { ...body, action: 'director-update' }
+          : body;
+        const acted = store.executePlayerAction(roomCode, { member, isHostOrAdmin: hostOrAdmin }, effectiveBody);
+        broadcastToRoom(roomCode, {
+          type: 'state_updated',
+          room: acted.room,
+          state: acted.state,
+          source: `action:${acted.action}`,
+        });
+        broadcastToRoom(roomCode, {
+          type: 'room_updated',
+          room: acted.room,
+        });
+        sendJson(res, 200, acted);
+        return;
+      }
+
+      // POST /api/rooms/:code/gm-turn (Direct Server-Engine AI GM Turn execution)
+      if (req.method === 'POST' && subaction === 'gm-turn') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        const token = extractPlayerToken(req, urlObj, body);
+        const member = token ? store.findMemberByToken(room, token) : null;
+        if (!member && !isAdminAuthorized(req, urlObj, body)) {
+          const err = new Error('唤醒 AI 主持人需要房间成员凭证或管理员权限。');
+          err.status = 401;
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        const prompt = cleanString(body.prompt, 8000)
+          || (room.lastTurnBatch ? formatTurnBatchPromptForServerGm(room.lastTurnBatch) : '请开启或继续推进下一幕跑团场景。');
+        const gmRes = await gmRunner.runTurn(roomCode, prompt, {
+          llmOverride: body.llmOverride || null,
+        });
+        sendJson(res, 200, gmRes);
+        return;
+      }
+
+      // POST /api/rooms/:code/forge-world (`+` AI Dynamic Custom Worldview Forging)
+      if (req.method === 'POST' && subaction === 'forge-world') {
+        const body = await readJsonBody(req);
+        const room = store.requireRoom(roomCode);
+        requireHostOrAdmin(req, urlObj, body, room);
+
+        if (body.worldFramework && typeof body.worldFramework === 'object') {
+          const applied = store.executePlayerAction(
+            roomCode,
+            { isHostOrAdmin: true },
+            { action: 'forge-framework', worldFramework: body.worldFramework },
+          );
+          broadcastToRoom(roomCode, {
+            type: 'state_updated',
+            room: applied.room,
+            state: applied.state,
+            source: 'forge-world',
+          });
+          sendJson(res, 200, applied);
+          return;
+        }
+
+        const forgePrompt = typeof worldPresetsModule.buildAiWorldForgePrompt === 'function'
+          ? worldPresetsModule.buildAiWorldForgePrompt(body)
+          : [
+              `【跑团台 · AI 自适应锻造全新剧本世界】`,
+              `剧本名称：${cleanString(body.title, 80) || room.title || '新世界'}`,
+              `题材与核心脑洞：${cleanString(body.idea || body.premise, 3000) || '自由奇幻冒险'}`,
+              `主角设定：${cleanString(body.protagonist, 500) || '由 AI 塑造并引导'}`,
+              `请立即调用 trpg_update(action="forge_world", worldFramework={...}) 为该世界量身定制专属属性、专属资源条、专属货币与商城货架、专属技能树、2~3 名带迷雾底牌的鲜活同伴以及 6 大结局骨架，随后调用 trpg_update(action="scene", ...) 呈现第一幕剧场分镜与选项！`,
+            ].join('\n');
+
+        const forged = await gmRunner.runTurn(roomCode, forgePrompt, {
+          llmOverride: body.llmOverride || null,
+        });
+        sendJson(res, 200, forged);
+        return;
+      }
+
       // POST /api/rooms/:code/settle
       if (req.method === 'POST' && subaction === 'settle') {
         const body = await readJsonBody(req);
@@ -531,6 +761,7 @@ export function createTrpgServer(options = {}) {
           state: settled.state,
           turnBatch: settled.turnBatch,
         });
+        triggerAsyncServerGmIfReady(roomCode, settled.turnBatch, body.llmOverride || null);
         sendJson(res, 200, {
           ok: true,
           dispatched: true,
@@ -541,12 +772,12 @@ export function createTrpgServer(options = {}) {
         return;
       }
 
-      // POST /api/rooms/:code/mode
+      // POST /api/rooms/:code/mode (supports `turnMode` and `gmMode`)
       if (req.method === 'POST' && subaction === 'mode') {
         const body = await readJsonBody(req);
         const room = store.requireRoom(roomCode);
         requireHostOrAdmin(req, urlObj, body, room);
-        const updated = store.setTurnMode(roomCode, body.turnMode);
+        const updated = store.setRoomModes(roomCode, body);
         broadcastToRoom(roomCode, {
           type: 'room_updated',
           room: updated.room,
@@ -554,6 +785,7 @@ export function createTrpgServer(options = {}) {
         sendJson(res, 200, {
           ok: true,
           turnMode: updated.turnMode,
+          gmMode: updated.gmMode,
           room: updated.room,
         });
         return;
@@ -647,10 +879,11 @@ export function createTrpgServer(options = {}) {
         const token = extractPlayerToken(req, urlObj);
         const member = token ? store.findMemberByToken(room, token) : null;
         const queryPin = urlObj.searchParams.get('pin') || '';
+        const hostOrAdmin = isRoomHost(req, urlObj, null, room) || isAdminAuthorized(req, urlObj);
         const allowed =
           !room.pinHash
           || Boolean(member)
-          || isAdminAuthorized(req, urlObj)
+          || hostOrAdmin
           || (Boolean(queryPin) && verifyHash(queryPin, room.pinHash));
         if (!allowed) {
           const err = new Error('导出该房间存档需要房主/成员凭证或管理员口令。');
@@ -658,7 +891,7 @@ export function createTrpgServer(options = {}) {
           err.code = 'FORBIDDEN';
           throw err;
         }
-        const bundle = store.exportRoomBundle(roomCode);
+        const bundle = store.exportRoomBundle(roomCode, { includeSecrets: hostOrAdmin });
         sendJson(res, 200, bundle, {
           'Content-Disposition': `attachment; filename="trpg-room-${room.roomCode}.json"`,
         });
@@ -822,8 +1055,9 @@ export function createTrpgServer(options = {}) {
     ws.sendJson({
       type: 'hello',
       room: store.toPublicRoom(room),
-      state: room.state,
+      state: store.getMaskedState(room),
       turnBatch: room.lastTurnBatch || null,
+      gmRunning: gmRunner.isRunning(room.roomCode),
     });
 
     if (member) {
@@ -956,6 +1190,8 @@ export function createTrpgServer(options = {}) {
   return {
     httpServer,
     store,
+    llmStore,
+    gmRunner,
     config: { port, host, dataDir, adminPin, pingIntervalMs, disconnectGraceMs },
     start,
     close,

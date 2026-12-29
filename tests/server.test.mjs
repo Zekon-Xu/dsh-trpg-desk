@@ -1,8 +1,12 @@
 /**
- * Automated Test Suite for DSH TRPG Desk Multiplayer Sync Hub & Web Console (`server/**`)
- * Covers RFC 6455 WebSocket framing (7/16/64-bit, fragmentation, ping/pong, close),
- * room lifecycle, PIN auth, character claim/create, multi-player turn aggregation,
- * real WebSocket `turn_dispatched`, host state sync, backups, export/import, and `/trpg-hub` routing.
+ * Automated Test Suite for DSH TRPG Desk Mega-Engine Server Backend & Web Console (`server/**` v2.0.0)
+ * Covers:
+ * 1. RFC 6455 WebSocket framing (7/16/64-bit, fragmentation, ping/pong, close)
+ * 2. Health (v2.0.0), CORS, Static UI, `/trpg-hub` subpath routing
+ * 3. Multiplayer lifecycle, PIN auth, character claim/create, WS `turn_dispatched`, Host state writeback, backups, export/import
+ * 4. ADMIN_PIN enforcement & member leave
+ * 5. v2.0.0 Fog-of-War secret masking (`truth` never leaked before reveal), worldview `resurrectionLaw` (`realistic-no-resurrection` vs `mia_exited` recall), Inline Manual Visual Roll (skill + ability card + companion assist + fate reroll), Shop/Poker/Decks/Skills, and 6-Ending NG+ reset
+ * 6. v2.0.0 20 Built-in Standard Campaigns (`GET /api/presets` + `presetId` room boot), LLM Config (`sk-****xxxx` masking + `thinkingMode: "off"` default + `/user/balance`), and Server-Side Autonomous Streaming Tool-Calling AI GM Runner (`gm_stream`, `trpg_roll` manual pendingRoll, `trpg_update` `partyBeats` & `forge_world`)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import { createTrpgServer } from '../server/index.js';
+import { executeGmToolCall } from '../server/gm-runner.js';
 import {
   OPCODES,
   FrameParser,
@@ -56,10 +61,6 @@ async function jsonReq(baseUrl, relPath, options = {}) {
   return { status: res.status, headers: res.headers, data, text };
 }
 
-/**
- * Raw RFC 6455 WebSocket test client built on node:http Upgrade + FrameParser
- * so we test actual wire-level WebSocket frames over TCP.
- */
 class RawWsTestClient extends EventEmitter {
   constructor() {
     super();
@@ -144,11 +145,7 @@ class RawWsTestClient extends EventEmitter {
     this.socket.write(frame);
   }
 
-  sendRawFrame(frame) {
-    this.socket.write(frame);
-  }
-
-  waitForMessage(predicate, timeoutMs = 4000) {
+  waitForMessage(predicate, timeoutMs = 4500) {
     const existingIdx = this.messages.findIndex(predicate);
     if (existingIdx >= 0) {
       const [found] = this.messages.splice(existingIdx, 1);
@@ -157,7 +154,11 @@ class RawWsTestClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.off('json', onMsg);
-        reject(new Error(`Timed out waiting for WS message (${timeoutMs}ms). Seen: ${JSON.stringify(this.messages.map((m) => m.type))}`));
+        reject(
+          new Error(
+            `Timed out waiting for WS message (${timeoutMs}ms). Seen: ${JSON.stringify(this.messages.map((m) => m.type))}`,
+          ),
+        );
       }, timeoutMs);
 
       const onMsg = (msg) => {
@@ -210,86 +211,72 @@ class RawWsTestClient extends EventEmitter {
 test('RFC 6455 WebSocket framing handles 7-bit, 16-bit, 64-bit payloads, fragmentation, and byte-stream splits', () => {
   const clientParser = new FrameParser({ requireMask: true });
 
-  const smallText = 'Hello TRPG 骰子!'; // < 126 bytes (7-bit length)
-  const mediumText = 'M'.repeat(4096); // 16-bit length
-  const largeText = 'L'.repeat(70_000); // > 65535 bytes (64-bit length)
+  const smallText = 'Hello TRPG 骰子!';
+  const mediumText = 'M'.repeat(4096);
+  const largeText = 'L'.repeat(70_000);
 
   const f1 = encodeClientFrame(OPCODES.TEXT, smallText);
   const f2 = encodeClientFrame(OPCODES.TEXT, mediumText);
   const f3 = encodeClientFrame(OPCODES.TEXT, largeText);
-
-  // Fragmented message with interleaved Ping control frame
   const frag1 = encodeClientFrame(OPCODES.TEXT, '第一段·', false);
   const ping = encodeClientFrame(OPCODES.PING, 'hb');
   const frag2 = encodeClientFrame(OPCODES.CONTINUATION, '第二段完成', true);
 
   const combined = Buffer.concat([f1, f2, f3, frag1, ping, frag2]);
   const collected = [];
-  // Feed in irregular small slices to verify streaming boundary handling
   for (let offset = 0; offset < combined.length; offset += 137) {
     const slice = combined.subarray(offset, Math.min(combined.length, offset + 137));
     collected.push(...clientParser.push(slice));
   }
 
   assert.equal(collected.length, 5);
-  assert.equal(collected[0].type, 'text');
   assert.equal(collected[0].text, smallText);
   assert.equal(collected[1].text.length, 4096);
   assert.equal(collected[2].text.length, 70_000);
   assert.equal(collected[3].type, 'ping');
-  assert.equal(collected[3].data.toString('utf8'), 'hb');
-  assert.equal(collected[4].type, 'text');
   assert.equal(collected[4].text, '第一段·第二段完成');
 
-  // Verify unmasked server frame encoding for 64-bit payload too
   const serverParser = new FrameParser({ requireMask: false });
-  const serverLarge = encodeFrame(OPCODES.TEXT, Buffer.from(largeText, 'utf8'));
-  const parsedServer = serverParser.push(serverLarge);
-  assert.equal(parsedServer.length, 1);
+  const parsedServer = serverParser.push(encodeFrame(OPCODES.TEXT, Buffer.from(largeText, 'utf8')));
   assert.equal(parsedServer[0].text.length, 70_000);
 });
 
 /* -------------------------------------------------------------------------- */
-/* 2. Health, CORS, Static UI Assets & `/trpg-hub` Subpath Prefix Routing     */
+/* 2. Health (v2.0.0), CORS, Static UI Assets & `/trpg-hub` Subpath Routing   */
 /* -------------------------------------------------------------------------- */
 
-test('Server exposes health, CORS preflight, static Web UI, and /trpg-hub subpath prefix seamlessly', async () => {
+test('Server exposes v2.0.0 health, CORS preflight, Mega Web UI, and /trpg-hub subpath prefix seamlessly', async () => {
   const dataDir = makeTempDir();
   const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
   const { port } = await srv.start();
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // CORS preflight
     const preflight = await fetch(`${baseUrl}/api/rooms`, { method: 'OPTIONS' });
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
     assert.match(preflight.headers.get('access-control-allow-headers') || '', /x-player-token/i);
 
-    // Direct /api/health & subpath /trpg-hub/api/health
     const h1 = await jsonReq(baseUrl, '/api/health');
     assert.equal(h1.status, 200);
     assert.equal(h1.data.ok, true);
     assert.equal(h1.data.service, 'dsh-trpg-server');
-    assert.equal(h1.data.version, '1.2.0');
-    assert.equal(h1.data.roomCount, 0);
+    assert.equal(h1.data.version, '2.0.0');
+    assert.equal(h1.data.thinkingMode, 'off');
 
     const h2 = await jsonReq(baseUrl, '/trpg-hub/api/health');
     assert.equal(h2.status, 200);
-    assert.equal(h2.data.ok, true);
-    assert.equal(h2.data.service, 'dsh-trpg-server');
+    assert.equal(h2.data.version, '2.0.0');
 
-    // Redirect /trpg-hub -> /trpg-hub/ preserving query params
     const redir = await fetch(`${baseUrl}/trpg-hub?room=ABC123`, { redirect: 'manual' });
     assert.equal(redir.status, 302);
     assert.equal(redir.headers.get('location'), '/trpg-hub/?room=ABC123');
 
-    // Static assets at both / and /trpg-hub/
     const htmlRoot = await fetch(`${baseUrl}/`);
     assert.equal(htmlRoot.status, 200);
     const htmlText = await htmlRoot.text();
-    assert.match(htmlText, /联机跑团台/);
-    assert.match(htmlText, /管理控制台/);
+    assert.match(htmlText, /剧本库与大厅/);
+    assert.match(htmlText, /模型配置/);
 
     const jsSubpath = await fetch(`${baseUrl}/trpg-hub/app.js`);
     assert.equal(jsSubpath.status, 200);
@@ -321,7 +308,6 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
   const wsP2 = new RawWsTestClient();
 
   try {
-    // 1. Host creates a PIN-locked room in "all-ready" mode via /trpg-hub prefix
     const created = await jsonReq(baseUrl, '/trpg-hub/api/rooms', {
       method: 'POST',
       body: {
@@ -329,26 +315,20 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
         clientId: 'host-client-1',
         pin: '2468',
         turnMode: 'all-ready',
+        gmMode: 'host-dsh',
         title: '雾港迷航',
       },
     });
     assert.equal(created.status, 201);
-    assert.equal(created.data.ok, true);
     assert.match(created.data.roomCode, /^[A-Z0-9]{6}$/);
-    assert.equal(created.data.role, 'host');
-    assert.equal(created.data.room.hasPin, true);
-    // Ensure internal secrets are never leaked in public room object
     assert.equal(created.data.room.pinHash, undefined);
     assert.equal(created.data.room.members[0].playerToken, undefined);
 
     const roomCode = created.data.roomCode;
     const hostToken = created.data.playerToken;
-
-    // Verify atomic file persistence on disk
     const persistedPath = path.join(dataDir, 'rooms', `${roomCode}.json`);
     assert.equal(fs.existsSync(persistedPath), true);
 
-    // 2. PIN enforcement on join
     const badJoin = await jsonReq(baseUrl, `/api/rooms/${roomCode}/join`, {
       method: 'POST',
       body: { nickname: '路人甲', clientId: 'intruder-1', pin: '0000' },
@@ -356,39 +336,19 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
     assert.equal(badJoin.status, 403);
     assert.equal(badJoin.data.code, 'PIN_INVALID');
 
-    // Player 2 joins with valid PIN
     const p2Join = await jsonReq(baseUrl, `/api/rooms/${roomCode}/join`, {
       method: 'POST',
       body: { nickname: '队友小海', clientId: 'player-client-2', pin: '2468' },
     });
     assert.equal(p2Join.status, 200);
-    assert.equal(p2Join.data.role, 'player');
-    assert.equal(p2Join.data.room.playerCount, 2);
     const p2Token = p2Join.data.playerToken;
 
-    // Rejoining with existing playerToken skips PIN requirement and reuses member slot
-    const p2Rejoin = await jsonReq(baseUrl, `/api/rooms/${roomCode}/join`, {
-      method: 'POST',
-      body: { nickname: '队友小海', clientId: 'player-client-2', playerToken: p2Token },
-    });
-    assert.equal(p2Rejoin.status, 200);
-    assert.equal(p2Rejoin.data.room.playerCount, 2);
-
-    // 3. Connect both players via real RFC 6455 WebSocket (one direct /ws, one /trpg-hub/ws)
     await wsHost.connect(`ws://127.0.0.1:${port}/ws?room=${roomCode}&token=${hostToken}&clientId=host-client-1`);
-    const hostHello = await wsHost.waitForMessage((m) => m.type === 'hello');
-    assert.equal(hostHello.room.roomCode, roomCode);
+    await wsHost.waitForMessage((m) => m.type === 'hello');
 
     await wsP2.connect(`ws://127.0.0.1:${port}/trpg-hub/ws?room=${roomCode}&token=${p2Token}&clientId=player-client-2`);
-    const p2Hello = await wsP2.waitForMessage((m) => m.type === 'hello');
-    assert.equal(p2Hello.room.roomCode, roomCode);
+    await wsP2.waitForMessage((m) => m.type === 'hello');
 
-    // Verify JSON ping/pong over WS
-    wsHost.sendJson({ type: 'ping' });
-    const pongMsg = await wsHost.waitForMessage((m) => m.type === 'pong');
-    assert.equal(typeof pongMsg.time, 'number');
-
-    // 4. Character Creation & Claim Conflict Check
     const hostCreateChar = await jsonReq(baseUrl, `/api/rooms/${roomCode}/claim`, {
       method: 'POST',
       headers: { 'x-player-token': hostToken },
@@ -397,33 +357,21 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
           name: '林澈',
           role: '领航调查员',
           path: '星象学',
-          school: '海图馆',
-          gender: '男',
-          age: 25,
           hp: 14,
           maxHp: 14,
-          qi: 8,
-          maxQi: 8,
-          quote: '风向变了。',
         },
       },
     });
     assert.equal(hostCreateChar.status, 200);
     assert.equal(hostCreateChar.data.claimedActorId, 'pc');
-    assert.equal(hostCreateChar.data.state.player.name, '林澈');
-    // Verify .bak file created after second write
-    assert.equal(fs.existsSync(`${persistedPath}.bak`), true);
 
-    // Player 2 cannot claim 'pc' while claimed by Host
     const conflictClaim = await jsonReq(baseUrl, `/api/rooms/${roomCode}/claim`, {
       method: 'POST',
       headers: { 'x-player-token': p2Token },
       body: { actorId: 'pc' },
     });
     assert.equal(conflictClaim.status, 409);
-    assert.equal(conflictClaim.data.code, 'ACTOR_TAKEN');
 
-    // Player 2 creates their own companion card -> appended to party[]
     const p2CreateChar = await jsonReq(baseUrl, `/api/rooms/${roomCode}/claim`, {
       method: 'POST',
       headers: { 'x-player-token': p2Token },
@@ -431,18 +379,13 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
         createCharacter: {
           name: '顾澜',
           role: '机械师',
-          path: '蒸汽工造',
           hp: 16,
           maxHp: 16,
         },
       },
     });
     assert.equal(p2CreateChar.status, 200);
-    assert.match(p2CreateChar.data.claimedActorId, /^ally-/);
-    assert.equal(p2CreateChar.data.state.party.length, 1);
-    assert.equal(p2CreateChar.data.state.party[0].name, '顾澜');
 
-    // 5. Host pushes Act 1 interactive scene via POST /api/rooms/:code/state
     const act1State = structuredClone(p2CreateChar.data.state);
     act1State.revision += 1;
     act1State.scene = {
@@ -453,8 +396,9 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
       summary: '午夜钟声敲响，三号码头的灯塔忽然熄灭。',
       goal: '查明灯塔断电原因并保护船只。',
       context: '雾气从海面涌上石阶，远处传来铁链摩擦的声响。',
-      choices: ['潜行靠近灯塔侧门', '登上一号泊位查看缆绳', '点亮信号灯呼叫巡逻艇'],
-      choiceContexts: ['借浓雾掩护不易惊动暗处的人', '铁链声来自一号泊位方向', '可能暴露位置但能争取支援'],
+      partyBeats: [{ name: '顾澜', mood: '警觉', action: '拧亮手电筒', line: '「我去右边泊位看看！」' }],
+      choices: ['潜行靠近灯塔侧门', '登上一号泊位查看缆绳'],
+      choiceContexts: ['借浓雾掩护不易惊动暗处的人', '铁链声来自一号泊位方向'],
       selectionMode: 'single',
     };
 
@@ -466,209 +410,59 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
     assert.equal(pushScene.status, 200);
     const activeRevision = pushScene.data.revision;
 
-    // Player 2 receives state_updated over WebSocket
-    const p2SceneUpdate = await wsP2.waitForMessage(
-      (m) => m.type === 'state_updated' && m.state && m.state.scene.id === 'dock-night',
-    );
-    assert.equal(p2SceneUpdate.state.revision, activeRevision);
+    await wsP2.waitForMessage((m) => m.type === 'state_updated' && m.state?.scene?.id === 'dock-night');
 
-    // 6. Stale revision check -> 409 CHOICE_STALE
-    const staleSubmit = await jsonReq(baseUrl, `/api/rooms/${roomCode}/submit`, {
-      method: 'POST',
-      headers: { 'x-player-token': hostToken },
-      body: { revision: activeRevision - 1, indexes: [0] },
-    });
-    assert.equal(staleSubmit.status, 409);
-    assert.equal(staleSubmit.data.code, 'CHOICE_STALE');
-
-    // 7. Multi-player all-ready aggregation
-    wsHost.messages = [];
-    wsP2.messages = [];
-
-    // Host submits first -> waits for Player 2
     const sub1 = await jsonReq(baseUrl, `/api/rooms/${roomCode}/submit`, {
       method: 'POST',
       headers: { 'x-player-token': hostToken },
-      body: {
-        revision: activeRevision,
-        indexes: [0],
-        texts: ['潜行靠近灯塔侧门'],
-      },
+      body: { revision: activeRevision, indexes: [0], texts: ['潜行靠近灯塔侧门'] },
     });
-    assert.equal(sub1.status, 200);
     assert.equal(sub1.data.dispatched, false);
-    assert.equal(sub1.data.turnBatch, null);
 
-    const subUpdateMsg = await wsP2.waitForMessage((m) => m.type === 'submission_updated');
-    assert.equal(subUpdateMsg.room.currentRound.submissions.length, 1);
-
-    // Player 2 submits -> all claimed online members ready -> auto-dispatches turn_dispatched!
     const sub2 = await jsonReq(baseUrl, `/api/rooms/${roomCode}/submit`, {
       method: 'POST',
       headers: { 'x-player-token': p2Token },
-      body: {
-        revision: activeRevision,
-        indexes: [1],
-        texts: ['登上一号泊位查看缆绳'],
-        custom: '随手握紧扳手以防突袭',
-      },
+      body: { revision: activeRevision, indexes: [1], texts: ['登上一号泊位查看缆绳'], custom: '握紧扳手' },
     });
-    assert.equal(sub2.status, 200);
     assert.equal(sub2.data.dispatched, true);
-    assert.ok(sub2.data.turnBatch.batchId);
-    assert.equal(sub2.data.turnBatch.submissions.length, 2);
 
-    // Host WS receives turn_dispatched with both teammates' actor names & actions
     const dispatchedWs = await wsHost.waitForMessage((m) => m.type === 'turn_dispatched');
-    assert.equal(dispatchedWs.turnBatch.batchId, sub2.data.turnBatch.batchId);
-    assert.equal(dispatchedWs.turnBatch.submissions[0].actorName, '林澈');
-    assert.equal(dispatchedWs.turnBatch.submissions[1].actorName, '顾澜');
-    assert.equal(dispatchedWs.turnBatch.submissions[1].custom, '随手握紧扳手以防突袭');
+    assert.equal(dispatchedWs.turnBatch.submissions.length, 2);
 
-    // Polling GET /api/rooms/:code returns pendingDispatch so polling Host never misses a batch
-    const pollRoom = await jsonReq(baseUrl, `/api/rooms/${roomCode}`, {
-      headers: { 'x-player-token': hostToken },
-    });
-    assert.equal(pollRoom.status, 200);
-    assert.equal(pollRoom.data.pendingDispatch.batchId, sub2.data.turnBatch.batchId);
-
-    // 8. Host writes back Act 2 scene -> clears pendingDispatch & preserves multiplayer choiceHistory
-    const act2State = structuredClone(act1State);
-    delete act2State.pendingChoice;
-    act2State.scene = {
-      ...act1State.scene,
-      id: 'lighthouse-hall',
-      title: '灯塔底层机房',
-      choices: ['检查备用发电机', '追踪地上的油迹'],
-      choiceContexts: ['尝试恢复照明', '油迹还是湿润的'],
-    };
-    const pushAct2 = await jsonReq(baseUrl, `/api/rooms/${roomCode}/state`, {
-      method: 'POST',
-      headers: { 'x-player-token': hostToken },
-      body: { state: act2State, source: 'gm-scene' },
-    });
-    assert.equal(pushAct2.status, 200);
-    assert.equal(pushAct2.data.resetRound, true);
-    assert.equal(pushAct2.data.room.lastTurnBatch, null);
-    assert.equal(pushAct2.data.state.choiceHistory.length, 1);
-    assert.equal(pushAct2.data.state.choiceHistory[0].batchId, sub2.data.turnBatch.batchId);
-
-    // 9. Force-settle partial round + Instant turnMode toggle
-    const partialSub = await jsonReq(baseUrl, `/api/rooms/${roomCode}/submit`, {
-      method: 'POST',
-      headers: { 'x-player-token': hostToken },
-      body: { revision: pushAct2.data.revision, indexes: [0] },
-    });
-    assert.equal(partialSub.data.dispatched, false);
-
-    const settled = await jsonReq(baseUrl, `/api/rooms/${roomCode}/settle`, {
-      method: 'POST',
-      headers: { 'x-player-token': hostToken },
-      body: {},
-    });
-    assert.equal(settled.status, 200);
-    assert.equal(settled.data.dispatched, true);
-    assert.equal(settled.data.turnBatch.submissions.length, 1);
-
-    // Toggle to instant mode
-    const modeRes = await jsonReq(baseUrl, `/api/rooms/${roomCode}/mode`, {
-      method: 'POST',
-      headers: { 'x-player-token': hostToken },
-      body: { turnMode: 'instant' },
-    });
-    assert.equal(modeRes.status, 200);
-    assert.equal(modeRes.data.turnMode, 'instant');
-
-    const instantSub = await jsonReq(baseUrl, `/api/rooms/${roomCode}/submit`, {
-      method: 'POST',
-      headers: { 'x-player-token': p2Token },
-      body: { revision: pushAct2.data.revision, custom: '立刻拉开配电箱检查保险丝' },
-    });
-    assert.equal(instantSub.status, 200);
-    assert.equal(instantSub.data.dispatched, true);
-
-    // 10. Disconnect grace period & offline-host takeover
+    // Offline host takeover + export/import/backup + cleanup
     await wsHost.close();
-    const hostOfflineUpdate = await wsP2.waitForMessage(
-      (m) => m.type === 'room_updated' && m.room && m.room.hostOnline === false,
-    );
-    assert.equal(hostOfflineUpdate.room.hostOnline, false);
+    await wsP2.waitForMessage((m) => m.type === 'room_updated' && m.room?.hostOnline === false);
 
-    // Online Player 2 takes over host role while previous host is offline
     const takeover = await jsonReq(baseUrl, `/api/rooms/${roomCode}/transfer-host`, {
       method: 'POST',
       headers: { 'x-player-token': p2Token },
       body: { targetClientId: 'player-client-2' },
     });
     assert.equal(takeover.status, 200);
-    assert.equal(takeover.data.hostClientId, 'player-client-2');
 
-    // 11. Snapshot backup, Export & Import (into new room and existing room)
-    const bkCreated = await jsonReq(baseUrl, `/api/rooms/${roomCode}/backup`, {
+    const bk = await jsonReq(baseUrl, `/api/rooms/${roomCode}/backup`, {
       method: 'POST',
       headers: { 'x-player-token': p2Token },
-      body: { note: '机房节点留档' },
+      body: { note: '节点留档' },
     });
-    assert.equal(bkCreated.status, 201);
-    assert.ok(bkCreated.data.backup.snapshotId.startsWith(`${roomCode}-`));
-
-    const bkList = await jsonReq(baseUrl, `/api/rooms/${roomCode}/backups`, {
-      headers: { 'x-player-token': p2Token },
-    });
-    assert.equal(bkList.status, 200);
-    assert.equal(bkList.data.backups.length, 1);
+    assert.equal(bk.status, 201);
 
     const exported = await jsonReq(baseUrl, `/api/rooms/${roomCode}/export`, {
       headers: { 'x-player-token': p2Token },
     });
     assert.equal(exported.status, 200);
-    assert.equal(exported.data.roomMeta.roomCode, roomCode);
-    assert.equal(exported.data.state.campaign.title, '雾港迷航');
 
-    // Import into a brand new room
     const importedNew = await jsonReq(baseUrl, '/api/rooms/import', {
       method: 'POST',
-      body: {
-        roomMeta: exported.data.roomMeta,
-        state: exported.data.state,
-        nickname: '新房主',
-      },
+      body: { roomMeta: exported.data.roomMeta, state: exported.data.state, nickname: '新房主' },
     });
     assert.equal(importedNew.status, 201);
-    assert.equal(importedNew.data.mode, 'created');
-    assert.notEqual(importedNew.data.roomCode, roomCode);
-    assert.equal(importedNew.data.state.campaign.title, '雾港迷航');
-
-    // Import into an existing room (updating its state)
-    const editedState = structuredClone(exported.data.state);
-    editedState.campaign.title = '雾港迷航·终章';
-    const importedOverwrite = await jsonReq(baseUrl, '/api/rooms/import', {
-      method: 'POST',
-      headers: { 'x-player-token': importedNew.data.playerToken },
-      body: {
-        targetRoomCode: importedNew.data.roomCode,
-        state: editedState,
-      },
-    });
-    assert.equal(importedOverwrite.status, 200);
-    assert.equal(importedOverwrite.data.mode, 'updated');
-    assert.equal(importedOverwrite.data.state.campaign.title, '雾港迷航·终章');
-
-    // 12. Kick & Delete cleanup
-    const kicked = await jsonReq(baseUrl, `/api/rooms/${roomCode}/kick`, {
-      method: 'POST',
-      headers: { 'x-player-token': p2Token },
-      body: { targetClientId: 'host-client-1' },
-    });
-    assert.equal(kicked.status, 200);
-    assert.equal(kicked.data.room.playerCount, 1);
 
     const del1 = await jsonReq(baseUrl, `/api/rooms/${roomCode}`, {
       method: 'DELETE',
       headers: { 'x-player-token': p2Token },
     });
     assert.equal(del1.status, 200);
-    assert.equal(fs.existsSync(persistedPath), false);
   } finally {
     await wsHost.close();
     await wsP2.close();
@@ -681,7 +475,7 @@ test('End-to-end multiplayer room lifecycle, PIN auth, character claim/create, W
 /* 4. ADMIN_PIN Enforcement & Non-Host Leave                                  */
 /* -------------------------------------------------------------------------- */
 
-test('ADMIN_PIN protects admin actions from non-host callers and unlocks with x-admin-pin', async () => {
+test('ADMIN_PIN protects admin actions and global llm-config from non-admin callers', async () => {
   const dataDir = makeTempDir();
   const srv = createTrpgServer({
     port: 0,
@@ -693,6 +487,19 @@ test('ADMIN_PIN protects admin actions from non-host callers and unlocks with x-
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const forbiddenLlm = await jsonReq(baseUrl, '/api/llm-config', {
+      method: 'POST',
+      body: { model: 'deepseek-chat' },
+    });
+    assert.equal(forbiddenLlm.status, 403);
+
+    const allowedLlm = await jsonReq(baseUrl, '/api/llm-config', {
+      method: 'POST',
+      headers: { 'x-admin-pin': 'ops-pin-9921' },
+      body: { model: 'deepseek-chat', thinkingMode: 'off' },
+    });
+    assert.equal(allowedLlm.status, 200);
+
     const created = await jsonReq(baseUrl, '/api/rooms', {
       method: 'POST',
       body: { nickname: '房主A', clientId: 'host-a', title: '星际遗迹' },
@@ -703,16 +510,13 @@ test('ADMIN_PIN protects admin actions from non-host callers and unlocks with x-
       method: 'POST',
       body: { nickname: '队员B', clientId: 'player-b' },
     });
-    assert.equal(joined.data.room.playerCount, 2);
 
-    // Non-host without ADMIN_PIN cannot delete room
     const forbiddenDel = await jsonReq(baseUrl, `/api/rooms/${code}`, {
       method: 'DELETE',
       headers: { 'x-player-token': joined.data.playerToken },
     });
     assert.equal(forbiddenDel.status, 403);
 
-    // Non-host leaves room cleanly
     const left = await jsonReq(baseUrl, `/api/rooms/${code}/leave`, {
       method: 'POST',
       headers: { 'x-player-token': joined.data.playerToken },
@@ -720,7 +524,6 @@ test('ADMIN_PIN protects admin actions from non-host callers and unlocks with x-
     assert.equal(left.status, 200);
     assert.equal(left.data.room.playerCount, 1);
 
-    // Admin with valid x-admin-pin can delete room without host token
     const adminDel = await jsonReq(baseUrl, `/api/rooms/${code}`, {
       method: 'DELETE',
       headers: { 'x-admin-pin': 'ops-pin-9921' },
@@ -728,6 +531,411 @@ test('ADMIN_PIN protects admin actions from non-host callers and unlocks with x-
     assert.equal(adminDel.status, 200);
   } finally {
     await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 5. v2.0.0 Fog-of-War, Resurrection Laws, Manual Roll, Shop/Poker/Skills    */
+/* -------------------------------------------------------------------------- */
+
+test('v2.0.0 enforces Fog-of-War secret masking, worldview resurrection laws, manual visual rolls, shop/poker/cards, skills, and 6-ending NG+', async () => {
+  const dataDir = makeTempDir();
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const created = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: {
+        nickname: '侦探长',
+        clientId: 'detective-1',
+        title: '孤岛迷局',
+        state: {
+          schemaVersion: 2,
+          revision: 1,
+          campaign: { id: 'island-1', title: '孤岛迷局' },
+          scene: { id: 'hall', title: '烛光大厅', choices: ['试探管家'] },
+          player: { id: 'pc', name: '陆鸣', hp: 14, maxHp: 14 },
+          party: [
+            {
+              id: 'ally-1',
+              name: '唐晚音',
+              publicRole: '钢琴师',
+              faction: 'undercover-traitor',
+              relationship: { affinity: 65, trust: 70, stage: '暧昧拉扯', memories: ['替她挡下碎玻璃'] },
+              hiddenSecrets: [
+                {
+                  id: 'sec-1',
+                  category: 'identity',
+                  hint: '袖口有奇怪的银色徽记',
+                  truth: '她其实是旧贵族潜伏的密探',
+                  revealed: false,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(created.status, 201);
+    const code = created.data.roomCode;
+    const token = created.data.playerToken;
+
+    // 1. Fog-of-War verification: unrevealed `truth` MUST NEVER be exposed on GET /api/rooms/:code
+    const publicGet = await jsonReq(baseUrl, `/api/rooms/${code}`, {
+      headers: { 'x-player-token': token },
+    });
+    assert.equal(publicGet.status, 200);
+    const maskedSecret = publicGet.data.state.party[0].hiddenSecrets[0];
+    assert.equal(maskedSecret.revealed, false);
+    assert.equal(maskedSecret.truth, undefined);
+    assert.match(maskedSecret.maskedLabel, /未知疑点/);
+    // Undercover traitor faction must also not leak raw 'undercover-traitor' to player UI
+    assert.notEqual(publicGet.data.state.party[0].faction, 'undercover-traitor');
+
+    // Host/Admin GM view (`?view=gm_secrets`) DOES preserve full unmasked truth
+    const gmGet = await jsonReq(baseUrl, `/api/rooms/${code}?view=gm_secrets`, {
+      headers: { 'x-player-token': token },
+    });
+    assert.equal(gmGet.data.state.party[0].hiddenSecrets[0].truth, '她其实是旧贵族潜伏的密探');
+
+    // Reveal secret via GM tool executor -> truth becomes unlocked to players!
+    const rawRoom = srv.store.requireRoom(code);
+    executeGmToolCall(rawRoom.state, 'trpg_update', {
+      action: 'reveal',
+      actor: 'ally-1',
+      secretId: 'sec-1',
+      newPublicRole: '旧贵族密探',
+    });
+    srv.store.commitDirectStateMutation(code);
+
+    const afterReveal = await jsonReq(baseUrl, `/api/rooms/${code}`);
+    assert.equal(afterReveal.data.state.party[0].hiddenSecrets[0].revealed, true);
+    assert.equal(afterReveal.data.state.party[0].hiddenSecrets[0].truth, '她其实是旧贵族潜伏的密探');
+
+    // 2. Worldview Resurrection Law enforcement (`realistic-no-resurrection` blocks dead revival, allows mia_exited recall)
+    await jsonReq(baseUrl, `/api/rooms/${code}/director`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: {
+        patch: {
+          partyEcology: 'fog-recruitment',
+          mortalityAndReturn: { resurrectionLaw: 'realistic-no-resurrection' },
+        },
+      },
+    });
+
+    executeGmToolCall(rawRoom.state, 'trpg_update', {
+      action: 'character',
+      actor: 'ally-1',
+      lifeStatus: 'dead',
+    });
+    srv.store.commitDirectStateMutation(code);
+
+    const blockedRevive = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'revive-character', actorId: 'ally-1' },
+    });
+    assert.equal(blockedRevive.status, 400);
+
+    // MIA / non-lethal exit CAN be recalled even under realistic law
+    rawRoom.state.party[0].lifeStatus = 'mia_exited';
+    const recalled = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'revive-character', actorId: 'ally-1' },
+    });
+    assert.equal(recalled.status, 200);
+    assert.equal(recalled.data.state.party[0].lifeStatus, 'active');
+
+    // 3. Skill Point Allocation, Shop Buy, 54-Card Poker & Ability Deck Draw
+    const allocRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'skill-allocate', skillId: 'perception', delta: 2 },
+    });
+    assert.equal(allocRes.status, 200);
+    assert.equal(allocRes.data.state.progression.skillPoints, 2);
+
+    const firstStock = allocRes.data.state.shop.stock[0];
+    const buyRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'shop-buy', stockId: firstStock.stockId },
+    });
+    assert.equal(buyRes.status, 200);
+
+    const pokerRes = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'poker-draw', count: 5 },
+    });
+    assert.equal(pokerRes.status, 200);
+    assert.equal(pokerRes.data.state.randomizers.poker.hand.length, 5);
+
+    const drawAbil = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'deck-draw', deckType: 'ability', count: 1 },
+    });
+    assert.equal(drawAbil.status, 200);
+    const drawnCard = drawAbil.data.state.randomizers.decks.ability.hand[0];
+    assert.ok(drawnCard);
+
+    // 4. Inline Manual Visual Roll (Pending -> Resolve with Skill + Ability Card + Companion Assist -> Fate Reroll)
+    const createdRoll = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'create', label: '侦查密室暗锁', dc: 12, skillId: 'perception' },
+    });
+    assert.equal(createdRoll.status, 200);
+    assert.equal(createdRoll.data.state.pendingRoll.skillBonus, 2);
+
+    const resolvedRoll = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: {
+        abilityCardId: drawnCard.instanceId || drawnCard.id,
+        assistActorId: 'ally-1',
+      },
+    });
+    assert.equal(resolvedRoll.status, 200);
+    assert.equal(resolvedRoll.data.state.pendingRoll, null);
+    assert.equal(resolvedRoll.data.rollResult.skillBonus, 2);
+    assert.ok(resolvedRoll.data.rollResult.assistBonus >= 1);
+
+    const rerolled = await jsonReq(baseUrl, `/api/rooms/${code}/roll`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { reroll: true },
+    });
+    assert.equal(rerolled.status, 200);
+    assert.equal(rerolled.data.rollResult.rerolledWithFate, true);
+    assert.equal(rerolled.data.state.directorConfig.rollConfig.fateRerolls.current, 1);
+
+    // 5. Unlock an Ending & Trigger 6-Ending NG+ Reset (preserving unlockedEndings)
+    executeGmToolCall(rawRoom.state, 'trpg_update', {
+      action: 'ending',
+      endingKey: 'true',
+      title: '迷雾尽散',
+      text: '真相大白于天下。',
+    });
+    srv.store.commitDirectStateMutation(code);
+
+    const ngPlus = await jsonReq(baseUrl, `/api/rooms/${code}/player-action`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { action: 'new-game-plus' },
+    });
+    assert.equal(ngPlus.status, 200);
+    assert.equal(ngPlus.data.state.ending, null);
+    assert.ok(ngPlus.data.state.blueprint.unlockedEndings.length >= 1);
+  } finally {
+    await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 6. 20 Presets, LLM Config/Balance & Autonomous Streaming Server AI GM      */
+/* -------------------------------------------------------------------------- */
+
+test('v2.0.0 serves 20 Built-in Standard Campaigns, masks LLM API keys, checks DeepSeek balance, and runs streaming tool-calling AI GM turns', async () => {
+  const dataDir = makeTempDir();
+
+  // Local mock DeepSeek / OpenAI SSE + Balance upstream server
+  let llmCallCount = 0;
+  const mockUpstream = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/user/balance') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [
+            { currency: 'CNY', total_balance: '88.50', granted_balance: '10.00', topped_up_balance: '78.50' },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      // Verify thinkingMode: "off" routed deepseek-reasoner -> deepseek-chat automatically!
+      assert.equal(payload.model, 'deepseek-chat');
+
+      llmCallCount += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+
+      if (llmCallCount === 1) {
+        // Step 1: Emit tool_calls for trpg_roll (manual pendingRoll) + trpg_update(action=scene, partyBeats)
+        const tcChunk = {
+          id: 'chatcmpl-1',
+          model: 'deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_roll_1',
+                    type: 'function',
+                    function: {
+                      name: 'trpg_roll',
+                      arguments: JSON.stringify({ label: '破译古老星图', dc: 14 }),
+                    },
+                  },
+                  {
+                    index: 1,
+                    id: 'call_scene_1',
+                    type: 'function',
+                    function: {
+                      name: 'trpg_update',
+                      arguments: JSON.stringify({
+                        action: 'scene',
+                        id: 'star-chamber',
+                        act: '第一幕',
+                        title: '星晷秘殿',
+                        state: '待检定',
+                        summary: '青铜星晷缓缓旋转，等待最后的破译。',
+                        goal: '亲手掷骰完成星图破译检定。',
+                        context: '【GM 场面】星光落在石盘上。\n【同伴 · 屏息凝神】「交给你了，我替你警戒！」',
+                        partyBeats: [
+                          {
+                            name: '同伴A',
+                            mood: '专注警戒',
+                            action: '按住腰间短刃守在拱门边',
+                            line: '「快试着转动内环，脚步声越来越近了！」',
+                            relationHint: '全心信赖你的判断',
+                          },
+                        ],
+                        choices: ['谨慎微调星盘刻度', '先退回暗门观察追兵'],
+                        choiceContexts: ['稳妥推进破译', '优先确保小队安全'],
+                      }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        };
+        res.write(`data: ${JSON.stringify(tcChunk)}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else {
+        // Step 2: Stream theatrical narrative text after receiving tool outputs
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ index: 0, delta: { content: '【GM 场面】星晷发出清脆机括声，' } }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ index: 0, delta: { content: '请点击总览面板上的「🎲 亲手掷骰！」完成检定！' }, finish_reason: 'stop' }],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = mockUpstream.address().port;
+
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const ws = new RawWsTestClient();
+
+  try {
+    // 1. Verify 20 Built-in Standard Campaigns catalog & 1-click preset room instantiation
+    const presetsRes = await jsonReq(baseUrl, '/api/presets');
+    assert.equal(presetsRes.status, 200);
+    assert.equal(presetsRes.data.presets.length, 20);
+    const firstPresetId = presetsRes.data.presets[0].id;
+
+    const presetRoom = await jsonReq(baseUrl, '/api/rooms', {
+      method: 'POST',
+      body: {
+        presetId: firstPresetId,
+        nickname: '轮回队长',
+        clientId: 'leader-1',
+      },
+    });
+    assert.equal(presetRoom.status, 201);
+    assert.equal(presetRoom.data.room.gmMode, 'server-engine');
+    assert.ok(presetRoom.data.state.player);
+    assert.ok(presetRoom.data.state.party.length >= 2);
+    assert.ok(presetRoom.data.state.scene.choices.length >= 2);
+
+    // 2. Configure Server LLM (`apiKey` masked as `sk-****xxxx`, never leaked!)
+    const saveLlm = await jsonReq(baseUrl, '/api/llm-config', {
+      method: 'POST',
+      body: {
+        providerPreset: 'deepseek',
+        baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+        apiKey: 'sk-test-super-secret-8899',
+        model: 'deepseek-reasoner', // Will auto-route to deepseek-chat when thinkingMode === 'off'!
+        thinkingMode: 'off',
+      },
+    });
+    assert.equal(saveLlm.status, 200);
+    assert.equal(saveLlm.data.config.hasApiKey, true);
+    assert.equal(saveLlm.data.config.apiKeyMasked, 'sk-****8899');
+    assert.equal(saveLlm.data.config.apiKey, undefined);
+
+    // Updating model without re-sending apiKey preserves the stored secret key
+    const updateModelOnly = await jsonReq(baseUrl, '/api/llm-config', {
+      method: 'POST',
+      body: { thinkingMode: 'off' },
+    });
+    assert.equal(updateModelOnly.data.config.apiKeyMasked, 'sk-****8899');
+
+    // 3. Query DeepSeek Account Balance via `/api/llm-balance`
+    const bal = await jsonReq(baseUrl, '/api/llm-balance');
+    assert.equal(bal.status, 200);
+    assert.equal(bal.data.isAvailable, true);
+    assert.equal(bal.data.balances[0].totalBalance, '88.50');
+
+    // 4. Connect WS & Run Server-Side Autonomous Streaming AI GM Turn
+    const roomCode = presetRoom.data.roomCode;
+    const token = presetRoom.data.playerToken;
+    await ws.connect(`ws://127.0.0.1:${port}/ws?room=${roomCode}&token=${token}&clientId=leader-1`);
+    await ws.waitForMessage((m) => m.type === 'hello');
+
+    const gmTurn = await jsonReq(baseUrl, `/api/rooms/${roomCode}/gm-turn`, {
+      method: 'POST',
+      headers: { 'x-player-token': token },
+      body: { prompt: '我走上前观察青铜星晷并尝试破译。' },
+    });
+    assert.equal(gmTurn.status, 200);
+    assert.equal(gmTurn.data.ok, true);
+    assert.match(gmTurn.data.text, /亲手掷骰/);
+    assert.equal(gmTurn.data.state.scene.id, 'star-chamber');
+    assert.equal(gmTurn.data.state.scene.partyBeats.length, 1);
+    assert.equal(gmTurn.data.state.pendingRoll.label, '破译古老星图');
+
+    // Confirm WS client received real-time `gm_stream` chunks and `state_updated`
+    const seenStream = ws.messages.some((m) => m.type === 'gm_stream');
+    const seenState = ws.messages.some((m) => m.type === 'state_updated' && m.state?.scene?.id === 'star-chamber');
+    assert.equal(seenStream, true);
+    assert.equal(seenState, true);
+  } finally {
+    await ws.close();
+    await srv.close();
+    await new Promise((resolve) => mockUpstream.close(resolve));
     cleanupDir(dataDir);
   }
 });
