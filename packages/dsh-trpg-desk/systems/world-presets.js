@@ -1,17 +1,25 @@
 /**
- * 跑团台 v2.0.0 · 20 套内置标准跑团剧本库与 AI 动态世界观锻造引擎
+ * 跑团台 v2.2.0 · 28 套内置标准跑团剧本库（#1 默认主推《云津问剑录》+ 20 套跨题材世界 + #22~#28 七套豪华桌游专场）与 AI 动态世界观锻造引擎
  *
- * 纯零依赖 ES Module（100% 兼容 Node.js、现代浏览器与 Android WebView 独立运行时）：
- * - BUILT_IN_CAMPAIGNS: 20 套完整可即开即玩的跨题材标准剧本（含各自独立属性栏、专属资源条、专属货币与商城货架、
- *   4~5 大系 12~15 项专属技能树、世界专属三系卡牌、导演法则配置、6 大多路线收敛结局骨架、迷雾同伴底牌与本拍剧场动向）
+ * 纯零依赖 ES Module（100% 兼容 Node.js、现代浏览器、独立桌面端与 Android WebView 独立运行时）：
+ * - DEFAULT_PRESET_ID ('yunjin-wenjian') & BUILT_IN_CAMPAIGNS: 28 套完整可即开即玩的跨题材与豪华桌游专场标准剧本
+ *   （#1 默认主推《云津问剑录》有始有终五幕完整架构 + 20 套跨题材世界 + 7 套桌游专场：血月狼人杀、血染钟楼、阿瓦隆、三国杀、德州梭哈×UNO、大富翁×卡坦岛、杀戮尖塔×D&D，
+ *   各自具备独立属性栏、专属资源条、专属货币与商城货架、4~5 大系 12~15 项专属技能树、世界专属三系卡牌、导演法则与热插拔桌游模块、
+ *   6 大多路线收敛结局骨架、非线性世界地图、迷雾同伴底牌与本拍剧场动向）
+ * - upgradeExistingYunjinSave(state): 无损热升级正在进行中的《云津问剑录》实时存档（保留全部 revision/场景/战报/线索/数值，
+ *   注入 v2.2 专属商城、个人货架、技能树、卡牌、五幕终章蓝图、6 大结局、非线性世界地图与三位女主深层迷雾底牌及前序羁绊记忆）
  * - listPresetSummaries(): 供前端剧本库画廊渲染的轻量摘要卡片列表
- * - instantiatePresetCampaign(presetId, userOverrides?): 一键实例化立即可玩的 v2.0.0 完整跑团存档状态
+ * - instantiatePresetCampaign(presetId, userOverrides?): 一键实例化立即可玩的 v2.2.0 完整跑团存档状态
  * - normalizeWorldFramework(rawFramework, fallback?) / applyWorldFramework(state, rawFramework, options?):
  *   供 AI 主持人 `trpg_update action="forge_world"` 动态锻造任意脑洞世界的专属属性面板、商城、技能树与结局骨架
  * - buildAiWorldForgePrompt(input?): 生成引导 AI 主持人一键创世并拉开第一幕互动场景的结构化指令
  */
 
-export const WORLD_PRESETS_VERSION = '2.0.0';
+import { ensureWorldMap } from './world-map.js';
+
+export const WORLD_PRESETS_VERSION = '2.2.0';
+
+export const DEFAULT_PRESET_ID = 'yunjin-wenjian';
 
 export const ENDING_TYPES = ['true', 'heroic', 'bittersweet', 'twist', 'bond', 'doom'];
 
@@ -182,6 +190,13 @@ function shopItem(tplId, name, category, rarity, price, effectText, extra = {}) 
   };
 }
 
+const VERIFY_SKILL_REGEX =
+  /洞察|侦查|破译|测谎|灵视|神识|眼力|辩伪|勘验|望气|识破|先知|盘问|读心|感知|鉴|溯源|考据|微表情|警觉|观势|识微|推演|推理|套话|审讯|倾听|共鸣/;
+
+function isVerifyCapableText(text) {
+  return VERIFY_SKILL_REGEX.test(String(text || ''));
+}
+
 function skillCat(id, label, icon, skillTuples) {
   return {
     id,
@@ -195,6 +210,7 @@ function skillCat(id, label, icon, skillTuples) {
       attrKey,
       level: 0,
       maxLevel: 5,
+      canVerifySheet: isVerifyCapableText(`${name} ${desc}`),
       desc,
       milestone3,
       milestone5,
@@ -241,8 +257,20 @@ function allyDef(spec) {
     id,
     name,
     publicRole,
+    gender,
+    age,
     school = '',
     path = '',
+    realm = '',
+    attributes,
+    hp,
+    maxHp,
+    qi,
+    maxQi,
+    guard,
+    resolve,
+    abilities = [],
+    tags,
     faction = 'ally',
     quote = '',
     note = '',
@@ -260,18 +288,26 @@ function allyDef(spec) {
   return {
     id,
     name,
+    ...(gender ? { gender } : {}),
+    ...(Number.isFinite(age) ? { age } : {}),
     role: publicRole,
     publicRole,
     apparentIdentity: publicRole,
     school,
     path,
+    ...(realm ? { realm } : {}),
+    ...(attributes && typeof attributes === 'object' ? { attributes: { ...attributes } } : {}),
+    ...(Number.isFinite(hp) ? { hp, maxHp: Number.isFinite(maxHp) ? maxHp : hp } : {}),
+    ...(Number.isFinite(qi) ? { qi, maxQi: Number.isFinite(maxQi) ? maxQi : qi } : {}),
+    ...(Number.isFinite(guard) ? { guard } : {}),
+    ...(Number.isFinite(resolve) ? { resolve } : {}),
     status: '正常',
     lifeStatus: 'active',
     faction,
     conditions: [],
-    abilities: [],
+    abilities: deepClone(abilities),
     skills,
-    tags: skills.slice(0, 3),
+    tags: Array.isArray(tags) && tags.length > 0 ? tags.slice() : skills.slice(0, 3),
     items,
     quote,
     note,
@@ -295,7 +331,543 @@ function allyDef(spec) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 内置标准剧本 01 ~ 06（核心旗舰题材）                                         */
+/* 默认主推旗舰 #01：《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》（id: yunjin-wenjian） */
+/* -------------------------------------------------------------------------- */
+
+const PRESET_00_YUNJIN_WENJIAN = {
+  id: 'yunjin-wenjian',
+  index: 1,
+  isDefault: true,
+  featured: true,
+  genreTag: '轻小说青春恋爱悬疑',
+  genreCategory: 'modern-campus-sword',
+  icon: '⚔️',
+  accentColor: '#38bdf8',
+  badge: '超豪华 S 级旗舰 · 青春恋爱×轻悬疑',
+  title: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？',
+  subtitle: '轻小说青春日常×轻悬疑小推理×高浓度立体恋爱群像 · S级太初剑仙空白剑谱捂马甲 · 6卷超豪华宏篇',
+  episode: '第一卷 · 失物仓库与会叹气的剑（云津大学超豪华恋爱悬疑篇）',
+  edition: '《云津问剑录 · 藏锋问剑》超豪华轻小说版 v2.2',
+  tagline: '全国高中觉醒大典上，你一举测出震爆灵鉴仪的史诗 S 级天赋【太初剑仙·无字剑谱】，被顶级学府云津大学破格特招！然而谁也不敢说的爆笑社死秘密是——翻开剑谱，里面从头到尾全都是空白的！一边靠高深莫测的演技与临场偷抄捂紧马甲，一边和三位反差萌满分的宝藏女主开启心跳与谜案交织的六卷校园大冒险吧！',
+  worldFramework: {
+    worldId: 'yunjin-wenjian',
+    worldTitle: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？',
+    genreTag: '轻小说青春恋爱悬疑',
+    attributesSchema: [
+      { key: '根骨', label: '根骨', defaultVal: 2, min: 0, max: 10, desc: '气血、体力、硬扛、近身力量与抗毒抗打' },
+      { key: '身法', label: '身法', defaultVal: 3, min: 0, max: 10, desc: '速度、闪避、轻剑精准、潜行与先手（护体=10+身法）' },
+      { key: '悟性', label: '悟性', defaultVal: 3, min: 0, max: 10, desc: '学养、推理、阵法、符箓、医理与望气' },
+      { key: '心性', label: '心性', defaultVal: 1, min: 0, max: 10, desc: '意志、口才、胆识、共情与抵抗威压迷乱（定力=10+心性）' },
+    ],
+    vitalsSchema: [
+      vital('hp', '气血', 14, 14, '被打会掉；掉到 0 会倒地受同伴护短与还魂针保护，短休可回气血', true),
+      vital('qi', '灵息', 5, 5, '施展剑招、半张雷火符与无字剑谱仿式的灵力，进新场景回满'),
+      vital('blank_pages', '剑谱空白页', 3, 3, '意念召唤出的金光实体 S 级无字剑谱中可临场抄写仿式的空白页数（外人只见璀璨金光与晦涩古篆，唯有主角自知全本空白）'),
+    ],
+    economyPreset: {
+      currencyName: '社团经费',
+      currencySymbol: '元',
+      startingBalance: 120,
+      tokenName: '剑意签',
+      startingTokens: 3,
+      shopName: '云津后街与社联补给铺',
+      shopItems: [
+        shopItem('yj-talisman-thunder', '半张雷火作业纸符', 'consumable', 'common', 15, '横格作业纸画成的应急火符，投掷助战或使下次符法/破障检定 +2', {
+          rollBonus: 2,
+          targetSkills: ['yj-paper-talisman'],
+        }),
+        shopItem('yj-powder-wake', '赵可茵特调醒神散', 'consumable', 'common', 18, '薄荷与祝由草药醒脑，立即回复 2 点灵息并解除眩晕或迷乱'),
+        shopItem('yj-bento-pork', '二食堂糖醋里脊热便当', 'consumable', 'rare', 28, '比别处贵两块钱但外酥里嫩，回复 6 点气血并微增在场同伴好感'),
+        shopItem('yj-tea-zhou', '门卫室搪瓷热茶', 'consumable', 'common', 10, '印着先进工作者的酽茶，回复 3 点气血与 1 点灵息，和周伯搭话更有耐性'),
+        shopItem('yj-water-recruit', '百团招新矿泉水', 'consumable', 'common', 5, '藏锋社唯一的招新赠品，润嗓平复心神，下次口才抢理检定 +1', {
+          rollBonus: 1,
+          targetSkills: ['yj-first-word', 'yj-union-parley'],
+        }),
+        shopItem('yj-needle-pack', '银针止痛包', 'consumable', 'rare', 24, '校医院与祝由手法合璧急救包，立即回复 5 点气血并清除【内伤】'),
+        shopItem('yj-wood-tag', '里侧校规护身木牌', 'equipment', 'rare', 45, '刻着「社团年审不能迟到」，佩戴后心性定力与钟楼/失物异常豁免检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['yj-bell-seal', 'yj-bluff-turn'],
+        }),
+        shopItem('yj-tassel-tingyu', '听雨共鸣旧剑穗', 'equipment', 'epic', 68, '系于练习剑柄可感应旧剑潮气回响，藏锋剑术与无字仿式检定 +3', {
+          equipSlot: 'weapon',
+          rollBonus: 3,
+          targetSkills: ['yj-peak-sword', 'yj-blank-mimic'],
+        }),
+        shopItem('yj-fuse-meter', '灵鉴仪防烧保险丝', 'equipment', 'rare', 42, '校医务室顺来的特制陶瓷保险丝，稳定空白灵根波动，灵鉴识微与符法检定 +2', {
+          equipSlot: 'accessory',
+          rollBonus: 2,
+          targetSkills: ['yj-meter-micro', 'yj-paper-talisman'],
+        }),
+        shopItem('yj-ink-rubbing', '无字剑谱拓印灵墨', 'skillbook', 'rare', 38, '温润朱砂灵墨助召唤出的金光无字剑谱清晰拓印招式，使用后立即获得 +1 技能点', {
+          targetSkills: ['yj-blank-mimic'],
+        }),
+        shopItem('yj-post-qinglan', '青岚杯旧剑帖', 'skillbook', 'rare', 40, '三年前高校玄门联赛留下的剑路拓片，参悟后立即获得 +1 技能点', {
+          targetSkills: ['yj-blazing-break'],
+        }),
+        shopItem('yj-box-lostfound', '旧图书馆失物盲盒', 'mystery_pack', 'epic', 48, '贴着模糊年份条的待清库小纸盒，拆开随机获得藏锋奇物卡、招式能力卡或校园身份契约'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('cangfeng-sword', '藏锋剑术', '⚔️', [
+        ['yj-peak-sword', '尖峰初学', '身法', '野路子浑然一气的练习剑击，照着画总能画得有模有样', 'Lv.3 持练习剑先手与精准检定获得优势', 'Lv.5 一剑点破对手旧招收势破绽'],
+        ['yj-blazing-break', '烈阳破阵', '根骨', '耳濡目染温见夏赤霞剑势领悟的刚猛破障斩击', 'Lv.3 对大型旧物障壁或护盾额外破防', 'Lv.5 与温见夏并肩出剑时触发双剑薪火共鸣'],
+        ['yj-blank-mimic', '无字仿式', '悟性', '意念召出金光无字剑谱，将亲眼见过的一阶剑招符阵悄悄抄入空白页化为己用', 'Lv.3 抄式与释放仿式检定+2', 'Lv.5 完美临摹听雨剑意，释放【仿式·听雨】无视掩体'],
+      ]),
+      skillCat('talisman-divine', '符箓观势', '📜', [
+        ['yj-paper-talisman', '纸符速画', '悟性', '在横格作业纸上照猫画虎勾勒半张雷火符、缚足符或改字奇招', 'Lv.3 符法攻击与巧用环境纸张检定+2', 'Lv.5 灵光一现改写一个规则字眼化险为夷'],
+        ['yj-array-observe', '观势望气', '悟性', '习自苏青梧玄微阵理，看穿货架雨气脉络与对手真正意图', 'Lv.3 开场观势与察觉异常动向检定获得优势', 'Lv.5 提前一拍洞悉场地阵眼并借势反制'],
+        ['yj-bell-seal', '钟楼封印学', '悟性', '考据云津大学里侧校规、失物灵韵与旧钟楼百年阵纹', 'Lv.3 里侧怪谈规则辨识与心神豁免+2', 'Lv.5 听懂有灵旧物叹息真意，无需蛮力即可安抚灵体'],
+      ]),
+      skillCat('parley-seize', '交锋抢理', '💬', [
+        ['yj-first-word', '先声夺人', '心性', '交锋前抢先开口吐槽、讲理或声东击西，把节奏拽进自己沟里', 'Lv.3 每幕首次开口抢理检定稳获优势', 'Lv.5 三言两语令强敌或对手社长当场语塞破防'],
+        ['yj-union-parley', '社联周旋', '心性', '从容应付周伯的规矩盘问、秦朗的挑衅与梁老师的19:30年审四问', 'Lv.3 年审答辩与填表认领交涉检定+2', 'Lv.5 有理有据打动全场，拿下一等复核评价与额外经费'],
+        ['yj-bluff-turn', '唬骗圆场', '心性', '哪怕灵鉴仪烧了也能面不改色顺杆爬，把意外圆成早有预案', 'Lv.3 唬骗圆场失误时可顺势补救一次', 'Lv.5 绝境嘴炮直接视同盖下一道情理【认领印】'],
+      ]),
+      skillCat('campus-sleuth', '校园探秘', '🔍', [
+        ['yj-relic-trace', '旧物溯源', '悟性', '从泛黄收条、2023旧合照与社团日志拼出白汀与听雨剑的三年来历', 'Lv.3 翻查档案与询问往事必得关键细节', 'Lv.5 完整串联三年因果，认领仪式检定大幅降低难度'],
+        ['yj-meter-micro', '灵鉴识微', '身法', '分辨潮湿雨丝、粉笔记号水渍与纸盒内「檐下」和真听雨剑的差别', 'Lv.3 绝不在失物迷宫中迷路或认错信物', 'Lv.5 精准锁定2023-09-01真剑匣与周围隐藏遗物'],
+        ['yj-silver-heal', '银针济世', '悟性', '配合赵可茵的祝由银针与止血贴稳住伤势、拆解催领威压', 'Lv.3 短休与急救额外多回3点气血', 'Lv.5 全队在痛觉过账与护短默契下绝不倒地退场'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('yj-id-host', 'identity', 'S级金光无字剑谱召唤者', 'epic', '意念即可召唤散发漫天金光与晦涩剑篆的实体 S 级剑谱——外人看不清内页只当藏着绝世剑典，唯独你自己清楚里面一字没有', {
+          passiveTrait: '临摹剑符招式与感知有灵旧物检定+2',
+          bonusSkill: 'yj-blank-mimic',
+          bonusCurrency: 30,
+        }),
+        cardDef('yj-id-fourth', 'identity', '压哨入社的藏锋社第四人', 'rare', '被一张写好自己名字的飞来申请表砸中，成了挽救社团注销的最后一块拼图', {
+          passiveTrait: '四人全员在场协同行动与联名认领检定+2',
+          bonusSkill: 'yj-union-parley',
+          bonusCurrency: 20,
+        }),
+        cardDef('yj-id-philosopher', 'identity', '哲学学院大一嘴炮新星', 'rare', '旧卫衣人字拖松弛感拉满，打架不一定最猛但抢理从来没输过', {
+          passiveTrait: '先声夺人与唬骗圆场检定+2',
+          bonusSkill: 'yj-first-word',
+        }),
+      ],
+      ability: [
+        cardDef('yj-ab-unfinished-root', 'ability', '太初金光·剑谱自翻页', 'epic', '紧要关头意念召出的金光无字剑谱金芒大盛自行翻页托底，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('yj-ab-first-voice', 'ability', '先声夺人·开口抢理', 'rare', '在对手出招前先用一句话把气势歪过来，本次检定获得【优势】', {
+          advantage: true,
+        }),
+        cardDef('yj-ab-thunder-sketch', 'ability', '照猫画虎·半张雷火符', 'rare', '掏出画歪的作业纸符拍出耀眼火光，本次攻击或破障检定 +3', {
+          rollBonus: 3,
+        }),
+        cardDef('yj-ab-blazing-guard', 'ability', '烈阳护短·温见夏抢步挡刀', 'rare', '代理社长赤霞剑横扫护在身前，本次检定获得【优势】并+1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('yj-ab-budget-calc', 'ability', '预算精算·苏青梧方案B', 'common', '军师早就替你算好了最优备选路线，使本次检定目标 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('yj-it-clinic-interest', 'item', '义诊利息·赵可茵的小恶魔欠条', 'rare', '写着「欠赵医生一杯三分糖奶茶或一句实话」，关键时刻她绝不允许欠债人倒下'),
+        cardDef('yj-it-receipt-2023', 'item', '三年前的失物招领黄收条', 'epic', '写着「长剑一柄（会叹气）· 三年前九月一日 · 旧图书馆后门」，背面盖着周伯半枚红印'),
+        cardDef('yj-it-qinglan-box', 'item', '白汀学姐未拆封的青岚杯旧木盒', 'legendary', '压在活动室柜底的旧赛会纪念匣，连着三年前退赛隐情与旧钟楼封印的第二话伏笔'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'mystery-box',
+      pacingSpeed: 3,
+      difficultyTier: 'balanced',
+      chaosLevel: 38,
+      mysteryDensity: 50,
+      partyEcology: 'pure-coop',
+      resurrectionLaw: 'story-armor',
+      fogOfWar: { maskHiddenSecrets: true, maskExactAffinity: true },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 78,
+        jealousyTension: 58,
+        partyAutonomy: 80,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '轻小说青春日常 × 轻悬疑小推理 × 高浓度立体恋爱群像（云津大学超豪华旗舰篇）',
+        powerTier: '《藏锋问剑》d20轻修仙（全校传说的 S 级天赋【太初剑仙·无字剑谱】实为空白本！靠临场抄式+高人演技周旋）',
+        coreRules: '轻快机智浪漫，绝不压抑虐心！纯粹伙伴群像（pure-coop）+ 免死冒险保护（story-armor）。主角沈行舟的 S 级天赋【太初剑仙·无字剑谱】是一本可意念召唤的实体金光灵典：外人完全看不清内页，每次召出都只觉金光万丈、剑气晦涩如太古神篆，唯有主角自己看得见里头全页空白！靠临场偷抄+高人演技在三位绝色女主与全校目光下捂紧马甲，严禁每拍机械强制掷骰！',
+        factionsText: '藏锋社四人组（甲-017传统剑术研究社：沈行舟/温见夏/苏青梧/赵可茵）、旧图书馆失物招领处（周伯 & 听雨剑 & 纸盒旧识「檐下」）、校社联（梁老师）与天枢剑社（秦朗）、灵鉴塔考评委、前任社长白汀。',
+        worldCrisisLevel: 25,
+        customNotes: '【六卷超豪华轻小说连载路线图】Vol.1 失物仓库与会叹气的剑（与现有失物仓库寻剑无缝衔接：听雨剑一照面竟认出了空白 S 级剑谱的真意，压哨冲过 19:30 社团年审！） -> Vol.2 灵鉴塔 S 级实战复测（捂紧空白马甲的爆笑社死防线与临场偷抄反杀挑衅！） -> Vol.3 旧钟楼午夜茶会（校园轻悬疑推理 + 苏青梧金丝眼镜下的克制偏爱高光心动线） -> Vol.4 云津医院雨夜与十二岁之约（赵可茵小恶魔银针下的共犯默契与宿命心动线） -> Vol.5 青岚杯校际大比与炽烈一剑（温见夏路痴反差甜妹的热血恋爱高潮） -> Vol.6 空白剑谱最后一页的真正觉醒（揭晓太初剑仙真义，收束至 6 大高甜/王道/真结局 + 校园恋爱后日谈！）。',
+      },
+      boss: {
+        enabled: true,
+        name: '无主之念 · 失物深库执念聚合体（第一卷） / 太初试炼',
+        title: '三年清库之夜由万千无人认领旧物聚成的两层楼纸箱巨影（衔接六卷校园轻悬疑与 S 级复测）',
+        archetype: 'anomaly-lord',
+        phases: 2,
+        currentPhase: 1,
+        powerScale: 1.0,
+        doomClock: {
+          label: '社团年审',
+          value: 0,
+          max: 4,
+          note: '0=百团招新凑人，1=活动室空剑匣，2=失物招领处填表，3=失物仓库清库寻剑，4=19:30 活动中心301年度复核开始',
+        },
+        foreshadowing: 'medium',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [
+          '越被清楚记得就越轻：集齐【唤出真名：听雨】【道明来历：白汀寄放三年】【四名现社员联名认领】三道认领印即可直接令其散落归位；且主角召出金光无字剑谱时，听雨剑会天然感应到古老的太初共鸣（外人仍看不清内页空白）！',
+        ],
+      },
+    },
+    blueprint: {
+      corePremise: '全国高中觉醒大典上，你震爆灵鉴仪保险丝、以史无前例的 S 级天赋【太初剑仙·无字剑谱】特招进入顶尖学府云津大学——可谁也不知道，你那本金光闪闪的 S 级剑谱翻开从头到尾一字未写！开学第一天就被一张飞来入社表拉进濒临注销的藏锋社，必须在今晚 19:30 前与三位反差萌拉满的宝藏女主潜入失物仓库找回会叹气的「听雨剑」，一路捂紧马甲开启六卷超豪华青春恋爱悬疑物语！',
+      centralConflict: '一边在温见夏的满眼崇拜脑补、苏青梧的似笑非笑护短与赵可茵的「共犯」调侃中死守 S 级空白剑谱马甲，一边用临场抄式与急智破解从失物仓库到青岚杯的六卷校园奇案，唤醒空白剑谱最后一页的真正力量！',
+      routeBranches: [
+        routeDef('route-claim-ritual', 'Vol.1~2 失物寻剑与灵鉴塔捂马甲线', '在失物仓库让听雨剑认出空白剑谱真意压哨过年审，并在灵鉴塔 S 级实战复测靠临场抄式爆笑反杀挑衅'),
+        routeDef('route-sword-talisman', 'Vol.3 旧钟楼午夜茶会·苏青梧心动推理线', '破解旧钟楼百年灵气异动轻悬疑，在冷艳学霸默契圆场与怕鬼嘴硬的反差里拉满克制偏爱'),
+        routeDef('route-review-debate', 'Vol.4 云津医院雨夜·赵可茵共犯宿命线', '重返十二岁云津医院后门揭开听雨剑与檐下旧约，与毒舌银针小恶魔学妹结下独家秘密羁绊'),
+        routeDef('route-autumn-bond', 'Vol.5~6 青岚杯炽烈一剑·温见夏高燃恋爱与剑谱终觉醒线', '携烈阳路痴大师姐横扫青岚杯校际大比，在万众瞩目下写就 S 级无字剑谱最后一页真意！'),
+      ],
+      endings: [
+        endingDef(
+          'true',
+          '真结局',
+          '太初空白的真意：万物皆可入我剑谱',
+          '走完六卷奇案、唤醒听雨剑与空白剑谱最后一页真意，收获三位女主真心并揭晓太初剑仙本质',
+          '原来 S 级无字剑谱并非空无一物，而是能容下世间万剑与所爱之人羁绊的「太初白纸」——青岚杯夺冠的烟花落满问津湖畔，校园恋爱后日谈才正要甜到发齁。',
+          20,
+        ),
+        endingDef(
+          'heroic',
+          '王道结局',
+          '全校最离谱的 S 级传说：青岚杯冠军藏锋社',
+          '完美守住 S 级高人马甲连克灵鉴塔复测与青岚杯大比，带领藏锋社成为云津第一传奇社团',
+          '没人再敢质疑那本空白剑谱——温见夏高举奖杯笑得像太阳，苏青梧的社团账本第一次多了四个零，连秦朗都甘拜下风。',
+          25,
+        ),
+        endingDef(
+          'bittersweet',
+          '温柔余韵',
+          '马甲掉了也没关系，反正我们早知道了',
+          '在关键一战主动坦白空白剑谱的秘密，卸下 S 级光环以最真实的自己赢得所有人掌声',
+          '社团活动室里一阵短暂沉默后突然爆出三声截然不同的笑——原来大家喜欢的从来不是什么 S 级名头，而是永远冲在前面耍宝又靠谱的沈行舟。',
+          15,
+        ),
+        endingDef(
+          'twist',
+          '奇想结局',
+          '云津里侧怪谈终结者：从失物社到校园守护团',
+          '串联失物仓库「檐下」、旧钟楼与医院雨夜全部里侧怪谈，将藏锋社升格为云津大学隐秘守护社团',
+          '从此以后，全校会叹气的古剑、半夜敲十下的钟楼和逃课的灵猫都乖乖排在 B1-13 门口等沈学长签字备案。',
+          10,
+        ),
+        endingDef(
+          'bond',
+          '羁绊结局',
+          '九月晚风与心动的后日谈（专属恋爱线）',
+          '与温见夏、苏青梧或赵可茵任意一位（乃至修罗场甜蜜拉扯中）缔结极致心动羁绊，步入浪漫校园后日谈',
+          '无论是牵着路痴大师姐慢慢走回法学院、替嘴硬怕鬼的金丝眼镜军师点亮夜灯，还是陪小恶魔学妹兑现第一百杯三分糖奶茶，空白剑谱最珍贵的一页写满了她的名字。',
+          20,
+        ),
+        endingDef(
+          'doom',
+          '爆笑社死结局',
+          'S 级剑谱翻开竟是空白作业本！',
+          '复测现场马甲当众翻车且年审失守，被全校论坛顶上热搜榜首被迫重开一卷',
+          '校园表白墙头条挂着《震惊！特招 S 级剑仙拿空白本糊弄全校》——还好三位女主第一时间冲进来把你护在身后：「怕什么，下学期咱们卷土重来！」',
+          10,
+        ),
+      ],
+    },
+  },
+  startingPlayer: {
+    id: 'pc',
+    name: '沈行舟',
+    gender: '男',
+    age: 19,
+    role: '特招 S 级【太初剑仙·无字剑谱】大一新生 · 藏锋社第四人',
+    school: '云津大学 · 哲学学院大一（S级特招）',
+    path: '太初无字剑谱（全空白捂马甲） / 临场偷抄流',
+    realm: '表面传说 S 级 · 实则炼气一层',
+    attributes: { 根骨: 2, 身法: 3, 悟性: 3, 心性: 1 },
+    hp: 14,
+    maxHp: 14,
+    qi: 5,
+    maxQi: 5,
+    guard: 13,
+    resolve: 11,
+    pages: ['空白', '空白', '空白'],
+    quote: '咳，高人从不轻易出招——（内心疯狂尖叫：救命这本 S 级剑谱怎么一页字都没有啊！）',
+    note: '全国高中觉醒大典震爆灵鉴仪的 S 级天赋【太初剑仙·无字剑谱】特招生，穿旧卫衣人字拖松弛感拉满；心念一动便可召唤金光璀璨的实体古剑谱——外人看不清内页只觉剑意深不可测，唯有他自己知道里面一字未写，全靠高人演技+临场偷抄惊险捂紧马甲！',
+    skills: ['剑术', '符法', '口才'],
+    tags: ['S级空白剑谱', '捂马甲影帝', '临场抄式天才', '嘴炮乐子人', '主战位'],
+    abilities: [
+      {
+        id: 'yj-ab-book',
+        name: '无字剑谱',
+        cost: '3 页空白',
+        text: '每次休整或场景结束，可抄下一页最近亲眼见过的剑招、符法或阵法化作「仿式」（最高一阶），用一次后变回空白。',
+        desc: '每次休整或场景结束，可抄下一页最近亲眼见过的剑招、符法或阵法化作「仿式」（最高一阶），用一次后变回空白。',
+      },
+      {
+        id: 'yj-ab-strike',
+        name: '尖峰初学',
+        cost: '无',
+        text: '普通剑击：1d20+身法+剑术熟练（+5）对护体；命中 1d6+身法。',
+        desc: '普通剑击：1d20+身法+剑术熟练（+5）对护体；命中 1d6+身法。',
+      },
+      {
+        id: 'yj-ab-talisman',
+        name: '照猫画虎 · 雷火符',
+        cost: '1 灵息',
+        text: '半张雷火符：1d20+悟性+符法熟练（+5）对护体；命中 1d6+悟性 火伤。',
+        desc: '半张雷火符：1d20+悟性+符法熟练（+5）对护体；命中 1d6+悟性 火伤。',
+      },
+      {
+        id: 'yj-ab-first',
+        name: '先声夺人',
+        cost: '每场一次',
+        text: '第一次交锋前，只要由你先开口抢理（唬骗、挑衅、谈判或声东击西），那次检定有优势。',
+        desc: '第一次交锋前，只要由你先开口抢理（唬骗、挑衅、谈判或声东击西），那次检定有优势。',
+      },
+      {
+        id: 'yj-ab-root',
+        name: '没写完的灵根',
+        cost: '每场一次',
+        text: '检定失败时可让剑谱自己翻页改为勉强成功，同时花 1 灵息或记一笔小代价。',
+        desc: '检定失败时可让剑谱自己翻页改为勉强成功，同时花 1 灵息或记一笔小代价。',
+      },
+    ],
+    items: ['练习剑（1d6+身法）', '一叠作业纸符', '校园卡', '手机（电量 20%）', '飞来入社申请表'],
+    initialSkillLevels: { 'yj-peak-sword': 1, 'yj-paper-talisman': 1, 'yj-first-word': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'wen-jianxia',
+      name: '温见夏',
+      gender: '女',
+      age: 21,
+      publicRole: '藏锋社代理社长 · 法学院大三烈阳剑修',
+      school: '法学院 · 大三',
+      path: '剑修 · 烈阳一脉',
+      realm: '炼气五层',
+      attributes: { 根骨: 2, 身法: 3, 悟性: 2, 心性: 3 },
+      hp: 16,
+      maxHp: 16,
+      qi: 4,
+      maxQi: 4,
+      guard: 13,
+      resolve: 13,
+      faction: 'ally',
+      quote: '藏锋社的规矩只有一条——不许让同伴一个人扛！……呃，S级学弟你别光笑不说话呀，是不是又在藏拙考验师姐？！',
+      note: '法学院大三高马尾烈阳直球护短大师姐 × 方向感为零的路痴 × 被认真夸一句就耳根通红结巴的反差甜妹！真心把主角当成深藏不露的 S 级剑仙大佬，主角每次露怯都会自动脑补成高人点拨。',
+      skills: ['剑术', '口才', '洞察'],
+      tags: ['烈阳直球大师姐', '路痴反差甜妹', '脑补狂魔', '护短'],
+      abilities: [
+        { name: '烈阳斩', cost: '1 灵息', text: '主动作。普通剑击 +1d6 火伤；命中附带【灼烧 2】。', desc: '普通剑击 +1d6 火伤并附带灼烧2' },
+        { name: '薪火', cost: '被动', text: '攻击带有灼烧的敌人时，伤害 +1。', desc: '攻击灼烧目标伤害+1' },
+      ],
+      items: ['赤霞剑（1d6+1）', '社团公章（装在笔袋里）', '招新表', '写满存亡计划的小本本'],
+      vitals: [
+        vital('hp', '气血', 16, 16, '', true),
+        vital('qi', '灵息', 4, 4, ''),
+      ],
+      affinity: 34,
+      trust: 40,
+      stage: '熟稔',
+      attitudeHint: '态度：热烈直球又爱脑补的护短大师姐，被你认真夸一句就会耳根通红结巴',
+      assistBonus: 2,
+      memories: ['百团招新摊位前一眼锁定传说中的 S 级特招生沈行舟，激动得把唯一一瓶矿泉水塞进你手里'],
+      secrets: [
+        {
+          id: 'wen-sec-baiting',
+          category: 'past',
+          hint: '每当提起上一任社长白汀或看向活动室软木板上的2023年旧合照，她握着笔袋公章的手指总会攥得很紧。',
+          truth: '她表面是元气小太阳，内心却一直强撑脆弱、怕辜负前社长白汀三年前的托付；旧合照背面写着「谢谢听雨借我们的勇气——白汀」，连续三年的「在库」都是她硬撑着描红扛下来的。',
+        },
+        {
+          id: 'wen-sec-heart',
+          category: 'romance',
+          hint: '明明出剑时气势如虹，唯独走错路被你顺手牵回正道、或者被认真夸赞漂亮可靠时，整张脸瞬间红透结巴到说不出完整句子。',
+          truth: '她深信不疑你是深藏不露的 S 级剑仙大佬，每当你露怯都会脑补成「学弟在温柔考验我」——但比仰慕更早生根的，是对你自然伸手分担重担的心动偏爱。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'su-qingwu',
+      name: '苏青梧',
+      gender: '女',
+      age: 20,
+      publicRole: '经管/计科双修冷艳精算学霸 · 藏锋社军师兼财务',
+      school: '经管与计科双修 · 大二',
+      path: '阵修 · 玄微一脉',
+      realm: '炼气四层',
+      attributes: { 根骨: 1, 身法: 2, 悟性: 3, 心性: 3 },
+      hp: 12,
+      maxHp: 12,
+      qi: 5,
+      maxQi: 5,
+      guard: 12,
+      resolve: 13,
+      faction: 'ally',
+      quote: '从概率上说，你这位 S 级大佬的灵息曲线很反常。不过放心——方案 B 和替你圆场的借口我都写进账本里了。',
+      note: '金丝眼镜冷艳精算学霸 × 暗中怕鬼嘴硬 × 私下用国奖奖学金垫付社团水电费的温柔军师；虽看不到金光剑谱内页，却是三人中最早从出招习惯与数据逻辑嗅出你 S 级大佬好像有点“水分”的聪明姑娘，从不当众拆穿反而默默替你留后手！',
+      skills: ['阵道', '学养', '洞察'],
+      tags: ['金丝眼镜学霸', '暗中替你圆场', '怕鬼嘴硬', '克制偏爱'],
+      abilities: [
+        { name: '观势', cost: '被动', text: '开战时先攻检定 +2；可问 GM 一个关于敌人意图的合理问题。', desc: '先攻+2并洞察敌方意图' },
+        { name: '玄微阵', cost: '1 灵息', text: '近旁展开 3 轮阵：阵内同伴护体 +1，心性/恐惧类检定 +2。', desc: '展开护体与定力加持阵法' },
+        { name: '算尽', cost: '每幕一次', text: '一个你看见的 d20 可以重掷；必须接受新结果。', desc: '每幕一次重掷可见d20' },
+      ],
+      items: ['阵盘（旧平板＋罗盘壳）', '社团账本', '防狼喷雾', '计算器'],
+      vitals: [
+        vital('hp', '气血', 12, 12, '', true),
+        vital('qi', '灵息', 5, 5, ''),
+      ],
+      affinity: 28,
+      trust: 38,
+      stage: '在意',
+      attitudeHint: '态度：金丝眼镜下似笑非笑的克制偏爱，早已隐约察觉你马甲有破绽却默默在规则里替你兜底',
+      assistBonus: 2,
+      memories: ['嘴上冷静吐槽社联章程，转头就在账本和日程表里悄悄为你留出了避开灵压检测的方案 B'],
+      secrets: [
+        {
+          id: 'su-sec-budget',
+          category: 'motive',
+          hint: '她报出「社团总资产76.4元、负债为零」时推了推眼镜，账本夹层却藏着几张她个人银行卡的转账回单。',
+          truth: 'B1-13活动室这一年的水电费、物业维修与阵盘耗材全是她悄悄用自己的国奖奖学金垫平的，只为了让温见夏别因经费散伙而自责。',
+        },
+        {
+          id: 'su-sec-ghost',
+          category: 'identity',
+          hint: '一走进阴冷阴影处她报小数点概率的语速就会变快，而看向你强装淡定的侧脸时，她镜片后总掠过一抹看破不说破的纵容微光。',
+          truth: '她是三人中最早从数据异常嗅出你「S级剑仙好像有点水分」的聪明姑娘，不仅死死替你守口如瓶、处处圆场留后手，还暗中非常怕鬼——谁要是不戳破她、自然挡在阴影一侧，克制清冷的心防会瞬间融化。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'zhao-keyin',
+      name: '赵可茵',
+      gender: '女',
+      age: 18,
+      publicRole: '医学院天才转校生 · 冷面银针毒舌小恶魔学妹',
+      school: '医学院 · 大一（天才转校生）',
+      path: '医修 · 祝由一脉',
+      realm: '炼气三层',
+      attributes: { 根骨: 1, 身法: 3, 悟性: 3, 心性: 2 },
+      hp: 12,
+      maxHp: 12,
+      qi: 5,
+      maxQi: 5,
+      guard: 13,
+      resolve: 12,
+      faction: 'ally',
+      quote: '学长的 S 级剑谱，今天又编了什么新借口呀？……保密费是一杯三分糖奶茶，加傍晚陪我散步十分钟。',
+      note: '冷面银针毒舌小恶魔学妹 × 嘴上收一杯奶茶当义诊利息实则找借口独处散步；虽然外人谁都看不清你金光剑谱内页，但她是敏锐过人的医道经脉天才，在一次顺手搭脉体检时抓住了你每次召出 S 级剑谱就心率飙升、经脉发虚心虚的破绽，认定你藏着惊天大秘密并把你当成独家「秘密共犯」！',
+      skills: ['医理', '洞察', '潜行'],
+      tags: ['冷面小恶魔', '秘密共犯', '银针毒舌', '借口散步'],
+      abilities: [
+        { name: '银针度厄', cost: '1 灵息', text: '近身同伴回复 1d6+悟性 气血，或移除一个可解状态。', desc: '回复1d6+3气血或解状态' },
+        { name: '还魂针', cost: '每场一次', text: '反应，1 灵息。同伴降到 0 气血时立刻拉回 1 气血不倒地。', desc: '濒死瞬拉回1气血免倒地' },
+        { name: '痛觉过账', cost: '1 灵息', text: '反应。同伴受伤时减伤 1d4+悟性，并把账记在伤害来源身上。', desc: '减伤并把痛觉记账反制敌方' },
+      ],
+      items: ['贴满卡通止血贴的小白药箱', '银针', '半截断剑（“切药用”）', '薄荷膏'],
+      vitals: [
+        vital('hp', '气血', 12, 12, '', true),
+        vital('qi', '灵息', 5, 5, ''),
+      ],
+      affinity: 36,
+      trust: 40,
+      stage: '在意',
+      attitudeHint: '态度：把你当成独家「秘密共犯」的促狭学妹，虽看不透剑谱内页，却总爱拿搭脉测出的心虚脉象贴耳调侃你并借口讨奶茶散步',
+      assistBonus: 2,
+      memories: ['初次顺手搭脉体检就敏锐察觉你一召出金光 S 级剑谱就心率狂飙心虚，坏笑着替你保密只收了一张奶茶欠条'],
+      secrets: [
+        {
+          id: 'zhao-sec-tingyu',
+          category: 'past',
+          hint: '她转学档案推荐人写着「听雨」，而且对失物仓库里混杂的雨声与旧识低语有着异乎寻常的直觉。',
+          truth: '十二岁那年她在云津医院后门同时遇见过「听雨剑」与自称「檐下」的旧物之灵，只是遗忘了大半；转学那天在旧图书馆后门听雨剑主动唤出她的名字引她入社，而药箱里那半截断剑正是当年医院后门留下的宿命信物。',
+        },
+        {
+          id: 'zhao-sec-pulse',
+          category: 'romance',
+          hint: '她总爱借着「顺手搭脉看脸色」贴近你耳畔轻声调侃：「学长每次召出那本金光灿灿的 S 级剑谱，脉搏都跳得像要社死一样呢——今天又编了什么新借口呀？」',
+          truth: '外人谁也看不清金光剑谱内页，她同样不知道剑谱其实是空白的；但她凭医道经脉直觉百分百笃定这位 S 级大佬在拼命硬装捂马甲！觉得强装高人的学长可爱极了，嘴上总收「一杯三分糖奶茶」当保密与义诊利息，其实只为找借口拉你独处散步并悄悄用祝由银针替你稳住灵息！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '停社通知与 19:30 年度复核',
+      detail: '校园广播通报：藏锋社（甲-017）因正式社员不足四人暂停年审资格；今日凑齐四人并于 19:30 携社团信物到学生活动中心 301 通过年度复核，即可恢复资格保住 B1-13 活动室。',
+      status: '核心时限',
+      foundAt: '旧操场百团招新广播',
+    },
+    {
+      id: 'clue-02',
+      title: '早填好名字的飞来入社表 & 金光空白 S 级剑谱秘密',
+      detail: '你是全国高中大典震爆灵鉴仪的 S 级天赋【太初剑仙·无字剑谱】特招生——意念可召出金光璀璨、令外人看不透内页的实体剑谱，唯有你自己知道里面从头到尾全是空白！此刻拍在你脸上的申请表字迹竟与你一模一样。',
+      status: '核心秘密',
+      foundAt: '旧操场角落摊位',
+    },
+  ],
+  openingScene: {
+    id: 'yj-act1-opening',
+    act: '第一卷 · 失物仓库与会叹气的剑',
+    title: 'S级空白剑谱的开学第一坑：飞来入社表！',
+    state: '进行中',
+    summary: '九月旧操场烤肠香与招新锣鼓齐飞，你这位顶着全校传说「S 级太初剑仙」光环、意念召出的金光剑谱实则一页字都没有的哲学大一新生刚想悄悄溜走，一张早填好「沈行舟」的入社表啪地拍在脸上——高马尾路痴大师姐、金丝眼镜冷艳学霸与举着银针的小恶魔学妹瞬间把你团团围住！',
+    goal: '捂紧金光 S 级空白剑谱的社死马甲，应对三位反差萌拉满的藏锋社女主围堵，开启今晚潜入失物仓库找回「听雨剑」与六卷校园奇谭的序幕！',
+    context: [
+      '【GM 场面】九月的江风里混着烤肠、青草和洗面奶赠品的味道。云津大学旧操场上，「百团大战」一百顶帐篷挤得水泄不通。你，沈行舟——几天前在全国高中觉醒大典一举震爆灵鉴仪、顶着史诗级 **S 级天赋【太初剑仙·无字剑谱】** 光环破格特招入校的传奇新生——此刻正缩在旧卫衣里冷汗直冒：心念一动就能召唤出的那本金光实体剑谱，在外人眼里璀璨夺目、满是晦涩难辨的太古金篆，**唯有你自己能看清，里面翻开从头到尾一页字都没有，全是空白的！**还没想好怎么低调度过大学四年，一张卷着边的申请表啪地迎风拍在你脸上，姓名栏赫然写着你的亲笔字：**沈行舟**！更远处校园广播「滋啦」响起：**『藏锋社（甲-017），正式社员不足四人，暂停年审资格。今日 19:30 前携社团信物通过年度复核，方可恢复。』**',
+      '【温见夏 · 高马尾在阳光下灿烂飞扬，眼睛亮得像两颗小太阳，箭步窜出摊位把唯一一瓶矿泉水塞进你手里】「抓到了！传说中把灵鉴仪干冒烟、随手就能召出金光 S 级剑典的剑仙学弟！！苏青梧快拿公章——咳咳！沈学弟，相逢就是剑道天意，来我们藏锋社坐镇第四人怎么样？我保证绝不打扰高人清修，只要今晚一起去把镇社之宝接回来过年审！」',
+      '【苏青梧 · 推了推鼻梁上的金丝眼镜，淡淡扫过你强装淡定却微微发虚的眼尾，语气冷静却暗藏几分看破不说破的玩味】「温见夏，强行盖章违反社联章程第十四条。……不过沈行舟同学，你这位 S 级特招生的实战读数在迎新档案里被我标了异常项。社团账上还有 76.4 元、B1-13 有独立空调，而且我替你留了一份『不用当众测灵压的方案 B』——签个字，互惠互利。」',
+      '【赵可茵 · 宽大校服袖口探出两根白皙手指转着亮晶晶的银针，凑近你耳畔半寸压低嗓音坏笑】「昨天新生体检给你顺手搭脉时，你一召出那本金光剑谱心率就飙到一百三、经脉虚得像刚跑完八百米呢。……学长到底瞒着全校演什么大戏呀？签了入社表，我的保密费只要一杯三分糖奶茶，加今晚陪我散步十分钟哦。」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'wen-jianxia',
+        name: '温见夏',
+        mood: '崇拜直球',
+        action: '双手合十眼巴巴盯着你，见你沉默三秒立刻肃然起敬开始疯狂脑补',
+        line: '「哇！学弟你一言不发气场好沉稳，一定是在考验我们藏锋社的诚意吧？！」',
+        relationHint: '满眼星星把你的发呆当成 S 级高人藏拙，一夸就耳根通红',
+      },
+      {
+        actorId: 'su-qingwu',
+        name: '苏青梧',
+        mood: '克制偏爱',
+        action: '合上旧平板账本，不动声色挡住旁边路过看热闹的天枢剑社探子视线',
+        line: '「从概率上说，加入藏锋社是你目前捂住秘密最安全的选择。」',
+        relationHint: '最早从逻辑数据嗅出你马甲有水分，却已经在暗中替你铺好圆场退路',
+      },
+      {
+        actorId: 'zhao-keyin',
+        name: '赵可茵',
+        mood: '促狭共犯',
+        action: '背着贴满卡通止血贴的小白药箱歪头轻笑，指尖把那张欠条折成了小星星',
+        line: '「放心吧秘密共犯学长，只要奶茶管够，我绝不把你召剑谱时心虚脉乱的事抖出去。」',
+        relationHint: '虽看不透金光剑谱内页，却凭搭脉敏锐抓住了你的心虚破绽，把你当成独家小秘密',
+      },
+    ],
+    choices: [
+      '影帝级高人装深沉签字：轻咳一声负手接过矿泉水，用最云淡风轻的语气稳住温见夏的 S 级崇拜滤镜，顺势签字直奔 B1-13 活动室（口才/先声夺人）',
+      '压低嗓音试探金丝眼镜学霸：顺着苏青梧递来的台阶小声套话，问她「不用测灵压的方案 B」到底看出了几分门道（洞察/与苏青梧默契拉扯）',
+      '反撩毒舌银针小恶魔学妹：「一杯三分糖奶茶加散步成交——不过赵医生，你转学推荐人栏里那个『听雨』，是不是也欠我一个解释？」（与赵可茵秘密共犯互动）',
+      '直球夸夸路痴大师姐看她脸红：笑着夸一句「温学姐一个人撑三年社团比什么 S 级都厉害」，趁她结巴红透耳根时搞清镇社之宝与 19:30 年审全貌（高甜心动开局）',
+    ],
+    choiceContexts: [
+      '爆笑轻小说王道开局！完美维持住 S 级大佬马甲，让温见夏好感与脑补双爆表，四人即刻开启寻剑第一卷！',
+      '苏青梧专属心动悬疑互动，迅速拉近与冷艳精算军师的「看破不说破」克制偏爱默契。',
+      '赵可茵高甜共犯互动，顺藤摸瓜提前触及 12 岁云津医院雨夜与听雨剑的宿命伏笔。',
+      '温见夏直球暴击开局，瞬间触发烈阳大师姐反差甜妹红温名场面，同时摸清第一卷全盘任务！',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+/* -------------------------------------------------------------------------- */
+/* 内置标准剧本 02 ~ 07（核心跨题材旗舰）                                       */
 /* -------------------------------------------------------------------------- */
 
 const PRESET_01_INFINITE_STATION = {
@@ -7338,11 +7910,2542 @@ const PRESET_20_VILLAIN_REWRITE = {
   },
 };
 
+const PRESET_21_BLOOD_MOON_WEREWOLF = {
+  id: 'blood-moon-werewolf',
+  index: 22,
+  genreTag: '狼人杀跑团专场',
+  genreCategory: 'werewolf-social-deduction',
+  icon: '🐺',
+  accentColor: '#e11d48',
+  badge: '昼夜放逐 · 神职博弈',
+  title: '【狼人杀跑团专场】《血月古堡：十二夜放逐》',
+  subtitle: '哥特古堡昼夜放逐与神职暗战 · 洞察/演技/镇定/威望面板 · 渡鸦暗阁 · 默认开启狼人杀模块（可随时热开关）',
+  episode: '第一夜 · 红月钟声与银桌警徽',
+  edition: '血月狼人杀跑团专场规则 v2.1',
+  tagline: '十二位佩戴银徽的客人被血月大雪封锁在乌鸦崖古堡。白昼圆桌辩论归票、警徽流交锋，入夜神职暗查与血爪潜伏——在这场零废话高智商心理猎杀里，你可以靠神职推理连根拔除狼群，也能随时关闭放逐模块转入纯阵营暗斗！',
+  worldFramework: {
+    worldId: 'blood-moon-werewolf',
+    worldTitle: '血月古堡：十二夜放逐',
+    genreTag: '狼人杀跑团专场',
+    attributesSchema: [
+      attr('insight', '洞察', 14, '察觉发言逻辑裂隙、细微神态破绽与验明神职/狼踪的核心眼力'),
+      attr('acting', '演技', 13, '焊跳身份、藏匿底牌、倒钩煽动与临场演戏保全性命的伪装力'),
+      attr('composure', '镇定', 13, '在众人集火抗推、血月惊变与绝境自辩时稳住心神的定力'),
+      attr('prestige', '威望', 12, '竞选警长、主导白昼圆桌归票节奏与号召好人阵营的话语权'),
+    ],
+    vitalsSchema: [
+      vital('hp', '生命血脉', 90, 90, '肉身存亡状态；夜袭被刀或白昼被放逐后将彻底出局（写实不可复活，除非获女巫解药或守卫庇护）', true),
+      vital('authority', '警徽话语权', 60, 100, '在白昼辩论与公投中的号召力与票型影响力，归零时极易沦为焦点抗推位'),
+      vital('sanity', '血月镇定值', 85, 100, '抵御古堡血月低语与死亡恐慌的心理防线，过低将暴露微表情破绽'),
+    ],
+    economyPreset: {
+      currencyName: '血月银币',
+      currencySymbol: '枚',
+      startingBalance: 160,
+      tokenName: '赤蜡警徽印',
+      startingTokens: 2,
+      shopName: '古堡地下酒窖 · 渡鸦守夜人暗阁',
+      shopItems: [
+        shopItem('bmw-silver-bullet', '银弹（纯银猎狼左轮弹匣）', 'equipment', 'epic', 115, '刻满驱狼圣纹的纯银子弹，击中狼人或伪装者时伤害与反击威慑检定 +3', {
+          equipSlot: 'weapon',
+          rollBonus: 3,
+          targetSkills: ['bmw-sk-last-shot', 'bmw-sk-duel-call'],
+        }),
+        shopItem('bmw-peep-mirror', '窥镜（渡鸦银纹真相窥镜）', 'equipment', 'epic', 125, '举镜映照对象时可辨微表情与隐匿物品轮廓，技能验真与洞察检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['bmw-sk-micro-read', 'bmw-sk-seer-gaze'],
+          canVerifySheet: true,
+        }),
+        shopItem('bmw-truth-wine', '真言酒（修道院百年真言红酒）', 'consumable', 'rare', 68, '敬酒对饮时令目标防备松懈难圆谎言，本次测谎验真获得优势并恢复 20 点镇定值', {
+          canVerifySheet: true,
+        }),
+        shopItem('bmw-cipher-letter', '加密密信（赤蜡加密暗夜密信）', 'consumable', 'rare', 48, '可在入夜前不留痕迹地向一名宾客递出私密暗语，核对身份暗号或缔结秘密同盟'),
+        shopItem('bmw-wolfsbane-vial', '附子草安神药水', 'consumable', 'common', 32, '迅速压下血月寒意与失血眩晕，恢复 30 点生命血脉与 15 点血月镇定值'),
+        shopItem('bmw-velvet-cloak', '暗纹乌鸦天鹅绒夜行斗篷', 'equipment', 'rare', 82, '掩盖夜间走廊脚步声与身形，藏底牌与暗夜潜行检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['bmw-sk-poker-mask', 'bmw-sk-night-watch'],
+        }),
+        shopItem('bmw-silver-whistle', '圆桌秩序银哨', 'consumable', 'common', 38, '打断恶意搅局发言、强行夺回辩论主导权，立即提升 25 点警徽话语权'),
+        shopItem('bmw-book-logic', '《圆桌逻辑盘点与警徽流手札》', 'skillbook', 'rare', 72, '系统梳理发言站边与票型漏洞，研读后立即获得 +1 技能点', {
+          targetSkills: ['bmw-sk-vote-logic'],
+        }),
+        shopItem('bmw-book-bluff', '《深水倒钩与假面演技秘录》', 'skillbook', 'rare', 75, '精进真假难辨的辩论话术与身份伪装，研读后立即获得 +1 技能点', {
+          targetSkills: ['bmw-sk-counter-jump'],
+        }),
+        shopItem('bmw-pack-waxbox', '无名宾客遗落的黑蜡底牌盲盒', 'mystery_pack', 'epic', 95, '启封随机获得古堡神职战术卡、遗物奇物卡或稀有身份助推卡'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('bmw-deduction', '神职洞察与验真', '👁️', [
+        ['bmw-sk-seer-gaze', '灵视验人直觉', 'insight', '结合发言停顿与神态落差，识破目标底牌真伪与暗中藏匿的违禁物', 'Lv.3 技能验真检定总值 +2 且降低被反咬风险', 'Lv.5 一次精准验真可同时洞悉目标藏品与真实阵营倾向'],
+        ['bmw-sk-micro-read', '圆桌微表情勘破', 'insight', '在宾客相互甩锅时精准捕捉眼神闪躲、呼吸失衡与刻意保人痕迹', 'Lv.3 洞察发言漏洞检定自动获得【优势】', 'Lv.5 直接指出两名互相打掩护的狼同伴逻辑链'],
+        ['bmw-sk-vote-logic', '票型与警徽流推演', 'insight', '复盘前几轮投票站边与夜死刀口，反推隐藏狼坑与神职排布', 'Lv.3 每次白昼议事可额外获得 1 条逻辑线索', 'Lv.5 精准预判下一夜狼群最可能落刀的关键目标'],
+      ]),
+      skillCat('bmw-bluff', '演技伪装与倒钩', '🎭', [
+        ['bmw-sk-poker-mask', '无懈扑克假面', 'acting', '彻底抹平自身情绪波动，令他人的试探与测谎无功而返', 'Lv.3 抵御他人验真或质询时对抗 DC +3', 'Lv.5 即使面对质问也能反客为主抛出逼真不在场证明'],
+        ['bmw-sk-counter-jump', '焊跳夺徽演技', 'acting', '以假乱真地扮演强势神职或无辜平民，抢夺全场视野与警徽信任', 'Lv.3 伪装发言与煽动检定 +2', 'Lv.5 令摇摆宾客在关键归票中倒向你指定的目标'],
+        ['bmw-sk-secret-signal', '暗语递信拉拢', 'acting', '在举杯寒暄间用加密密信与私密暗号结交盟友、策反中立者', 'Lv.3 私下递信绝不会被第三者察觉', 'Lv.5 成功拉拢一位动摇者并在白昼关键一票反水'],
+      ]),
+      skillCat('bmw-authority', '警徽控场与辩论', '⚖️', [
+        ['bmw-sk-badge-speech', '警长归票宣言', 'prestige', '条理铿锵地总结全场疑点，压制混乱嗓音主导白昼公投方向', 'Lv.3 归票与威望检定 +2 且恢复 15 点话语权', 'Lv.5 你的发言可令一名同伴当场动摇改票'],
+        ['bmw-sk-duel-call', '骑士当众决斗质证', 'prestige', '在银桌中央亮出铁证发起单挑对质，迫使潜伏者当众现形', 'Lv.3 当众对质成功直接击碎目标全部伪装层', 'Lv.5 即使遭遇围攻也能以铁证逆转全场风向'],
+        ['bmw-sk-iron-alibi', '绝境抗推自证', 'composure', '身陷狼群泼脏水焦点时冷静拆解陷害链条，反咬真凶洗清嫌疑', 'Lv.3 处于低话语权困境时自辩检定反而 +3', 'Lv.5 绝境翻盘反将领头诬陷者送上放逐席'],
+      ]),
+      skillCat('bmw-survival', '暗夜守望与反击', '🌙', [
+        ['bmw-sk-night-watch', '古堡暗夜守门', 'composure', '听辨午夜走廊细微脚步声，提前布置门闩预警或守卫同伴房门', 'Lv.3 夜间遭遇伏击时必获先手闪避或反制机会', 'Lv.5 识破夜间潜行者留下的血迹与银粉残痕'],
+        ['bmw-sk-last-shot', '银弹临终反击', 'composure', '随身暗藏纯银左轮，即便身陷致命绝境亦能精准扣动扳机带走黑手', 'Lv.3 火器自卫与临危反杀检定 +2', 'Lv.5 濒危一枪无视伪装重创血月狼王或头号潜伏者'],
+        ['bmw-sk-potion-craft', '修道院解毒秘术', 'insight', '辨识银杯毒药与附子草药性，关键时刻救回中毒或重伤的同伴', 'Lv.3 绝不会误饮下毒酒水且急救效果提升 50%', 'Lv.5 可在暗夜用解药强行从鬼门关捞回一名被刀同伴'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('bmw-id-judge', 'identity', '佩戴银徽的巡回裁决客', 'epic', '受古堡老主人遗嘱之邀前来主持公证，天生自带警徽话语权', {
+          passiveTrait: '威望与圆桌归票检定 +2',
+          bonusSkill: 'bmw-sk-badge-speech',
+          bonusCurrency: 40,
+        }),
+        cardDef('bmw-id-hunter', 'identity', '退役猎狼银弹枪手', 'rare', '风衣内袋藏着刻有圣银符文的左轮枪，专治暗夜血爪', {
+          passiveTrait: '镇定与银弹反击检定 +2',
+          bonusSkill: 'bmw-sk-last-shot',
+        }),
+        cardDef('bmw-id-occultist', 'identity', '渡鸦修道院验真学者', 'rare', '精通微表情测谎与古堡秘药鉴别，一眼识破伪装破绽', {
+          passiveTrait: '洞察与技能验真检定 +2',
+          bonusSkill: 'bmw-sk-seer-gaze',
+        }),
+      ],
+      ability: [
+        cardDef('bmw-ab-badge-rally', 'ability', '亮出赤蜡警徽令', 'epic', '全场肃静听你归票，本次辩论或验真检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('bmw-ab-silver-flash', 'ability', '纯银窥镜骤然反光', 'rare', '寒光映出隐藏违禁物与冷汗，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('bmw-ab-alibi-flip', 'ability', '抛出关键不在场时间证词', 'common', '击碎诬陷链条，使本次抗推自辩或盘问 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('bmw-it-seal', 'item', '古堡老主人的血月赤蜡封条', 'legendary', '可开启地下密室查验十二位宾客的真实入堡登记簿'),
+        cardDef('bmw-it-dagger', 'item', '沾有银粉的圣堂仪式短匕', 'rare', '夜半自保防身利器，若刺中潜伏狼人会留下永不褪色的灼银焦痕'),
+        cardDef('bmw-it-chalice', 'item', '映出双影的血月圣杯', 'cursed', '饮下可直接获知一名宾客真实阵营，但立即扣除 18 点血月镇定值'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'mystery-box',
+      pacingSpeed: 4,
+      difficultyTier: 'hardcore',
+      chaosLevel: 60,
+      partyEcology: 'faction-pvp',
+      resurrectionLaw: 'realistic-no-resurrection',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        werewolfExile: { enabled: true },
+        bloodOnClocktower: { enabled: false },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 35,
+        jealousyTension: 45,
+        partyAutonomy: 88,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '哥特血月古堡 · 狼人杀昼夜放逐与神职心理博弈专场',
+        powerTier: '十二夜古堡宾客（预言家/女巫/猎人/守卫/骑士神职体系）vs 潜伏狼群与血月狼王',
+        coreRules: '本专场默认开启【🐺 狼人杀昼夜放逐】模块（可在导演台随时热切换关闭，或叠加开启【🕰 血染钟楼】亡灵遗票升级规则！）。白昼发言推理与警徽归票、入夜神职查验/守护/双药救毒；绝不机械强制每拍空掷骰，仅在真正验真、对质、反杀或投票博弈时触发检定。',
+        factionsText: '银徽好人神职阵营（圣咏修女/巡回裁决客/隐匿猎人）、潜伏血月狼群（狼王/隐狼）、摇摆自保的中立宾客。',
+        worldCrisisLevel: 82,
+        customNotes: '高张力群像互飙演技与逻辑推理，兼顾角色扮演温度与烧脑验真快感。',
+      },
+      boss: {
+        enabled: true,
+        name: '血月狼王 · 卡尔文公爵',
+        title: '幕后主导古堡十二夜屠边猎杀的伪装主宰',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.3,
+        doomClock: { label: '血月屠边倒计时', value: 1, max: 6, note: '满格时神职或平民一方将被狼群彻底清空，古堡永堕长夜' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '血月当空、暴雪断路，乌鸦崖古堡的十二位宾客在晚宴钟声敲响后被反锁于红漆大门之内。老管家横尸酒窖，桌心摆着一枚冰冷的赤蜡警徽——每当夜幕降临，潜伏在宾客之间的血月狼群便会磨爪落刀；每当黎明升起，幸存者必须靠洞察、验真、演技与神职配合揪出真凶！',
+      centralConflict: '在狼群焊跳搅局与高信任背刺的压力下，集结真神职连根清除狼王与隐狼，还是借黑暗乱局另起炉灶反客为主。',
+      routeBranches: [
+        routeDef('route-seer-badge', '警徽流明牌·神职连横线', '以逻辑验真与窥镜锁死真预言家与女巫，构建无懈可击的好人归票同盟'),
+        routeDef('route-knight-duel', '银弹决斗·白昼斩狼线', '搜集密室违禁物铁证，在圆桌中央发起骑士当众决斗强行撕裂狼王画皮'),
+        routeDef('route-double-agent', '深水倒钩·反间计破局线', '巧用加密密信假意迎合潜伏派系套出完整狼坑名单，在终夜投票一网打尽'),
+        routeDef('route-night-pact', '血月秘约·禁断羁绊线', '在猜忌炼狱中与唯一彼此托付性命的同伴缔结绝对信任，双人背靠背杀出血夜'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '破晓银钟：血月狼王伏诛与十二夜终结', '识破隐狼与狼王双重伪装并在屠边前全歼狼群，保住核心神职生还', '黎明第一束金色阳光刺破血月红雾，古堡铁门轰然洞开，银钟长鸣宣告长夜猎杀彻底终结。', 15),
+        endingDef('heroic', '王道结局', '无冕警长：全票公决的正义凯旋', '凭铁血归票与银弹临终反击击溃潜伏狼群', '虽然酒窖与长廊仍残留昨夜的硝烟与银粉，但幸存者们举杯敬向稳住全局的银徽执掌者。', 25),
+        endingDef('bittersweet', '代价结局', '染血警徽：孤身走出雪原的最后神职', '成功清除狼王但多数同伴已在连夜搏杀与放逐中陨落', '你攥着几枚温热尚存的遗落银徽推开古堡大门，身后漫天飞雪掩埋了那场无人知晓的十二夜惨胜。', 15),
+        endingDef('twist', '颠覆结局', '红月新主：接管古堡秘密议会的执棋人', '以古堡密账与底牌筹码反向挟持狼群残部，改写十二夜游戏规则', '血月并未消散，只是从此以后，古堡圆桌最高席的赤蜡权杖牢牢握在了你的掌心。', 10),
+        endingDef('bond', '羁绊结局', '猜忌尽头的唯一真实：雪夜共赴黎明', '在满堂假面与谎言中与核心同伴互证真心并携手生还', '哪怕整座古堡都在演戏，唯有她在午夜毫不犹豫为你挡下致命冷箭的那一刻绝对真实。', 20),
+        endingDef('doom', '坏结局', '血月屠边：熄灭的最后一只银烛台', '血月倒计时走满或好人关键神职尽数出局', '第十二下钟声敲落，长桌四周只余下猩红双瞳与缓缓举起的庆功红酒杯。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '莱恩·克劳斯',
+    role: '受邀见证遗嘱的银徽裁决客',
+    school: '白鸦律法与渡鸦观察团',
+    path: '逻辑归票 / 银弹自卫',
+    realm: '古堡首夜入局者',
+    quote: '谎言能骗过一轮发言，但骗不过逻辑、窥镜与破晓前的最后一张底牌。',
+    note: '身着深灰毛呢大衣的冷静推理者，口袋里装着一枚尚未归属的赤蜡警徽副本与三发纯银防身弹。',
+    skills: ['逻辑盘点', '微表情测谎', '银弹自卫'],
+    abilities: [
+      { id: 'ab-bmw-table-read', name: '银桌扫视', desc: '发言轮次中捕捉最先转移话题与刻意互保的宾客' },
+      { id: 'ab-bmw-silver-guard', name: '银匣防身', desc: '夜半门响时保持警觉，避免毫无防备遭遇偷袭' },
+    ],
+    items: ['渡鸦银徽怀表', '纯银单发防身袖枪', '古堡十二宾客座位图'],
+    initialSkillLevels: { 'bmw-sk-micro-read': 1, 'bmw-sk-badge-speech': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '海伦娜修女',
+      publicRole: '圣咏堂值夜修女兼古堡草药调剂师',
+      school: '渡鸦圣咏修道院',
+      path: '双药调剂 · 守夜洞察',
+      faction: 'ally',
+      quote: '老管家颈侧的伤口沾着黑狼毒与银粉……今晚谁若想在酒里动手脚，最好先问过我袖中这两只药瓶。',
+      note: '披着深蓝修女披肩、目光沉静悲悯的女子，袖口隐约飘出苦涩的草药与圣水气息，对一切虚伪奉承免疫。',
+      skills: ['草药验毒', '暗夜急救', '冷静证词'],
+      items: ['修道院药匣', '附子草镇定香囊'],
+      vitals: [
+        vital('hp', '生命血脉', 82, 82, '', true),
+        vital('authority', '警徽话语权', 65, 100, ''),
+        vital('sanity', '血月镇定值', 92, 100, ''),
+      ],
+      affinity: 24,
+      trust: 18,
+      stage: '初识',
+      attitudeHint: '态度：审慎克制，正在暗中观察你究竟是可托付双药的真好人还是伪装狼人',
+      assistBonus: 1,
+      memories: ['在酒窖尸检现场第一时间为你递上了沾有圣银粉的手帕防毒'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '她袖袋中两只一小一大的水晶瓶总在午夜微光下碰撞出清脆声响，一只澄澈如月露，一只幽紫似毒藤。',
+          truth: '她是古堡好人阵营的真「女巫」，手握唯一一瓶可救活夜死同伴的解药与一瓶可瞬杀狼王的剧毒，正在寻找值得亮底牌合作的逻辑主心骨。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '维克多男爵',
+      publicRole: '热衷发言归票的退役猎熊骑士',
+      school: '北境铁十字骑士团',
+      path: '强硬带队 · 霰弹威慑',
+      faction: 'neutral-recruitable',
+      quote: '废话少说！谁刚才在酒窖外鬼鬼祟祟？把警徽交给我，明早天亮前我亲手把第一头狼挂上钟楼！',
+      note: '蓄着短髭、嗓门洪亮的硬汉贵族，一进大厅就拍桌争抢警徽话语权，言辞犀利却似乎刻意回避自己半小时前的行踪。',
+      skills: ['强硬逼供', '双管猎枪', '骑士对质'],
+      items: ['雕花猎熊猎枪', '铁十字骑士勋章'],
+      vitals: [
+        vital('hp', '生命血脉', 105, 105, '', true),
+        vital('authority', '警徽话语权', 72, 100, ''),
+        vital('sanity', '血月镇定值', 78, 100, ''),
+      ],
+      affinity: 12,
+      trust: 15,
+      stage: '初识',
+      attitudeHint: '态度：急躁猜忌，极易冲动归票，需用硬核证据才能赢得他的尊重与倒戈',
+      assistBonus: 1,
+      memories: ['在客厅壁炉前曾与你因警徽归属针锋相对地交锋过一眼'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '他袖口沾着几根并非来自老管家的灰白兽毛，提到古堡密室遗嘱时喉结微动。',
+          truth: '他并非潜伏狼人，而是真「猎人」身份的急躁好人——半小时前他在走廊撞见狼影开了一记空枪反被对方故意嫁祸，正死撑虚张声势怕暴露身份吃刀。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '塞蕾娜伯爵夫人',
+      publicRole: '优雅温婉的古堡代理女主人',
+      school: '乌鸦崖公爵家系',
+      path: '假面演说 · 暗夜操盘',
+      faction: 'undercover-traitor',
+      quote: '克劳斯先生，暴雪夜人心惶惶，不如我们先喝一杯暖身红酒，再慢慢听听各位绅士的证词，好吗？',
+      note: '一袭酒红丝绒长裙、笑意温柔无瑕的古堡代理女主人，总能在辩论最焦灼时用几句体贴的话悄然转移全场焦点。',
+      skills: ['温柔煽动', '礼仪伪装', '暗道掌控'],
+      items: ['象牙折扇', '古堡钥匙串'],
+      vitals: [
+        vital('hp', '生命血脉', 94, 94, '', true),
+        vital('authority', '警徽话语权', 80, 100, ''),
+        vital('sanity', '血月镇定值', 90, 100, ''),
+      ],
+      affinity: 22,
+      trust: 12,
+      stage: '初识',
+      attitudeHint: '态度：表面温婉热情、极力拉拢你站边，但笑意深处似乎藏着锋利算计',
+      assistBonus: 1,
+      memories: ['亲手为你斟满第一杯热红酒，顺势低声提醒你提防维克多男爵'],
+      secrets: [
+        {
+          category: 'allegiance',
+          hint: '她左手无名指根有一道被银饰灼伤的新痕，却刻意用白色蕾丝手套层层遮掩。',
+          truth: '她是血月狼王安插在圆桌核心的「隐狼 / 深水悍跳狼」，普通初次灵视难以直接验出其狼籍，唯有通过高阶验真搜出暗藏银戒或骑士当众决斗方能扯下她的完美假面！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '老管家死前攥紧的半片蕾丝与银弹壳',
+      detail: '酒窖遇害的老管家掌心残留半片沾有暗红酒渍的白色蕾丝边，脚边三步外则滚落着一枚刚击发不久的猎枪铜壳。',
+      status: '首夜铁证',
+      foundAt: '古堡地下酒窖石阶',
+    },
+    {
+      id: 'clue-02',
+      title: '赤蜡警徽竞选规则与血月钟声',
+      detail: '第一轮白昼圆桌将于一刻钟后开启：持有警徽者在放逐公投中计 1.5 票并决定归票发言顺序；入夜后神职与狼群将各自行动。',
+      status: '博弈规则',
+      foundAt: '红厅长桌中央',
+    },
+  ],
+  openingScene: {
+    id: 'bmw-act1-opening',
+    act: '第一夜 · 红月银桌',
+    title: '暴雪封门后的首轮警徽竞选',
+    state: '进行中',
+    summary: '血月悬于乌鸦崖峭壁之上，老管家横尸地下酒窖的消息刚一传开，红厅长桌瞬间剑拔弩张——三名身份成谜的核心宾客各执一词，桌心的赤蜡警徽正等待第一位站出来掌局的领衔人！',
+    goal: '在首夜警徽竞选与酒窖物证交锋中试探众人底牌，站稳话语权并为即将降临的第一个血月暗夜做好部署。',
+    context: [
+      '【GM 场面】铅灰色的暴雪狂拍着古堡彩色玻璃穹顶，一轮妖异的血月透过云隙将整座红厅长桌染上猩红微光。壁炉火光跃动间，老管家冰冷的遗体才刚被抬上石台，长桌中央那枚象征白昼归票权与 1.5 票权重的赤蜡警徽正静静泛着冷泽。厅内十二支银烛台忽明忽暗——你知道，坐在这张桌旁的宾客里，既有手握解药与银弹的神职盟友，也有披着人皮、准备在午夜敲响第一记屠刀的血月狼人！',
+      '【维克多男爵 · 砰地一掌拍在红木桌沿，目光如鹰隼般扫过众人】「别磨蹭了！老管家身边那枚铜壳是有人故意拿走我枪袋备弹栽赃的！把赤蜡警徽交给我，我今晚就带人把整座古堡走廊锁死，谁敢在午夜出门一步格杀勿论！」',
+      '【塞蕾娜伯爵夫人 · 戴着白蕾丝手套轻轻按住酒杯沿，冲你露出一抹楚楚可怜又极富煽动力的微笑】「男爵阁下未免太急着定罪了些……克劳斯先生您是公证人，刚才分明只有男爵一个人提前离席去过酒窖方向。不如由您来暂代警徽，我们先查清男爵的枪膛是否还留着硝烟味？」',
+      '【海伦娜修女 · 垂眸用银匙轻轻拨开桌边半片白色蕾丝碎屑，嗓音低沉而平静】「枪壳或许能造假，但老管家指甲缝里刮下的这半片蕾丝织纹与圣银灼痕，绝不是猎熊骑士身上会有的东西。……克劳斯先生，在您决定相信谁之前，不妨先看看每个人握杯时有没有藏起左手。」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '海伦娜修女',
+        mood: '冷峻暗示',
+        action: '将酒窖带回的半片蕾丝推到烛光中央，不动声色地瞥了一眼你的眼神反应',
+        line: '「今晚月色太红，别轻易把后背交给笑得最体贴的那个人。」',
+        relationHint: '正在考察你的判断力，决定暗夜是否向你暗通神职讯息',
+      },
+      {
+        actorId: 'ally-2',
+        name: '维克多男爵',
+        mood: '暴躁警惕',
+        action: '啪地折开双管猎枪枪膛甩在桌上自证冷管，顺势冷哼一声盯住伯爵夫人',
+        line: '「哼，想扣老子黑锅？克劳斯，你倒是有种站出来拿警徽验个明白！」',
+        relationHint: '虽嘴硬暴躁，但对真正敢亮逻辑的推理者反而容易服气',
+      },
+      {
+        actorId: 'ally-3',
+        name: '塞蕾娜伯爵夫人',
+        mood: '假面温婉',
+        action: '借整理披肩的优雅动作将左手轻轻收进丝绒裙褶，含笑望向你',
+        line: '「若克劳斯先生愿意竞选警长，我这一票绝无二话地投给您哦。」',
+        relationHint: '主动抛来高甜示好与选票诱饵，试图拉拢你站边她的逻辑轨道',
+      },
+    ],
+    choices: [
+      '强势上警竞选警徽：起身梳理酒窖铜壳与蕾丝双线物证，当众要求检验伯爵夫人蕾丝手套下的左手灼痕与男爵猎枪硝烟（洞察/警长归票检定）',
+      '不动声色暗中验真：借举杯敬酒顺势用微表情洞察观察塞蕾娜伯爵夫人的左手遮掩与海伦娜修女袖中异响，先不打草惊蛇（微表情勘破/技能验真）',
+      '私下递出暗号试探海伦娜修女：借口查看尸检草药痕迹与修女低语半句，测试她是否手握神职底牌并尝试建立暗夜防线（镇定/暗语拉拢）',
+      '将计就计顺水推舟演戏：表面笑纳塞蕾娜的选票支持假意附和怀疑男爵，暗中记下谁在急着跟票踩人、静待入夜反手收网（演技/无懈扑克假面）',
+    ],
+    choiceContexts: [
+      '正统逻辑警长开局，一举掌握 1.5 票警徽权并正面撕开伯爵夫人的第一层破绽，但也会成为暗夜狼群头号关注目标。',
+      '高阶侦探验真开局，低调锁定谁在伪装与谁是真神职，风险低且情报回报极高。',
+      '神职结盟路线，尽早获取海伦娜修女（真女巫）的信赖与暗夜解药保命筹码。',
+      '深水倒钩心理战路线，反向演戏麻痹潜伏狼群，顺藤摸瓜钓出隐藏更深的幕后狼王！',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_22_CLOCKTOWER_CATHEDRAL = {
+  id: 'clocktower-cathedral',
+  index: 23,
+  genreTag: '血染钟楼专场',
+  genreCategory: 'clocktower-deduction',
+  icon: '🕰️',
+  accentColor: '#9f1239',
+  badge: '醉酒中毒 · 亡灵遗票',
+  title: '【血染钟楼专场】《午夜钟楼：雾都染血夜》',
+  subtitle: '雾都圣堂钟楼染血推理 · 钟楼勘察/话术博弈/清醒抗毒/亡灵直觉 · 醉酒中毒信息偏差与亡灵绝命遗票',
+  episode: '第一幕 · 染血钟摆与暗雾广场',
+  edition: '血染钟楼跑团专场规则 v2.2',
+  tagline: '说书人敲响子夜十三声钟鸣，镇长横尸于彩窗下方。哪怕已死之人依旧能睁眼发言并握着唯一一张扭转乾坤的「亡灵遗票」，而活着的人——你确定自己收到的信息，没有被暗处的下毒者悄悄篡改吗？',
+  worldFramework: {
+    worldId: 'clocktower-cathedral',
+    worldTitle: '午夜钟楼：雾都染血夜',
+    genreTag: '血染钟楼专场',
+    attributesSchema: [
+      attr('ctw_survey', '钟楼勘察', 14, '对比多人信息交叉印证、排查说书人异象与识别下毒酒杯痕迹的眼力'),
+      attr('ctw_debate', '话术博弈', 13, '提名处决、双人私聊交换真假身份与在广场公审中拆穿恶魔伪装的话术'),
+      attr('ctw_sober', '清醒抗毒', 13, '分辨自身是否陷入醉酒/中毒假信息幻觉并保持冷静自检的定力'),
+      attr('ctw_ghost', '亡灵直觉', 12, '倾听已逝镇民临终遗言、统筹全场亡灵遗票关键落点的洞察力'),
+    ],
+    vitalsSchema: [
+      vital('hp', '生者血脉', 85, 85, '即使归零化作亡灵也不会彻底离场——仍可参与广场辩论并保留一次珍贵的「亡灵遗票」！', true),
+      vital('vote_power', '遗票威望', 70, 100, '在广场提名处决与号召亡灵集中落票时的说服力与信任资本'),
+      vital('antidote_bar', '毒酒抗性', 80, 100, '越高越不易被下毒者与醉汉法则误导产生错误查验信息'),
+    ],
+    economyPreset: {
+      currencyName: '钟楼黑银镑',
+      currencySymbol: '£',
+      startingBalance: 150,
+      tokenName: '亡灵遗票蜡印',
+      startingTokens: 2,
+      shopName: '雾都钟楼暗巷 · 说书人旧书典当铺',
+      shopItems: [
+        shopItem('ctw-sober-tonic', '清醒苦艾解毒滴剂', 'consumable', 'rare', 52, '驱散醉酒与中毒带来的假信息幻雾，恢复 30 点毒酒抗性并校验当前一条线索真伪', {
+          canVerifySheet: true,
+        }),
+        shopItem('ctw-ghost-candle', '幽蓝亡灵誓约蜡烛', 'consumable', 'rare', 64, '点亮后可与已故镇民进行一次不受窃听的密谈，并提升 25 点遗票威望'),
+        shopItem('ctw-bell-monocle', '钟楼青铜验真单片镜', 'equipment', 'epic', 120, '察觉对方发言中的伪造身份裂隙与暗藏毒瓶，技能验真与钟楼勘察检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['ctw-sk-cross-check', 'ctw-sk-poison-sniff'],
+          canVerifySheet: true,
+        }),
+        shopItem('ctw-silver-cane', '刻纹驱魔乌木手杖', 'equipment', 'rare', 85, '抵御暗夜恶魔爪牙偷袭并强化提名威慑，话术博弈检定 +2', {
+          equipSlot: 'weapon',
+          rollBonus: 2,
+          targetSkills: ['ctw-sk-nominate-strike'],
+        }),
+        shopItem('ctw-parish-cloak', '教区防雾羊毛披风', 'equipment', 'common', 58, '掩护夜间私聊与暗巷调查行踪，清醒抗毒检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['ctw-sk-sober-anchor'],
+        }),
+        shopItem('ctw-brandy-salve', '圣堂温热急救膏', 'consumable', 'common', 28, '包扎暗夜袭伤并稳住呼吸，恢复 30 点生者血脉'),
+        shopItem('ctw-whisper-bell', '铜铃私聊召集帖', 'consumable', 'common', 35, '强行约出一名镇民到忏悔室进行双人私聊交换底牌而不被打断'),
+        shopItem('ctw-book-grimoire', '《魔典排布与醉毒逻辑推演集》', 'skillbook', 'rare', 75, '洞悉邪恶爪牙干扰信息网的套路，研读后立即获得 +1 技能点', {
+          targetSkills: ['ctw-sk-grimoire-map'],
+        }),
+        shopItem('ctw-book-execution', '《广场处决与亡灵遗票终局论》', 'skillbook', 'rare', 78, '掌握最后三人生死轮次的落票节奏，使用后 +1 技能点', {
+          targetSkills: ['ctw-sk-ghost-rally'],
+        }),
+        shopItem('ctw-pack-relic', '说书人魔典里滑落的封蜡盲袋', 'mystery_pack', 'epic', 92, '启封随机获得钟楼身份奇物卡、能力助推卡或神秘线索密条'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('ctw-info', '魔典交叉验真', '🔍', [
+        ['ctw-sk-cross-check', '多线信息交叉印证', 'ctw_survey', '将不同镇民的夜查信息拼合成逻辑网，快速锁定谁处于中毒或说谎状态', 'Lv.3 技能验真检定 +2 并标出矛盾信息源', 'Lv.5 直接指出全场唯一逻辑自洽的恶魔候选圈'],
+        ['ctw-sk-poison-sniff', '醉酒中毒脉象辨识', 'ctw_sober', '敏锐察觉酒水苦味、魔典异响与同伴失常言行，识破下毒者暗手', 'Lv.3 免疫一次低阶假信息误导', 'Lv.5 查验目标时无视一次伪装干扰直击真实状态'],
+        ['ctw-sk-grimoire-map', '外乡人与爪牙盘点', 'ctw_survey', '按人数配比倒推场内隐藏的外乡人数量与暗藏红绯女郎/间谍位置', 'Lv.3 每轮广场议事额外获得 1 条身份配比线索', 'Lv.5 提前识破恶魔借星象自刀传位给爪牙的诡计'],
+      ]),
+      skillCat('ctw-court', '广场提名与公审', '⚖️', [
+        ['ctw-sk-nominate-strike', '犀利提名质询', 'ctw_debate', '抓住时间线破绽发起广场处决提名，迫使潜伏爪牙当众露馅', 'Lv.3 提名与对质检定获得【优势】', 'Lv.5 一次精准提名令摇摆镇民集体倒戈落票'],
+        ['ctw-sk-private-swap', '忏悔室双人换牌', 'ctw_debate', '以真假难辨的试探身份换取对方真实底牌，构建暗线好人小圈子', 'Lv.3 私聊套话检定 +2 且对方难以识破你的保留', 'Lv.5 说服一名强力信息位主动向你公开全部夜查记录'],
+        ['ctw-sk-double-claim', '双跳压迫反制', 'ctw_debate', '与伪造身份的恶魔正面硬刚同角色声明，拆穿其逻辑空洞', 'Lv.3 对跳辩论时遗票威望损耗减半', 'Lv.5 让冒牌者在全镇面前彻底丧失公信力'],
+      ]),
+      skillCat('ctw-ghost-art', '亡灵遗票与守夜', '👻', [
+        ['ctw-sk-ghost-rally', '亡灵遗票统合', 'ctw_ghost', '安抚并号召所有已故镇民在终局决战保留并齐射唯一遗票', 'Lv.3 终局投票阶段获得额外说服加值 +3', 'Lv.5 引导亡灵遗票在最后一刻翻盘斩杀隐匿恶魔'],
+        ['ctw-sk-sober-anchor', '钟声清醒锚定', 'ctw_sober', '借十三声子夜钟鸣稳固神智，抵御暗夜恐慌与催眠暗示', 'Lv.3 所有抗毒与镇定检定 +2', 'Lv.5 即使遭遇下毒也能隐约察觉信息失真并反向利用'],
+        ['ctw-sk-slayer-bolt', '猎手白昼一击', 'ctw_ghost', '在雾都广场当众宣布身份射出圣银弩箭，对疑似恶魔发起终极裁决', 'Lv.3 裁决对质检定 +2', 'Lv.5 若命中真恶魔直接破除其传位护盾一锤定音'],
+      ]),
+      skillCat('ctw-shadow', '暗雾潜踪与护身', '🌫️', [
+        ['ctw-sk-alley-tail', '浓雾暗巷尾随', 'ctw_survey', '在入夜钟响后借雾气追踪偷偷溜进酒窖或钟楼顶层的身影', 'Lv.3 夜间侦察与潜行检定 +2', 'Lv.5 亲眼锁定下毒者与恶魔接头暗号'],
+        ['ctw-sk-monk-ward', '修道士圣水庇护', 'ctw_sober', '暗中在关键同伴门前画下圣纹，抵挡一次恶魔子夜索命', 'Lv.3 守护检定成功时反伤偷袭者留下线索', 'Lv.5 同时洞察企图靠近该房门的阴影特征'],
+        ['ctw-sk-bluff-shield', '隐匿真身烟幕', 'ctw_debate', '故意抛出无关紧要的替身身份吸引恶魔空刀，保护真信息核心', 'Lv.3 伪装检定 +2 且误导爪牙判断', 'Lv.5 让恶魔白白浪费一整个暗夜猎杀轮次'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('ctw-id-investigator', 'identity', '雾都广场调查员', 'epic', '开局便敏锐锁定两位可疑人物中必藏一名恶魔爪牙', {
+          passiveTrait: '钟楼勘察与验真检定 +2',
+          bonusSkill: 'ctw-sk-cross-check',
+          bonusCurrency: 35,
+        }),
+        cardDef('ctw-id-empath', 'identity', '共情占卜师', 'rare', '每逢子夜便能隐约感知身旁邻座心底的善恶寒意', {
+          passiveTrait: '清醒抗毒与微表情洞察 +2',
+          bonusSkill: 'ctw-sk-poison-sniff',
+        }),
+        cardDef('ctw-id-mayor', 'identity', '雾都荣誉镇长顾问', 'rare', '深得镇民敬重，在最终三人生死局拥有独特和平取胜威望', {
+          passiveTrait: '话术博弈与亡灵遗票号召 +2',
+          bonusSkill: 'ctw-sk-ghost-rally',
+        }),
+      ],
+      ability: [
+        cardDef('ctw-ab-ghost-vote', 'ability', '点燃最后一票亡灵蜡烛', 'epic', '亡灵齐鸣压倒谎言，本次提名或验真检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('ctw-ab-sober-clarity', 'ability', '击碎醉酒幻雾', 'rare', '瞬时驱散信息干扰，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('ctw-ab-bell-toll', 'ability', '敲响广场紧急肃静钟', 'common', '打断爪牙搅局节奏，使本次质询或抗毒 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('ctw-it-grimoire-page', 'item', '被撕下的说书人魔典残页', 'legendary', '隐约记录着本夜是否存在「醉汉」或「下毒者」干扰的稀世铁证'),
+        cardDef('ctw-it-antidote', 'item', '圣堂纯银验毒试纸', 'rare', '浸入酒杯即可当场检验是否混入了篡改直觉的暗影毒液'),
+        cardDef('ctw-it-pendulum', 'item', '染血的十三点青铜钟摆', 'cursed', '晃动可直接逼问出一人隐藏底牌，但立即损耗 16 点毒酒抗性'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'mystery-box',
+      pacingSpeed: 4,
+      difficultyTier: 'hardcore',
+      chaosLevel: 65,
+      partyEcology: 'faction-pvp',
+      resurrectionLaw: 'realistic-no-resurrection',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        bloodOnClocktower: { enabled: true },
+        werewolfExile: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 30,
+        jealousyTension: 40,
+        partyAutonomy: 88,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '雾都维多利亚血染钟楼专场 · 醉酒中毒信息偏差与亡灵遗票心理博弈',
+        powerTier: '镇民信息位 / 外乡人（醉汉·圣徒）vs 恶魔（小恶魔自刀传位）与爪牙（下毒者·红绯女郎）',
+        coreRules: '默认同时开启【🕰 血染钟楼】与【🐺 昼夜放逐】双模块（均可随时热开关！）：死亡镇民化作亡灵依旧留在广场发言并掌握珍贵的唯一一次「亡灵遗票」；注意任何查验信息都可能因醉酒或下毒而反转偏差，需多方交叉印证方能锁定真恶魔！',
+        factionsText: '雾都钟楼镇民阵营、迷途外乡人、潜伏圣堂的大恶魔与下毒爪牙。',
+        worldCrisisLevel: 85,
+        customNotes: '英伦浓雾、忏悔室双人私聊、魔典悬疑与最后三人生死一票的极致高潮！',
+      },
+      boss: {
+        enabled: true,
+        name: '猩红钟楼大恶魔 · 莫里亚蒂神父',
+        title: '能在暗夜自刀传位给爪牙的雾都血色主宰',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.35,
+        doomClock: { label: '午夜大钟敲满十三声（存活不足三人）', value: 1, max: 6, note: '满格时邪恶阵营彻底接管雾都钟楼广场' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '大雾锁城之夜，钟楼老敲钟人离奇坠亡于祭坛。镇上所有人都收到了说书人悄悄塞进门缝的身份黑信，但酒馆里有人醉得以为自己是神探，暗处更有一名下毒者正污染好人的双眼——你必须在最后三人生死轮次前，联合活人与亡灵的唯一遗票处决真正的恶魔！',
+      centralConflict: '在真假难辨的醉毒信息迷雾中辨明谁是诚实的醉汉、谁是蓄意搅局的爪牙，防止恶魔借自刀传位金蝉脱壳。',
+      routeBranches: [
+        routeDef('route-sober-net', '信息交叉网·排毒锁魔线', '逐一排查醉酒与下毒节点，拼出百分百严密的魔典推理链条'),
+        routeDef('route-ghost-choir', '亡灵议会·绝命遗票线', '团结所有已故镇民在最终白昼齐射亡灵遗票一锤定音'),
+        routeDef('route-slayer-gambit', '圣堂猎手·白昼明牌狙杀线', '暗中护住真猎手并识破红绯女郎传位路径，当众一箭封喉'),
+        routeDef('route-whisper-pact', '忏悔室暗盟·双人破雾线', '与唯一绝对可信的核心同伴在猜忌浓雾中交换底牌，双线夹击邪恶阵营'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '黎明大钟鸣响：魔典合拢与雾散天明', '识破醉酒偏差与传位诡计，凭活人与亡灵合力精准处决真恶魔', '第十三声钟鸣化作清越晨钟，血雾如潮退去，广场上所有亡灵在阳光下含笑化作金色光尘。', 15),
+        endingDef('heroic', '王道结局', '最后三人的正义一票：猩红教主伏诛', '在终局生死轮次顶住压力集齐关键选票处决真凶', '雾都钟楼重归宁静，幸存的镇民将你的名字刻在了新铸的黄铜钟壁上。', 25),
+        endingDef('bittersweet', '代价结局', '满城幽蓝烛火：以全镇亡灵换来的黎明', '历经惨烈牺牲终于靠最后一支亡灵遗票逆转取胜', '晨雾里只余寥寥两位生还者站在满地熄灭的蓝烛间，久久望着安静下来的钟塔。', 15),
+        endingDef('twist', '颠覆结局', '新任说书人：接掌钟楼魔典的幕后主宰', '逆向破译魔典契约并将恶魔与爪牙一并收入全新规则棋盘', '你合上那本沉重的黑皮魔典微笑抬头——下一场雾都之夜，规则由你书写。', 10),
+        endingDef('bond', '羁绊结局', '浓雾尽头的微光：穿越生死的唯一信赖', '与核心同伴在醉毒猜忌风暴中始终互信不弃并双双走到破晓', '无论信息如何被扭曲，唯有彼此在忏悔室轻敲三下木板的暗号从未骗过人。', 20),
+        endingDef('doom', '坏结局', '血染广场：沉寂的午夜十三响', '误杀圣徒或恶魔活到终局仅剩两人掌控全场', '猩红钟摆停在了十三点整，雾都广场再也没有升起过第二天的太阳。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '艾德温·格雷',
+    role: '雾都教区外聘逻辑书记官',
+    school: '雾都钟楼广场议事厅',
+    path: '交叉排毒 / 广场公审',
+    realm: '染血之夜调查者',
+    quote: '如果两条线索互相矛盾，别急着定罪——先闻闻其中一只酒杯里有没有苦杏仁味。',
+    note: '拎着皮质公文包与煤气提灯的冷静书记官，笔记本上密密麻麻记着钟楼广场的座位顺序与钟声时刻。',
+    skills: ['魔典推演', '广场质询', '验毒警觉'],
+    abilities: [
+      { id: 'ab-ctw-note', name: '魔典座次速记', desc: '快速比对邻座阵营关系与历史提名投票轨迹' },
+      { id: 'ab-ctw-lantern', name: '提灯辨毒', desc: '在微弱烛火下留意酒杯折光与异常举止' },
+    ],
+    items: ['教区皮面记录簿', '防风黄铜煤气提灯', '未启封的说书人黑信'],
+    initialSkillLevels: { 'ctw-sk-cross-check': 1, 'ctw-sk-nominate-strike': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '艾琳·布莱克',
+      publicRole: '雾都钟楼年轻的女钟表匠兼夜查占卜师',
+      school: '钟楼机械阁楼',
+      path: '齿轮勘察 · 共情感知',
+      faction: 'ally',
+      quote: '我昨晚明明测出左边两步内有邪恶气息……可今早齿轮油味太重，我甚至不敢肯定自己是不是中了毒！',
+      note: '指尖沾着黄铜机油、眼神清澈却带着几分焦虑的钟表匠少女，手里攥着一只指针倒转的小怀表。',
+      skills: ['齿轮听音', '邻座感应', '诚实证言'],
+      items: ['铜制钟表起子', '倒转指针怀表'],
+      vitals: [
+        vital('hp', '生者血脉', 80, 80, '', true),
+        vital('vote_power', '遗票威望', 68, 100, ''),
+        vital('antidote_bar', '毒酒抗性', 74, 100, ''),
+      ],
+      affinity: 24,
+      trust: 18,
+      stage: '初识',
+      attitudeHint: '态度：真心想找出恶魔，但正怀疑自己的信息可能被下毒者篡改',
+      assistBonus: 1,
+      memories: ['在钟楼台阶下主动把昨晚记录的异常纸条塞给了你'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '她昨晚喝了教区酒馆递来的免费热麦酒后，怀表指针便莫名慢了整整十三分钟。',
+          truth: '她是绝对忠诚的好人核心，但昨夜确实被下毒者短暂下了毒导致首夜信息反转——一旦排毒恢复清醒，她的情报将直指大恶魔！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '巴纳比酒保',
+      publicRole: '热情大嗓门的钟楼酒馆老板',
+      school: '「断针酒馆」',
+      path: '街头八卦 · 豪爽自辩',
+      faction: 'neutral-recruitable',
+      quote: '哎呀各位绅士别紧张！我亲眼看见昨晚有人在钟楼阴影里晃悠，信我准没错，先喝口麦酒压压惊！',
+      note: '满脸红光、系着亚麻围裙的胖酒保，热心肠得过头，总自信满满地抛出一堆互相打架的目击证词。',
+      skills: ['酒馆听风', '热情拉票', '粗神经抗压'],
+      items: ['橡木酒勺', '酒馆赊账本'],
+      vitals: [
+        vital('hp', '生者血脉', 98, 98, '', true),
+        vital('vote_power', '遗票威望', 60, 100, ''),
+        vital('antidote_bar', '毒酒抗性', 55, 100, ''),
+      ],
+      affinity: 20,
+      trust: 15,
+      stage: '初识',
+      attitudeHint: '态度：看似热心善良，但证词漏洞百出令人分不清是醉汉还是爪牙',
+      assistBonus: 1,
+      memories: ['刚进广场就硬塞给你一杯冒着白沫的热麦酒'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '他坚称自己是「全镇最灵验的调查员」，却连昨晚钟声响了几下都记错了两声。',
+          truth: '他其实是毫无恶意的「外乡人 · 醉汉」——真心以为自己是神职好人，却不知自己拿到的一直是说书人给的假信息！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '维奥莱特修女长',
+      publicRole: '端庄肃穆的圣堂红绒唱诗班主管',
+      school: '圣犹大钟楼圣堂',
+      path: '优雅控场 · 暗影投毒',
+      faction: 'undercover-traitor',
+      quote: '诸位，与其怀疑虔诚的圣堂侍从，不如先查查那个总把齿轮弄得叮当响的钟表匠姑娘吧？',
+      note: '披着绯红镶边黑纱的端庄妇人，举止无懈可击，每当有人逼近钟楼阁楼真相时总能优雅地把嫌疑引向别人。',
+      skills: ['圣堂威仪', '暗袖下毒', '替罪嫁祸'],
+      items: ['纯银十字念珠', '圣诗手抄本'],
+      vitals: [
+        vital('hp', '生者血脉', 90, 90, '', true),
+        vital('vote_power', '遗票威望', 82, 100, ''),
+        vital('antidote_bar', '毒酒抗性', 95, 100, ''),
+      ],
+      affinity: 16,
+      trust: 12,
+      stage: '初识',
+      attitudeHint: '态度：高傲体面，言语间不断暗示你先提名处决艾琳',
+      assistBonus: 1,
+      memories: ['在敲钟人遗体旁从容念完祷词，却连眼睫毛都没颤一下'],
+      secrets: [
+        {
+          category: 'allegiance',
+          hint: '她念珠最末一颗中空银珠轻轻一拧就能旋开，隐约散出甜腻的苦杏仁毒雾气息。',
+          truth: '她是大恶魔的头号邪恶爪牙「红绯女郎兼下毒者」：既负责暗中污染好人信息位，又随时准备在恶魔危急自刀时无缝接过魔位！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '敲钟人怀表停摆于 00:13 与半杯苦杏仁麦酒',
+      detail: '祭坛旁散落一只沾有暗紫粉末的银杯，说明本夜极可能有「下毒者」干扰了某位好人的夜间查验。',
+      status: '排毒线索',
+      foundAt: '雾都钟楼祭坛石阶',
+    },
+    {
+      id: 'clue-02',
+      title: '说书人刻在石碑上的亡灵遗票契约',
+      detail: '白昼广场处决需过半数票数；哪怕遭遇夜杀成为亡灵，每人仍保留一次贯穿终局的珍贵遗票。',
+      status: '钟楼法则',
+      foundAt: '雾都广场石碑',
+    },
+  ],
+  openingScene: {
+    id: 'ctw-act1-opening',
+    act: '第一幕 · 雾都钟声',
+    title: '十三声钟响后的广场首轮对质',
+    state: '进行中',
+    summary: '铅灰色浓雾笼罩钟楼广场，敲钟人坠亡的消息刚一公布，三份互相冲突的夜间目击证词便在石碑前炸开了锅——究竟谁在撒谎，谁又只是喝下了毒酒的倒霉好人？',
+    goal: '通过私聊交换信息、排毒校验与广场质询梳理首日魔典脉络，避免误杀好人并锁定邪恶爪牙破绽。',
+    context: [
+      '【GM 场面】铛——铛——铛！第十三声嘶哑沉重的钟鸣在浓雾笼罩的广场上久久回荡。石碑前的煤气灯映出众人惨白的脸庞：敲钟人已倒在钟摆之下，而每个人掌心都紧攥着一枚冰凉的说书人身份蜡印。广场中央木牌上赫然写着——「活人每日可提名处决一人；亡灵永不沉默，且握唯一遗票」。',
+      '【艾琳·布莱克 · 攥着倒转指针怀表急步靠过来，压低嗓音耳语】「格雷书记官，我昨晚感应到邪恶气息就在广场右侧，可刚才巴纳比酒保非说他看见恶魔在左侧！……等等，我昨晚喝了他递的麦酒，会不会是我中了毒？」',
+      '【巴纳比酒保 · 拍着胸脯把木酒勺挥得呼呼作响，满脸笃定】「胡说！老巴纳比眼睛亮着呢！我昨天半夜亲眼瞅见一个穿蓝裙子的影子从钟楼溜出来——不就是艾琳姑娘吗？大伙儿今天直接提名她准没错！」',
+      '【维奥莱特修女长 · 双手合十掩住中空银念珠，垂眸轻叹】「阿门。酒保先生虽性子急了些，但艾琳姑娘方才确实承认自己的怀表停在了案发时刻呢。格雷先生，您是书记官，可别被小姑娘无辜的眼泪蒙蔽了理智哦。」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '艾琳·布莱克',
+        mood: '委屈焦急',
+        action: '将自己沾满机油的双手摊开给众人看，证明上头毫无血迹与毒粉',
+        line: '「我可以进忏悔室和你单独核对昨晚每一分钟的时间线，别听他们仓促归票！」',
+        relationHint: '把你当成广场上唯一讲逻辑的救命稻草',
+      },
+      {
+        actorId: 'ally-2',
+        name: '巴纳比酒保',
+        mood: '盲目自信',
+        action: '大口灌下一口麦酒，摇摇晃晃指着钟楼阴影比划方向',
+        line: '「嗝——绝对错不了！我这可是祖传的调查员直觉！」',
+        relationHint: '浑身酒气却眼神坦荡，反而透出浓烈的「醉汉外乡人」既视感',
+      },
+      {
+        actorId: 'ally-3',
+        name: '维奥莱特修女长',
+        mood: '优雅施压',
+        action: '不动声色地把袖口银念珠藏进红绒披肩折痕里，微笑注视你的笔记',
+        line: '「第一天若不处决一人，今晚钟摆可又要多收走一条无辜性命了呢。」',
+        relationHint: '极力推动广场仓促处决艾琳，急于替真恶魔掩护',
+      },
+    ],
+    choices: [
+      '交叉排毒验真：同时核对酒保麦酒杯底残留与修女长袖口银念珠的苦杏仁气味，当场揪出谁在暗中投毒（钟楼勘察/技能验真）',
+      '带艾琳进入忏悔室双人私聊：仔细比对她的真实时间线与倒转怀表，确认她是否只是中毒的好人信息位（话术博弈/忏悔室换牌）',
+      '当众拆穿巴纳比的醉酒记忆漏洞：温和试探他昨晚听见的钟声次数，验证他究竟是「醉汉外乡人」还是邪恶爪牙（清醒抗毒/多线印证）',
+      '反向发起广场提名质询维奥莱特修女长：指出她刻意顺着酒保假话推波助澜的逻辑反常，试探全场站边反应（犀利提名质询）',
+    ],
+    choiceContexts: [
+      '最硬核的血染钟楼排毒开局，直接打击下毒者爪牙，保护全场信息网干净。',
+      '稳健建立好人私聊小圈子，迅速确认艾琳的可信度并收获高好感信赖。',
+      '精准识别外乡人「醉汉」的经典高阶玩法，不仅避免误杀好人还能反推全场魔典配置！',
+      '高张力广场公审路线，主动抢占第一天发言节奏，逼迫邪恶阵营提前露馅。',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_23_AVALON_ROUNDTABLE = {
+  id: 'avalon-roundtable',
+  index: 24,
+  genreTag: '阿瓦隆专场',
+  genreCategory: 'avalon-social-deduction',
+  icon: '🛡️',
+  accentColor: '#2563eb',
+  badge: '圣杯出征 · 暗投破坏',
+  title: '【阿瓦隆专场】《亚瑟王座：圣杯秘密出征》',
+  subtitle: '卡美洛圆桌组队公投×秘密任务暗投 · 圆桌统御/圣杯洞察/骑士剑武/宫廷辨伪 · 梅林暗指与刺客反杀',
+  episode: '第一征 · 迷雾森林的第一次圣杯车队',
+  edition: '阿瓦隆圆桌秘战规则 v2.2',
+  tagline: '五场决定卡美洛存亡的圣杯远征即将启程。每一次组队都要经全圆桌举牌公投，而踏入迷雾的队员将匿名投下「成功」或「破坏」——哪怕蓝方连赢三征，潜伏暗处的刺客依然拥有刺杀梅林、一剑翻盘的最后机会！',
+  worldFramework: {
+    worldId: 'avalon-roundtable',
+    worldTitle: '亚瑟王座：圣杯秘密出征',
+    genreTag: '阿瓦隆专场',
+    attributesSchema: [
+      attr('avl_command', '圆桌统御', 14, '担任出征队长组队提名、说服圆桌全票赞成与统筹五征节奏的领袖气魄'),
+      attr('avl_grail', '圣杯洞察', 14, '从历轮赞成/反对票型与暗投破坏票中锁定红方爪牙与真梅林暗示的眼力'),
+      attr('avl_chivalry', '骑士剑武', 12, '远征途中斩退迷雾魔兽、护送圣杯车队与拦截刺客暗杀的实打实武勇'),
+      attr('avl_court', '宫廷辨伪', 12, '在圆桌辩论中辨明真假派西维尔、藏匿核心梅林真身防备刺客狙杀的心计'),
+    ],
+    vitalsSchema: [
+      vital('hp', '骑士生命', 100, 100, '圣杯远征途中的肉身安危与护卫耐久，危急时需以骑士誓言死战', true),
+      vital('grail_honor', '圣杯声望', 65, 100, '在卡美洛圆桌的话语权与队长组队公信力，过高过低皆牵动全桌票型'),
+      vital('oath_spirit', '誓约信念', 85, 100, '抵御莫甘娜幻雾迷惑与怀疑动摇的圆桌骑士之心'),
+    ],
+    economyPreset: {
+      currencyName: '卡美洛金币',
+      currencySymbol: '金',
+      startingBalance: 200,
+      tokenName: '湖中仙女鉴证印',
+      startingTokens: 2,
+      shopName: '卡美洛圣剑长廊 · 皇家军械与秘仪宝库',
+      shopItems: [
+        shopItem('avl-lady-mirror', '湖中仙女鉴阵铜镜', 'equipment', 'epic', 130, '在圆桌交锋时映照一名骑士的心象波动，技能验真与圣杯洞察检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['avl-sk-vote-matrix', 'avl-sk-lady-lake'],
+          canVerifySheet: true,
+        }),
+        shopItem('avl-grail-draught', '圣杯晨露愈伤圣水', 'consumable', 'common', 34, '迅速愈合远征箭伤与疲惫，恢复 35 点骑士生命与 15 点誓约信念'),
+        shopItem('avl-oath-banner', '金龙圆桌赞成令旗', 'consumable', 'rare', 58, '在队长组队公投陷入僵局时稳住摇摆骑士，立即提升 25 点圣杯声望'),
+        shopItem('avl-truth-incense', '阿瓦隆真言白檀香', 'consumable', 'rare', 70, '点于圆桌中央使暗藏破坏之心者气息浮躁，本次辨伪验真获得【优势】', {
+          canVerifySheet: true,
+        }),
+        shopItem('avl-longsword', '卡美洛精钢誓约长剑', 'equipment', 'rare', 95, '铭刻圆桌徽记的骑士战剑，骑士剑武与拦截刺客检定 +2', {
+          equipSlot: 'weapon',
+          rollBonus: 2,
+          targetSkills: ['avl-sk-quest-blade', 'avl-sk-guard-merlin'],
+        }),
+        shopItem('avl-plate-cloak', '白银狮子胸甲披风', 'equipment', 'rare', 88, '抵挡迷雾冷箭与莫甘娜暗影毒针，护卫与抗压检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['avl-sk-guard-merlin'],
+        }),
+        shopItem('avl-book-roundtable', '《圆桌五征票型与双莫甘娜辨伪录》', 'skillbook', 'rare', 76, '精通从第一征到第五征的投票赞反逻辑分析，研读后 +1 技能点', {
+          targetSkills: ['avl-sk-vote-matrix'],
+        }),
+        shopItem('avl-book-veil', '《梅林藏锋与宫廷反刺杀秘典》', 'skillbook', 'rare', 80, '学会隐蔽传递暗示而不暴露真身，研读后 +1 技能点', {
+          targetSkills: ['avl-sk-merlin-mask'],
+        }),
+        shopItem('avl-pack-chalice', '梅林遗留的星纹秘匣盲盒', 'mystery_pack', 'epic', 98, '启封随机获得圆桌古圣物卡、战术能力卡或神秘骑士密函'),
+        shopItem('avl-diploma-seal', '卡美洛边疆封地外交印', 'consumable', 'rare', 62, '用于卡坦领地资源结盟或换取一名摇摆贵族的支持选票'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('avl-deduction', '票型洞察与鉴阵', '🔮', [
+        ['avl-sk-vote-matrix', '圆桌票型矩阵推演', 'avl_grail', '复盘每一轮发车赞成与反对举牌记录，精准锁死互保的红方爪牙对子', 'Lv.3 技能验真与逻辑推理检定 +2', 'Lv.5 从三轮票型直接反推出破坏任务的核心黑手'],
+        ['avl-sk-lady-lake', '湖中仙女心镜查验', 'avl_grail', '借神圣仪式与微表情洞察勘破目标的蓝/红阵营真相', 'Lv.3 验真检定自动获得【优势】', 'Lv.5 识破伪装成梅林的莫甘娜幻术干扰'],
+        ['avl-sk-morgana-split', '双影梅林真伪甄别', 'avl_court', '对比两位互相指责的“导师”发言细节，分辨谁是真梅林谁是莫甘娜', 'Lv.3 拆穿假引导检定 +2', 'Lv.5 暗中认准真梅林并用暗语护其周全'],
+      ]),
+      skillCat('avl-lead', '队长组队与控局', '👑', [
+        ['avl-sk-squad-pick', '圣杯车队精准点将', 'avl_command', '作为队长挑选最干净的蓝方远征阵容，堵死红方混入破坏的空间', 'Lv.3 队长组队公投说服力检定 +2', 'Lv.5 成功号召全桌通过一轮零红方铁板蓝车'],
+        ['avl-sk-veto-hammer', '否决黑车铁锤', 'avl_command', '一眼看穿潜藏坏人的危险发车方案，动员圆桌否决重选队长', 'Lv.3 揭露黑车漏洞时立即提升 15 点圣杯声望', 'Lv.5 在第四轮发车危局强行扭转全桌投票结果'],
+        ['avl-sk-realm-pact', '卡美洛领地合纵', 'avl_command', '调配周边城堡粮草与矿脉支持远征军，在版图博弈中压缩暗影势力', 'Lv.3 外交与资源调度检定 +2', 'Lv.5 令中立边疆骑士团全员倒向亚瑟王座'],
+      ]),
+      skillCat('avl-veil', '藏锋演戏与防刺杀', '🎭', [
+        ['avl-sk-merlin-mask', '梅林深藏不露', 'avl_court', '在暗中引导蓝方避开红车的同时巧妙隐藏自身视野，迷惑刺客视线', 'Lv.3 抵御他人验真或刺客推演时 DC +3', 'Lv.5 即使三征全胜亦让刺客误刺替身彻底翻车'],
+        ['avl-sk-decoy-play', '派西维尔主动挡刀', 'avl_court', '故意展露锋芒吸引红方刺客火力，为真正的核心预言者筑起烟幕', 'Lv.3 演戏误导敌方检定 +2', 'Lv.5 终局刺杀时刻完美诱骗刺客锁死错误目标'],
+        ['avl-sk-quiet-pass', '暗投波澜不惊', 'avl_court', '提交任务成败牌时神色如常，令任何盯梢者抓不到丝毫表情破绽', 'Lv.3 暗箱操作与心理对抗检定 +2', 'Lv.5 可在关键局势借反常举牌设下惊天反间计'],
+      ]),
+      skillCat('avl-martial', '圣剑护卫与决战', '⚔️', [
+        ['avl-sk-quest-blade', '圣杯破雾斩击', 'avl_chivalry', '在迷雾森林与石阵遭遇伏击时以凌厉剑术劈开暗影魔物护送圣杯', 'Lv.3 远征战斗与护送检定 +2', 'Lv.5 单骑击退莫德雷德黑甲先锋队'],
+        ['avl-sk-guard-merlin', '誓约盾墙截杀', 'avl_chivalry', '在终局刺客暴起亮匕的电光火石间横剑格挡，守护关键盟友', 'Lv.3 防卫与反制偷袭检定获得【优势】', 'Lv.5 绝境格挡必杀暗刃并当场擒获红方刺客'],
+        ['avl-sk-oath-rally', '亚瑟王旗鼓舞', 'avl_chivalry', '高举金龙战旗振奋受挫士气，清除队友动摇与恐慌状态', 'Lv.3 每次休整为全队额外恢复 20 点誓约信念', 'Lv.5 逆风 0:2 绝境下连扳三征点燃奇迹'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('avl-id-percival', 'identity', '圣杯守护骑士·派西维尔', 'epic', '能模糊望见梅林与莫甘娜双影，肩负辨伪护师之重任', {
+          passiveTrait: '圣杯洞察与辨伪检定 +2',
+          bonusSkill: 'avl-sk-morgana-split',
+          bonusCurrency: 40,
+        }),
+        cardDef('avl-id-lancelot', 'identity', '圆桌第一剑客', 'rare', '剑术无双、威望卓著，却也最容易成为莫甘娜挑拨离间的靶子', {
+          passiveTrait: '骑士剑武与圆桌统御 +2',
+          bonusSkill: 'avl-sk-quest-blade',
+        }),
+        cardDef('avl-id-envoy', 'identity', '湖中仙女执印使者', 'rare', '手握一次神圣鉴阵之权，在迷雾最深处撬开真相缝隙', {
+          passiveTrait: '宫廷辨伪与票型推演 +2',
+          bonusSkill: 'avl-sk-lady-lake',
+        }),
+      ],
+      ability: [
+        cardDef('avl-ab-excalibur', 'ability', '石中圣剑金辉映照', 'epic', '正义誓言震慑邪影，本次公投或决战检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('avl-ab-lady-blessing', 'ability', '湖中仙女暗流指引', 'rare', '穿透莫甘娜幻雾，本次验真或推理检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('avl-ab-veto-edict', 'ability', '亮出王座紧急否决诏', 'common', '强行重审可疑车队名单，使本次交涉或阻截 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('avl-it-grail-shard', 'item', '散发温热微光的圣杯银片', 'legendary', '在秘密出征中可自动庇护一次车队免受单张破坏卡彻底击溃'),
+        cardDef('avl-it-seal', 'item', '圆桌首席队长纯金徽戒', 'rare', '佩戴后发起组队提案自带威严，减少一名摇摆骑士的反对倾向'),
+        cardDef('avl-it-morgana-veil', 'item', '莫甘娜遗落的紫雾面纱', 'cursed', '可窥探一名骑士暗投底牌，但立即损耗 15 点誓约信念'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'mystery-box',
+      pacingSpeed: 4,
+      difficultyTier: 'hardcore',
+      chaosLevel: 55,
+      partyEcology: 'faction-pvp',
+      resurrectionLaw: 'realistic-no-resurrection',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        avalonSecretRoles: { enabled: true },
+        catanResourceWar: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 40,
+        jealousyTension: 35,
+        partyAutonomy: 85,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '亚瑟王阿瓦隆圆桌秘战专场 · 秘密出征暗投破坏 × 卡美洛版图争锋',
+        powerTier: '蓝方正义圆桌（梅林/派西维尔/忠臣骑士）vs 红方暗影议会（莫甘娜/莫德雷德/刺客）',
+        coreRules: '默认开启【🛡 阿瓦隆秘密出征】与【🏰 卡坦版图资源】双模块（均可随时热开关！）。五轮圣杯任务先胜三轮者占优，但蓝方三胜后仍需防范红方刺客的终局「刺杀梅林」反杀；严禁机械强制每拍掷骰，让圆桌辩论、私下试探与任务暗投张力自然爆发！',
+        factionsText: '卡美洛蓝方圆桌正义骑士团、莫甘娜与莫德雷德领导的红方潜伏爪牙、中立观望的边疆领主。',
+        worldCrisisLevel: 80,
+        customNotes: '史诗中世纪骑士质感叠加极致烧脑的圆桌公投博弈，每一张赞成/反对牌都是心理暗战！',
+      },
+      boss: {
+        enabled: true,
+        name: '暗影篡位者 · 莫德雷德与红方刺客议会',
+        title: '潜伏于卡美洛圆桌阴影中的圣杯破坏主谋',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.3,
+        doomClock: { label: '圣杯五征与刺客暗影倒计时', value: 1, max: 5, note: '五场远征中红方破坏三场或终局刺杀梅林成功时卡美洛将陷落暗影' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '卡美洛圣杯碎裂于迷雾荒原，亚瑟王召集圆桌骑士开启五次秘密远征。然而莫甘娜的幻影与莫德雷德的刺客已混入圆桌之列——每一次队长提名、每一次赞反公投、每一张匿名投下的成败秘牌，都决定着卡美洛迎来圣杯荣光还是坠入无尽长夜！',
+      centralConflict: '在不能暴露梅林真身的前提下组建零红方铁板蓝车连下三城，同时识破假导师陷阱并粉碎刺客终局反杀。',
+      routeBranches: [
+        routeDef('route-clean-blue', '铁板蓝车·三连胜荣光线', '通过票型洞察精准排除全部红方爪牙，以三战全胜之势带回圣杯'),
+        routeDef('route-shield-merlin', '隐影护师·反诱刺客线', '巧设假梅林烟幕诱使刺客终局出手落空，守护真正预言者笑到最后'),
+        routeDef('route-border-war', '边疆卡坦·领地合纵线', '联结边疆城堡与矿脉资源孤立红方补给，以版图优势压垮暗影议会'),
+        routeDef('route-knight-oath', '双剑誓约·迷雾破局线', '与圆桌挚友缔结毫无保留的骑士誓言，在猜忌风暴中杀出血路'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '圣杯重辉：梅林无恙与阿瓦隆黄金时代', '蓝方三征凯旋且终局成功粉碎红方刺客对梅林的狙杀', '圣杯金光照彻卡美洛尖塔，莫甘娜幻雾散尽，圆桌十二席响起响彻云霄的胜利剑鸣。', 15),
+        endingDef('heroic', '王道结局', '誓约胜利之剑：迷雾荒原的铁血凯旋', '正面对决击溃暗影骑士团并守住三场核心远征', '虽然刺客临逃前留下了惊险刀痕，但卡美洛的旗帜稳稳插在了圣杯高地。', 25),
+        endingDef('bittersweet', '代价结局', '染血圣杯：以身替师挡刃的黎明', '远征三胜但在最后刺杀一刻有人挺身替梅林挡下致命暗刃', '圣杯回到了卡美洛大厅，而圆桌旁永远为那位沉默微笑的骑士保留了一席空位。', 15),
+        endingDef('twist', '颠覆结局', '阿瓦隆新王：重塑圆桌铁律的暗棋宗师', '借红蓝双方互相制衡之机掌握湖中仙女秘印与边疆领地大权', '旧日的派系纷争画上句点，所有骑士单膝跪地向真正洞悉人心的新领袖宣誓效忠。', 10),
+        endingDef('bond', '羁绊结局', '湖畔白蔷薇：卸甲共归阿瓦隆仙岛', '与核心骑士同伴互证赤诚并携手走过五场血战', '告别宫廷权谋与猜忌投票，你们乘小舟划过晨雾湖面驶向宁静的苹果仙岛。', 20),
+        endingDef('doom', '坏结局', '红方暗投翻盘：刺客短匕与暗影王座', '三场任务遭破坏或真梅林终局遭刺客一剑毙命', '卡美洛大殿的圆桌裂作两半，猩红暗雾吞没了熄灭的圣杯火焰。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '加拉哈德·温莎',
+    role: '新晋圆桌圣杯执旗骑士',
+    school: '卡美洛白银骑士团',
+    path: '票型推理 / 誓约长剑',
+    realm: '第一征出征候补',
+    quote: '口头的誓言谁都会念，唯独匿名落入圣杯匣的那张成败牌不会说谎。',
+    note: '身披蔚蓝金纹战袍的年轻圆桌骑士，正端坐于卡美洛石桌旁审视第一轮出征候选名单。',
+    skills: ['圆桌推演', '誓约剑术', '辨伪洞察'],
+    abilities: [
+      { id: 'ab-avl-vote', name: '票型敏锐', desc: '迅速记住每位骑士在公开举牌时的微妙犹豫' },
+      { id: 'ab-avl-blade', name: '圆桌拔剑', desc: '远征遇袭时第一时间结阵保护同行战友' },
+    ],
+    items: ['白银圆桌投票盾牌', '卡美洛骑士誓约长剑', '阿瓦隆五征羊皮图'],
+    initialSkillLevels: { 'avl-sk-vote-matrix': 1, 'avl-sk-squad-pick': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '薇薇安女爵',
+      publicRole: '卡美洛湖畔宫廷星象女官',
+      school: '阿瓦隆星塔',
+      path: '星象指引 · 隐晦提点',
+      faction: 'ally',
+      quote: '第一征只需两人出发……骑士阁下，若你仔细听方才议事的弦外之音，应该明白哪位阁下绝不可放入车队。',
+      note: '眼眸如湖水深邃的蓝袍女官，说话总带着三分克制与七分深意，似乎看透了圆桌上某些人的阴暗念头。',
+      skills: ['星象微言', '局势点拨', '宫廷礼仪'],
+      items: ['蓝宝石星象仪', '湖畔白纱手帕'],
+      vitals: [
+        vital('hp', '骑士生命', 82, 82, '', true),
+        vital('grail_honor', '圣杯声望', 72, 100, ''),
+        vital('oath_spirit', '誓约信念', 92, 100, ''),
+      ],
+      affinity: 24,
+      trust: 20,
+      stage: '初识',
+      attitudeHint: '态度：暗中提点却刻意保持距离，似乎唯恐被红方刺客盯上',
+      assistBonus: 1,
+      memories: ['在圆桌入座前悄悄用手指轻点了两下第一征出征地图的北路'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '每当格温妮薇儿或黑衣骑士发言时，她握着羽毛笔的指节都会微不可察地绷紧。',
+          truth: '她正是蓝方灵魂人物「真梅林」的化身，知晓潜伏红方的踪迹，却绝不能当众明牌以免在胜利后遭刺客反杀！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '高文爵士',
+      publicRole: '正午烈阳骑士团先锋队长',
+      school: '卡美洛重骑营',
+      path: '铁血先锋 · 豪迈直言',
+      faction: 'neutral-recruitable',
+      quote: '第一征算我一个！我高文行得正坐得端，谁要是反对我进队，咱们演武场剑上见真章！',
+      note: '披着金狮重铠、性情炽烈直爽的先锋骑士，极度厌恶拐弯抹角的阴谋，但也容易被狡猾的红方利用当枪使。',
+      skills: ['重剑突击', '正午气势', '骑士冲锋'],
+      items: ['金狮大剑', '战马号角'],
+      vitals: [
+        vital('hp', '骑士生命', 112, 112, '', true),
+        vital('grail_honor', '圣杯声望', 75, 100, ''),
+        vital('oath_spirit', '誓约信念', 88, 100, ''),
+      ],
+      affinity: 22,
+      trust: 18,
+      stage: '初识',
+      attitudeHint: '态度：豪爽好战，只要你敢信任他进队便会豁命相护',
+      assistBonus: 1,
+      memories: ['入厅时拍了拍你的肩铠夸你剑眉英气'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '他腰间挂着一枚曾属于敌对边疆伯爵的旧家徽，因此一直极力想立首功自证清白。',
+          truth: '他是百分之百赤诚的蓝方忠臣骑士，因家族曾有旧怨而格外惧怕被人怀疑，若遭无端排挤可能赌气投反对票搅乱节奏。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '伊索尔德夫人',
+      publicRole: '自称受湖中仙女托梦的紫袍神秘女导师',
+      school: '迷雾森林古堡',
+      path: '幻雾魅惑 · 暗投破坏',
+      faction: 'undercover-traitor',
+      quote: '温莎骑士，薇薇安女官的星象早已蒙尘……请相信我，让我与高文爵士一同领军第一征，我定为你带回圣杯线索。',
+      note: '佩着紫晶吊坠、嗓音极具蛊惑力的神秘女贵族，竟与薇薇安女爵同时释放着“我知晓内情”的信号！',
+      skills: ['幻雾假象', '优雅挑拨', '暗投破坏'],
+      items: ['紫晶月影吊坠', '丝绒赞成牌'],
+      vitals: [
+        vital('hp', '骑士生命', 88, 88, '', true),
+        vital('grail_honor', '圣杯声望', 78, 100, ''),
+        vital('oath_spirit', '誓约信念', 86, 100, ''),
+      ],
+      affinity: 20,
+      trust: 14,
+      stage: '初识',
+      attitudeHint: '态度：言辞恳切甚至主动模仿梅林的指引口吻，真假难辨',
+      assistBonus: 1,
+      memories: ['主动向你递出一枚刻有湖畔水纹的紫晶平安符'],
+      secrets: [
+        {
+          category: 'allegiance',
+          hint: '她袖口丝绒衬里缝着一枚背面刻有黑蛇徽记的「破坏」暗投木牌。',
+          truth: '她是红方首席诡诈女巫「莫甘娜」，专职冒充梅林迷惑派西维尔与圆桌骑士，混进圣杯车队投下致命破坏牌！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '双影导师之谜：薇薇安 vs 伊索尔德',
+      detail: '圆桌上同时有两位女官暗示自己拥有神秘预知视野——按阿瓦隆铁律，其中一人必为真梅林，另一人极可能是伪装的莫甘娜！',
+      status: '关键疑云',
+      foundAt: '卡美洛圆桌大殿',
+    },
+  ],
+  openingScene: {
+    id: 'avl-act1-opening',
+    act: '第一征 · 圆桌发车',
+    title: '迷雾森林二人车队的首次举牌公投',
+    state: '进行中',
+    summary: '卡美洛大殿石门紧闭，圆桌中央的圣杯沙盘已点亮第一征「迷雾祭坛」（需选派 2 人出征）。高文爵士拍案请缨，而薇薇安女爵与伊索尔德夫人却各自向你投来截然相反的眼神暗示！',
+    goal: '作为首轮轮值提名见证者，辨析双影导师真伪、敲定第一征二人名单并决定如何投出你的赞成/反对盾牌。',
+    context: [
+      '【GM 场面】高耸的彩绘玻璃窗将冷冽晨光洒在卡美洛巨型圆桌上。亚瑟王座前方的青铜圣杯沙盘亮起五盏幽蓝魂灯——第一征「迷雾祭坛」只需两名骑士踏入迷雾并各自匿名投入一枚「成功」或「破坏」秘牌。只要出现哪怕一张暗红破坏牌，第一征便宣告沦陷！',
+      '【高文爵士 · 哐当拔出半截金狮大剑插在地图边缘，朗声请战】「温莎老弟，第一征就咱俩搭档！我走前锋劈开迷雾魔狼，你拿圣杯遗片，咱们干脆利落先给卡美洛拿个开门红！」',
+      '【伊索尔德夫人 · 轻抚紫晶吊坠，用近乎只有你听得见的温柔语调提议】「高文爵士虽勇，却容易中了红方暗算呢……温莎骑士，若你信得过湖畔的指引，不如由你与我同行第一征？薇薇安女官今日神色闪烁，可千万别轻易放她进队哦。」',
+      '【薇薇安女爵 · 并未急于自荐，只是平静地将羽毛笔搁在圆桌边缘，目光清澈而克制地掠过你】「我并不争第一征席位。只是提醒队长一句——真正守护圣杯的人，从不会急着在第一轮就把手伸进圣杯匣里。」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '薇薇安女爵',
+        mood: '克制提醒',
+        action: '垂眸整理星象羊皮卷，看似漠不关心实则牢牢注视着你是否识破了伊索尔德的急切',
+        line: '「谁在急着挤进二人小队，谁就最有可能藏着不想让人看见的红牌。」',
+        relationHint: '以真梅林式的克制点拨试探你的领悟力',
+      },
+      {
+        actorId: 'ally-2',
+        name: '高文爵士',
+        mood: '昂扬坦荡',
+        action: '举起白银赞成盾牌拍得胸甲叮当作响，豪迈冲你眨眼',
+        line: '「管她们俩打什么哑谜，有我在，第一征绝不会出岔子！」',
+        relationHint: '毫不掩饰的热血与坦荡，值得重点考察',
+      },
+      {
+        actorId: 'ally-3',
+        name: '伊索尔德夫人',
+        mood: '柔媚试探',
+        action: '将一枚精致的紫晶护身符推到你手边，笑意盈盈等待你的提名',
+        line: '「只要你带我进第一征，我会用行动证明谁才是你最值得信赖的导师。」',
+        relationHint: '急切争取第一征车位，暗藏莫甘娜博弈陷阱',
+      },
+    ],
+    choices: [
+      '与高文爵士搭档发车第一征：采纳薇薇安隐晦的克制点拨，将伊索尔德排除在外并观察全桌谁投反对票（圆桌统御/精准点将）',
+      '暗中对伊索尔德夫人发起宫廷辨伪验真：借查验紫晶护身符近距离捕捉她袖口红牌痕迹与微表情破绽（圣杯洞察/技能验真）',
+      '故意提名「自己 + 伊索尔德」却暗中号召圆桌否决黑车：借全桌举牌赞反矩阵反向钓出谁在盲目力挺她（票型矩阵推演）',
+      '暂缓发车先调配边疆卡坦领地补给：借机与薇薇安低声核对星象暗号并巩固自身骑士威望（卡美洛合纵/双影甄别）',
+    ],
+    choiceContexts: [
+      '最清爽的蓝方铁板开门红路线，大概率干净拿下第一征同时赢得高文爵士与薇薇安双重好感。',
+      '侦探派高阶打法，直接撕开莫甘娜伪装层并拿到实质铁证，为后续全桌归票奠基。',
+      '顶级阿瓦隆心理钓鱼局，一轮假提名就能把隐藏的红方同伙票型全部暴露在阳光下！',
+      '结合卡坦版图资源的稳健运营线，既积累装备补给又悄悄认准真梅林。',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_24_SANGUO_STRATAGEM = {
+  id: 'sanguo-stratagem',
+  index: 25,
+  genreTag: '三国杀专场',
+  genreCategory: 'sanguosha-tactics',
+  icon: '⚔️',
+  accentColor: '#b91c1c',
+  badge: '主忠反内 · 锦囊决斗',
+  title: '【三国杀专场】《赤壁暗潮：主忠反内锦囊局》',
+  subtitle: '江东大营身份博弈与手牌锦囊对决 · 武勇斩将/锦囊妙计/纵横辨忠/统兵定军 · 杀闪桃酒无懈借刀',
+  episode: '第一回 · 铜雀风起与三江夜宴',
+  edition: '赤壁主忠反内锦囊规则 v2.2',
+  tagline: '建安十三年冬，长江北岸火光连天，南岸中军大帐却暗流汹涌。主公坐镇虎帐，座下猛将谋士各怀鬼胎——谁是赴汤蹈火的忠臣，谁是伺机弑主的反贼，谁又是在两强相争中笑到最后的大内奸？拍出你的【杀】【无懈可击】与【借刀杀人】吧！',
+  worldFramework: {
+    worldId: 'sanguo-stratagem',
+    worldTitle: '赤壁暗潮：主忠反内锦囊局',
+    genreTag: '三国杀专场',
+    attributesSchema: [
+      attr('sgk_martial', '武勇斩将', 14, '阵前拼杀、酒杀爆破、铁索连环与绝境决斗的猛将战力'),
+      attr('sgk_scheme', '锦囊妙计', 14, '妙用无中生有、顺手牵羊、过河拆桥、借刀杀人与无懈可击的谋略'),
+      attr('sgk_judge', '纵横辨忠', 13, '从一记南蛮入侵、一张桃救或一次借刀试探中识破主忠反内身份的眼力'),
+      attr('sgk_command', '统兵定军', 12, '调配长江水寨粮草、连横州郡版图与稳住中军虎符军心的统帅气度'),
+    ],
+    vitalsSchema: [
+      vital('hp', '武将体力', 100, 100, '武将勾玉体魄；濒死之际唯有一枚【桃】或【酒】方能鬼门关前抢命归阵', true),
+      vital('hand_qi', '锦囊手牌气', 80, 100, '蓄势摸牌与连续打出锦囊组合技的运筹精力储备'),
+      vital('morale', '军心虎符', 75, 100, '代表你在中军大帐的威望与州郡水师支援度'),
+    ],
+    economyPreset: {
+      currencyName: '江东军饷银',
+      currencySymbol: '两',
+      startingBalance: 240,
+      tokenName: '赤壁锦囊签',
+      startingTokens: 3,
+      shopName: '柴桑水寨 · 军需锦囊与神兵暗库',
+      shopItems: [
+        shopItem('sgk-peach-elixir', '【桃】建安百草回春桃囊', 'consumable', 'common', 36, '危急关头自救或救回濒死盟友并暴露诚意，立即恢复 35 点武将体力'),
+        shopItem('sgk-liquor-flask', '【酒】江东烈火青梅酒壶', 'consumable', 'common', 42, '饮后下一击武勇斩将检定伤害翻倍且总值 +2，亦可于濒死自救'),
+        shopItem('sgk-wuxie-scroll', '【无懈可击】卧龙锦囊破局卷', 'consumable', 'rare', 68, '抵消敌方一次致命锦囊暗算、乐不思蜀或借刀陷害，并恢复 20 点锦囊手牌气'),
+        shopItem('sgk-crossbow', '诸葛连弩（连发机括神兵）', 'equipment', 'epic', 145, '一回合内势如破竹连续出杀压制，武勇斩将与决斗检定 +3', {
+          equipSlot: 'weapon',
+          rollBonus: 3,
+          targetSkills: ['sgk-sk-wine-slash', 'sgk-sk-duel-blade'],
+        }),
+        shopItem('sgk-bagua-armor', '八卦阵羽衣战甲', 'equipment', 'epic', 135, '遇袭自动判红化险为夷，闪避护体与防暗箭检定 +3', {
+          equipSlot: 'armor',
+          rollBonus: 3,
+          targetSkills: ['sgk-sk-eight-trigrams'],
+        }),
+        shopItem('sgk-jueding-mirror', '水镜先生辨忠铜鉴', 'equipment', 'rare', 110, '识破将领酒宴间的违心奉承与藏匿密诏，技能验真与纵横辨忠检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['sgk-sk-read-faction', 'sgk-sk-peach-test'],
+          canVerifySheet: true,
+        }),
+        shopItem('sgk-book-artwar', '《江东三十六锦囊联击兵法》', 'skillbook', 'rare', 78, '融汇顺手牵羊、铁索连环与借刀杀人连招，研读后 +1 技能点', {
+          targetSkills: ['sgk-sk-chain-fire'],
+        }),
+        shopItem('sgk-book-identity', '《主忠反内听风辨位心诀》', 'skillbook', 'rare', 75, '三言两语试探座下众将立场真伪，使用后 +1 技能点', {
+          targetSkills: ['sgk-sk-read-faction'],
+        }),
+        shopItem('sgk-pack-brocade', '赤壁江风漂来的密蜡锦囊匣', 'mystery_pack', 'epic', 95, '启封随机获得三国名将神兵卡、绝世锦囊卡或珍稀身份令'),
+        shopItem('sgk-tribute-horse', '的卢绝影赤兔战马令', 'consumable', 'rare', 65, '强化疆场进退距离优势，令突围、追击或借刀调兵检定额外 +2'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('sgk-blade', '猛将杀伐与决斗', '⚔️', [
+        ['sgk-sk-wine-slash', '烈酒雷杀破阵', 'sgk_martial', '仰饮烈酒蓄势挥出势不可挡的雷霆一斩，撕开敌将防线', 'Lv.3 攻击与斩将检定 +2 且无视轻甲格挡', 'Lv.5 暴击触发连锁震慑令敌军阵脚大乱'],
+        ['sgk-sk-duel-blade', '辕门死斗亮刃', 'sgk_martial', '向可疑反贼发起一对一【决斗】，拼尽杀意迫其交出全部保命手牌', 'Lv.3 决斗与正面对抗获得【优势】', 'Lv.5 胜出直接缴获对方随身神兵或密信'],
+        ['sgk-sk-eight-trigrams', '八卦灵动化闪', 'sgk_martial', '步踏奇门卸开暗箭与万箭齐发，反手蓄势反打', 'Lv.3 闪避与防卫检定 +2', 'Lv.5 化解致命偷袭的同时反手摸取战术先机'],
+      ]),
+      skillCat('sgk-tactics', '锦囊连击与控场', '📜', [
+        ['sgk-sk-chain-fire', '铁索连环火攻', 'sgk_scheme', '暗布铁索牵连敌方主副将，一簇江风火箭连营焚天', 'Lv.3 群体谋略与环境破局检定 +2', 'Lv.5 一举重创多名敌对目标并锁定赤壁胜势'],
+        ['sgk-sk-borrow-knife', '借刀杀人驱虎', 'sgk_scheme', '巧设言辞挑动两股暗流互相试探亮刃，坐收渔翁之利', 'Lv.3 离间与锦囊对抗检定 +2', 'Lv.5 迫使伪装反贼与潜伏内奸提前自相残杀'],
+        ['sgk-sk-counter-wuxie', '无懈可击反制', 'sgk_scheme', '在对手得意打出致命锦囊的刹那冷笑亮出反制底牌', 'Lv.3 识破并打断阴谋检定获得【优势】', 'Lv.5 反客为主夺取对方锦囊效果化为己用'],
+      ]),
+      skillCat('sgk-loyalty', '辨忠识奸与密探', '👁️', [
+        ['sgk-sk-read-faction', '席间辨忠察反', 'sgk_judge', '观其出牌对象、眼神落点与救人取舍，精准定性忠臣、反贼与内奸', 'Lv.3 技能验真检定 +2 并揭示目标阵营破绽', 'Lv.5 识破高阶内奸装忠养肥的深层伪装'],
+        ['sgk-sk-peach-test', '一桃试心验真', 'sgk_judge', '于危局递出半枚救命桃或密诏试探，观对方真实反应与藏匿私物', 'Lv.3 试探与测谎检定 +2', 'Lv.5 直接逼出对方袖中藏匿的曹营密函或反贼腰牌'],
+        ['sgk-sk-intercept-letter', '江面截获密诏', 'sgk_judge', '派亲兵潜入芦苇荡截获夜渡江心的竹筒密信，掌握敌方全盘部署', 'Lv.3 搜证与线索检定必得额外关键情报', 'Lv.5 反向伪造假军令将反贼引入水寨伏击圈'],
+      ]),
+      skillCat('sgk-state', '州郡版图与虎符', '🏯', [
+        ['sgk-sk-water-camp', '长江水寨布防', 'sgk_command', '统筹柴桑、夏口与江陵水师防线，掌控粮道与卡坦版图命脉', 'Lv.3 据点防守与资源调度检定 +2', 'Lv.5 战前自动收获双倍江东军饷银与粮草支援'],
+        ['sgk-sk-tiger-edict', '虎符号令三军', 'sgk_command', '亮出中军虎符压制大帐喧哗，令中立降将归心效命', 'Lv.3 统兵与招降检定 +2', 'Lv.5 危急关头召唤亲卫铁骑护驾扭转乾坤'],
+        ['sgk-sk-feast-bond', '煮酒论英雄结义', 'sgk_command', '于篝火江畔推杯换盏化解猜忌，大幅提升真忠臣战友的援护默契', 'Lv.3 休整时全队好感与信赖额外提升', 'Lv.5 缔结生死同盟共赴赤壁终局决战'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('sgk-id-strategist', 'identity', '羽扇纶巾江左大都督', 'epic', '谈笑间樯橹灰飞烟灭，锦囊与辨忠双绝', {
+          passiveTrait: '锦囊妙计与纵横辨忠 +2',
+          bonusSkill: 'sgk-sk-chain-fire',
+          bonusCurrency: 50,
+        }),
+        cardDef('sgk-id-vanguard', 'identity', '白袍银枪中军护主大将', 'rare', '一身是胆七进七出，专护虎帐安危', {
+          passiveTrait: '武勇斩将与八卦闪避 +2',
+          bonusSkill: 'sgk-sk-wine-slash',
+        }),
+        cardDef('sgk-id-envoy', 'identity', '舌战群儒江东辩士', 'rare', '凭三寸不烂之舌纵横荆吴，一语定忠奸', {
+          passiveTrait: '辨忠察反与虎符统兵 +2',
+          bonusSkill: 'sgk-sk-read-faction',
+        }),
+      ],
+      ability: [
+        cardDef('sgk-ab-wuxie', 'ability', '拍出【无懈可击】金锦囊', 'epic', '化险为夷反客为主，本次对抗或验真检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('sgk-ab-wine-kill', 'ability', '【酒】+【火杀】铁索连环', 'rare', '江风助威气势如虹，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('sgk-ab-snatch', 'ability', '【顺手牵羊】探囊取物', 'common', '悄然摸走对手关键底牌，使本次交涉或查物 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('sgk-it-jade-seal', 'item', '半块江东水师调兵虎符', 'legendary', '危急时刻可紧急调动江心战船铁骑封锁大营扭转胜负'),
+        cardDef('sgk-it-fan', 'item', '藏有火攻风向图的白羽折扇', 'rare', '推演东南风起时辰，火攻与谋略破局时自带天时奇效'),
+        cardDef('sgk-it-poison-cup', 'item', '曹营暗使送来的鸩酒金樽', 'cursed', '可借此设局试出内奸真身，但自身承担 15 点武将体力暗伤风险'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'open-sandbox',
+      pacingSpeed: 3,
+      difficultyTier: 'balanced',
+      chaosLevel: 55,
+      partyEcology: 'fog-recruitment',
+      resurrectionLaw: 'realistic-no-resurrection',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        sanguoshaCombat: { enabled: true },
+        catanResourceWar: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 45,
+        jealousyTension: 35,
+        partyAutonomy: 85,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '三国赤壁主忠反内锦囊局专场 · 杀闪桃酒锦囊决斗 × 长江水寨版图博弈',
+        powerTier: '汉末三国名将谋士（主公/忠臣/反贼/内奸身份暗战 + 锦囊手牌机制）',
+        coreRules: '默认开启【⚔ 三国杀锦囊决斗】与【🏰 州郡版图资源】双模块（均可随时热开关！）。每一次出牌、救桃、决斗与借刀都暗藏身份立场试探，既可护主清君侧，亦可反间破反贼、防内奸坐山观虎斗！',
+        factionsText: '江东中军虎帐（主公与忠臣）、北岸渗透的曹魏反贼刺客网、蓄谋独揽江左大权的大内奸。',
+        worldCrisisLevel: 76,
+        customNotes: '金戈铁马、煮酒暗战与锦囊反转交织，台词朗朗上口充满三国演义豪情与智斗张力！',
+      },
+      boss: {
+        enabled: true,
+        name: '江左无面谋主 · 潜伏大内奸',
+        title: '左手借反贼削弱主公、右手借主公诛杀反贼的终极野心家',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.3,
+        doomClock: { label: '赤壁东南风起与大营叛乱倒计时', value: 1, max: 7, note: '满格时北军铁索水师压境，大营内变将一触即发' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '赤壁决战前夜，江东三江口中军大帐突现一封盖着主公失窃玉印的伪造投降密书！大帐之中猛将谋士各执一词——有愿以身挡刀的赤诚忠臣，有暗藏火油的反贼刺客，更有一位笑看双方拼死消耗的大内奸！你必须在东南风起前辨明忠奸、稳住长江水寨，打赢这场决定天下三分走向的锦囊生死局！',
+      centralConflict: '在反贼步步紧逼与内奸装忠挑拨的夹缝里辨明每一张底牌，联手真忠臣剪除叛逆并点燃赤壁焚江烈焰。',
+      routeBranches: [
+        routeDef('route-loyal-fire', '火烧赤壁·忠臣护主线', '揪出大营反贼与内奸，借东南东风铁索连环火破八十万北军'),
+        routeDef('route-counter-spy', '将计就计·连环反间线', '故意放走假密信引出幕后大内奸，借刀杀人一网打尽'),
+        routeDef('route-jingzhou-map', '荆吴合纵·版图控江线', '稳控夏口、柴桑与江陵粮道水寨，以压倒性军资威慑群雄'),
+        routeDef('route-heroes-wine', '江畔煮酒·知己同行线', '以赤诚胆识感化摇摆名将与红颜谋士，结成万世佳话的铁血同盟'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '东风破浪：忠奸尽明与火耀赤壁', '精准识破反贼与内奸双重伪装，在赤壁之战大获全胜定鼎三分', '三江口火龙冲霄，你与忠心袍泽立于楼船船头举酒同饮，乱世风云自此改写。', 15),
+        endingDef('heroic', '王道结局', '虎帐凯歌：斩将夺旗的江东柱石', '凭铁血武勇与锦囊奇谋连斩叛将，稳稳护住中军帅旗', '大帐内外甲士齐呼万岁，你的名字与赤壁烈火一同载入青史。', 25),
+        endingDef('bittersweet', '代价结局', '残阳江水：独饮残桃的孤胆忠魂', '保住了江东基业与主公，但多位并肩战友已长眠于三江烟波', '战火平息后的长江格外寂静，你将最后半壶青梅酒缓缓洒向滚滚东逝水。', 15),
+        endingDef('twist', '颠覆结局', '江左新主：执掌虎符的乱世枭雄', '借主反内三方混战之势反手接管水师兵权与荆吴版图', '旧日帅旗落地，你手握完整虎符遥望中原，成了逐鹿天下最不容小觑的新霸主。', 10),
+        endingDef('bond', '羁绊结局', '扁舟泛月：功成身退的赤壁红颜约', '与核心知己历经生死锦囊局后并肩辞官归隐江南烟雨', '江上清风徐来，琴剑相伴，乱世王侯富贵终究抵不过身畔这一双笑眼。', 20),
+        endingDef('doom', '坏结局', '内奸笑收残局：火海焚尽的中军孤帐', '误杀忠臣导致大营空虚，被潜伏内奸与反贼联手偷袭得手', '帅旗轰然倾倒在寒冬江风里，长江北岸响起了吞并江南的战鼓声。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '陆云深',
+    role: '三江口中军赞画校尉',
+    school: '江东都督府幕僚',
+    path: '锦囊妙计 / 佩剑防身',
+    realm: '赤壁帐前参军',
+    quote: '一张【无懈可击】留给暗箭，一枚【桃】留给袍泽——至于谁是忠谁是奸，三巡酒过便见分晓。',
+    note: '青衫外罩轻鳞软甲的年轻参军，袖中藏着三道未拆封的空白锦囊与一柄防身吴钩剑。',
+    skills: ['锦囊连击', '席间辨忠', '吴钩自卫'],
+    abilities: [
+      { id: 'ab-sgk-wuxie', name: '袖中无懈', desc: '看穿对手言语陷阱或突施冷箭时抢先反制' },
+      { id: 'ab-sgk-judge', name: '观色辨位', desc: '从席间举杯与出言护短中推演众将立场' },
+    ],
+    items: ['江东吴钩佩剑', '锦囊【无懈可击】×1', '柴桑水寨布防简图'],
+    initialSkillLevels: { 'sgk-sk-read-faction': 1, 'sgk-sk-counter-wuxie': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '孙尚香（枭姬剑侍·林昭）',
+      publicRole: '中军帐外佩弓巡营的飒爽女都尉',
+      school: '江东弓腰姬亲卫营',
+      path: '烈弓连发 · 护主忠锋',
+      faction: 'ally',
+      quote: '哼，文官们吵得我耳朵疼！谁要是真敢对虎帐动歪心思，先问问我手里这把雕花宝弓答不答应！',
+      note: '束高马尾、身披绯红轻铠的英气女将，性情直爽利落，关键时刻永远第一个横弓挡在要害之前。',
+      skills: ['烈弓疾射', '结姻回血', '铁甲巡营'],
+      items: ['江东雕花宝弓', '回春【桃】×1'],
+      vitals: [
+        vital('hp', '武将体力', 96, 96, '', true),
+        vital('hand_qi', '锦囊手牌气', 75, 100, ''),
+        vital('morale', '军心虎符', 82, 100, ''),
+      ],
+      affinity: 30,
+      trust: 34,
+      stage: '熟稔',
+      attitudeHint: '态度：飒爽护短的铁血战友，最欣赏有胆有谋不耍阴招的真豪杰',
+      assistBonus: 2,
+      memories: ['前日江面巡逻时与你默契配合射落了一只北岸探子信鸽'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '她箭囊最底层藏着一枚只有主公亲信忠臣才配拥有的「玄铁护驾金牌」。',
+          truth: '她是绝对赤诚的「护主忠臣」，奉密旨暗中护卫中军帅印，正在考察你是否也是可托付后背的忠臣同袍。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '甘宁部旧将·周泰明',
+      publicRole: '满身刀疤、寡言冷峻的水师锦帆副将',
+      school: '长江锦帆水军',
+      path: '破船斩将 · 孤勇暗流',
+      faction: 'neutral-recruitable',
+      quote: '伪造降书？呵……我只认谁能带水师弟兄打赢北军。若是连自己大帐里的耗子都抓不出来，不如早散伙！',
+      note: '披着黑玄斗篷、腰佩百战环首刀的冷面水将，战力极悍却对文官体系充满戒心。',
+      skills: ['夜袭截营', '血战不屈', '环首烈斩'],
+      items: ['百战环首刀', '水师火油信号筒'],
+      vitals: [
+        vital('hp', '武将体力', 114, 114, '', true),
+        vital('hand_qi', '锦囊手牌气', 62, 100, ''),
+        vital('morale', '军心虎符', 70, 100, ''),
+      ],
+      affinity: 16,
+      trust: 18,
+      stage: '初识',
+      attitudeHint: '态度：桀骜不驯，既可能被拉拢成斩将先锋，也可能因遭陷害而反目',
+      assistBonus: 1,
+      memories: ['方才在帐外因被盘查佩刀而冷脸与督察发生了口角'],
+      secrets: [
+        {
+          category: 'past',
+          hint: '他怀中藏着一封尚未回复的北岸旧友劝降竹简，封蜡却至今原封未拆。',
+          truth: '北岸反贼试图高官厚禄策反他做内应，他内心鄙夷却尚未表态——只要你以胆识与信任待他，他会亲手撕毁竹简成为最强铁血盟友！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '顾玄机',
+      publicRole: '温润如玉、长袖善舞的江左名士幕僚',
+      school: '吴郡世家清流',
+      path: '笑面借刀 · 深度潜伏',
+      faction: 'undercover-traitor',
+      quote: '陆参军莫急，伪造密书之事定是武将粗心落入奸计——依在下看，不妨先收了周副将的兵权以安军心？',
+      note: '手持玉骨折扇、风度翩翩的名士谋士，句句看似为主公大局着想，实则每一步都在不动声色地挑起忠臣内耗。',
+      skills: ['巧言离间', '暗度陈仓', '借刀除患'],
+      items: ['白玉折扇', '世家密笺匣'],
+      vitals: [
+        vital('hp', '武将体力', 84, 84, '', true),
+        vital('hand_qi', '锦囊手牌气', 94, 100, ''),
+        vital('morale', '军心虎符', 85, 100, ''),
+      ],
+      affinity: 20,
+      trust: 14,
+      stage: '初识',
+      attitudeHint: '态度：笑语如春风，极力鼓动你借刀打压武将派系',
+      assistBonus: 1,
+      memories: ['在案发后第一个优雅地递上了查抄武将大营的建议折子'],
+      secrets: [
+        {
+          category: 'allegiance',
+          hint: '他折扇扇骨夹层里沾着一丝与失窃帅印一模一样的极品朱砂印泥。',
+          truth: '他是野心勃勃的潜伏「大内奸」——既暗中向北岸反贼放风消耗主公兵力，又打算在两败俱伤之际独占江东水师虎符！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '盖有真帅印却用错江东密语的伪造降书',
+      detail: '密书上的朱砂印泥尚微湿，说明盗印盖章之人就在今晚赴宴的中军大帐核心幕僚与将领之中！',
+      status: '破局铁证',
+      foundAt: '三江口中军虎帐案头',
+    },
+  ],
+  openingScene: {
+    id: 'sgk-act1-opening',
+    act: '第一回 · 虎帐暗潮',
+    title: '三江夜宴上的失窃帅印与【借刀】试探',
+    state: '进行中',
+    summary: '寒冬江风卷着战鼓余音拍打中军大帐，一封印泥未干的伪造降书正摊在酒案中央。顾玄机摇扇直指水师副将周泰明，林昭手按弓弦警觉扫视全场，中军虎帐的一场主忠反内锦囊交锋已然拔剑张弩！',
+    goal: '拆解大帐内借刀杀人的离间计，查明盗印内奸或反贼破绽，稳住水师军心迎接赤壁决战。',
+    context: [
+      '【GM 场面】三江口中军虎帐内铜盆炭火噼啪作响，帐外长江波涛翻涌如雷。酒案正中央，那封盖着极品朱砂帅印的伪造降书犹如一颗随时引爆的火雷！主公冷目未发一言，只将查案定忠奸的临时令箭交到了你手里——今夜这一张牌怎么打，直接决定明晨大营是同仇敌忾还是自相残杀！',
+      '【顾玄机 · 轻摇白玉折扇微微欠身，语气温雅却句句带刀】「陆参军明鉴，方才有人见周副将私下与北岸旧部书信往来。大敌当前，不如先由参军打出一道【借刀】军令收缴周副将佩刀，免得今夜帐中生变？」',
+      '【周泰明 · 虎目圆睁，右手瞬间扣紧环首刀柄发出铮然金属鸣响】「好你个摇扇子的酸儒！老子前日在江上拼命砍翻北军斥候时你在哪儿躲着？陆参军，你要是听他谗言来缴我的刀，今夜这酒案咱们就先劈成两半！」',
+      '【林昭 · 轻移莲步挡在你身侧半步，雕花宝弓微微抬起，压低清亮嗓音提醒】「陆云深，别上当！那封降书上的朱砂印泥带着吴郡特有的松烟香，周副将常年泡在江水火油里，手指哪来的松烟味？」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '林昭',
+        mood: '警觉护短',
+        action: '指尖轻搭羽箭，暗中向你示意自己腰间那枚救命回春【桃】已随时备好',
+        line: '「你只管大胆查那位顾名士，真要有人敢暴起发难，我的连珠箭替你盯着！」',
+        relationHint: '毫不犹豫站队支持你查清真相，忠臣默契十足',
+      },
+      {
+        actorId: 'ally-2',
+        name: '周泰明',
+        mood: '怒火蓄势',
+        action: '紧绷着肩背站在炭盆旁，冷冷盯着你究竟会不会不分青红皂白替顾玄机递刀',
+        line: '「陆参军，是信小人谗言，还是信真刀真枪的弟兄，你选！」',
+        relationHint: '若你能替他洗刷冤屈，这员猛将必将死心塌地归心',
+      },
+      {
+        actorId: 'ally-3',
+        name: '顾玄机',
+        mood: '从容试探',
+        action: '不动声色合拢沾有微弱松烟朱砂的玉骨折扇收进广袖，微笑拱手',
+        line: '「在下亦是忧心大局而已，陆参军可要三思而后行啊。」',
+        relationHint: '老辣内奸正在借【借刀杀人】试探你的深浅',
+      },
+    ],
+    choices: [
+      '亮出【无懈可击】反制借刀计：当众点破降书朱砂混有吴郡松烟香，要求查验顾玄机折扇与袖口印泥痕（纵横辨忠/技能验真）',
+      '以【一桃试心】先稳周泰明：亲自斟满江东青梅酒敬向周副将当众归还佩刀信任，反手逼问北岸竹简来历收服猛将（统兵定军/一桃试心）',
+      '将计就计顺势设局反间：表面赞同顾玄机提议实则暗递眼神给林昭，假意削权放松内奸警惕、今夜江面张网抓现行（锦囊妙计/借刀反制）',
+      '先调虎符稳控三江水寨版图：暂压大帐争执，立刻派亲兵封锁柴桑粮道与江口渡船断绝内应传信（长江水寨布防/截获密诏）',
+    ],
+    choiceContexts: [
+      '快意恩仇正面破局，一举撕开潜伏大内奸顾玄机的第一层伪装并赢得林昭与周泰明双双敬服！',
+      '收服铁血猛将周泰明的最佳路线，直接拿到北岸反贼联络密信，把潜在隐患化作最强先锋。',
+      '顶级三国谋士反间计，不打草惊蛇钓出内奸背后的整条反贼暗线，收益极高但需防夜袭。',
+      '结合卡坦版图与军饷运营的稳扎稳打流，先立于不败之地再从容清剿大营奸细。',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_25_VEGAS_GAMBIT = {
+  id: 'vegas-gambit',
+  index: 26,
+  genreTag: '德州梭哈×UNO专场',
+  genreCategory: 'casino-party-gambit',
+  icon: '♠️',
+  accentColor: '#d97706',
+  badge: '德州梭哈 · UNO反转+4',
+  title: '【德州梭哈×UNO专场】《霓虹赌船：深海千王之夜》',
+  subtitle: '公海豪华游轮德州心理梭哈×UNO连锁反转+4×黑市拍卖 · 千术记牌/梭哈气场/读心诈唬/暗牌身手',
+  episode: '第一局 · 顶层皇家赌厅的千万盲注',
+  edition: '霓虹赌船千王×派对互坑规则 v2.2',
+  tagline: '公海之上永不熄灯的「海王星号」霓虹巨轮今晚开启巅峰赌王盛会！左手是公共牌翻飞、全押诈唬心跳飙升的德州扑克赌桌，右手是【反转】【跳过】【+4叠加】笑料与杀机齐飞的疯狂派对惩罚局——赢光黑金筹码，或者当场掀翻幕后老千庄家的底牌！',
+  worldFramework: {
+    worldId: 'vegas-gambit',
+    worldTitle: '霓虹赌船：深海千王之夜',
+    genreTag: '德州梭哈×UNO专场',
+    attributesSchema: [
+      attr('veg_sleight', '千术记牌', 14, '心算剩余公共牌概率、识别暗记老千手势与闪电换牌反制的绝技'),
+      attr('veg_allin', '梭哈气场', 13, '推筹全押（All-in）镇压全场神经、在天价拍卖与派对+4连环爆杀中抢占气势'),
+      attr('veg_bluff', '读心诈唬', 14, '看穿对手加注虚实、用完美扑克脸演空城计诈退强敌的心理战艺术'),
+      attr('veg_reflex', '暗牌身手', 11, '躲避游轮黑市打手截杀、掀翻赌桌突围与在派对陷阱中绝地反转的身法'),
+    ],
+    vitalsSchema: [
+      vital('hp', '牌手体力', 95, 95, '游轮暗潮涌动，若输光筹码或被庄家打手堵入底舱将面临严峻生存危机', true),
+      vital('nerve', '心理定力', 90, 100, '在千万盲注全押与连环+4惩罚轰炸下保持扑克脸的精神防线'),
+      vital('table_heat', '贵宾筹码压迫', 65, 100, '赌桌统治力与公海VIP声望，越高越容易吓退对手弃牌收池'),
+    ],
+    economyPreset: {
+      currencyName: '海王黑金筹码',
+      currencySymbol: '$C',
+      startingBalance: 500,
+      tokenName: '公海金王牌券',
+      startingTokens: 3,
+      shopName: '海王星号VIP顶层 · 黑桃皇冠地下道具拍卖行',
+      shopItems: [
+        shopItem('veg-uno-plus4', '【UNO变色+4】狂欢惩罚王牌', 'consumable', 'rare', 85, '派对决斗瞬间甩出令对手额外承受 4 重惩罚或强制换牌，气势检定 +3'),
+        shopItem('veg-uno-reverse', '【UNO反转】乾坤逆转霓虹牌', 'consumable', 'rare', 75, '将对手施加的加注威压、陷阱或+2惩罚原封不动反弹回去！'),
+        shopItem('veg-xray-shades', '偏振反光测千墨镜', 'equipment', 'epic', 180, '看穿微弱荧光记号牌与对手瞳孔放大的虚张声势，技能验真与千术记牌检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['veg-sk-spot-cheat', 'veg-sk-tell-read'],
+          canVerifySheet: true,
+        }),
+        shopItem('veg-cufflink-sleeve', '弹簧黑桃袖扣暗机', 'equipment', 'rare', 135, '千钧一发之际暗藏一枚保底换牌筹码，千术与暗牌身手检定 +2', {
+          equipSlot: 'weapon',
+          rollBonus: 2,
+          targetSkills: ['veg-sk-card-count', 'veg-sk-table-flip'],
+        }),
+        shopItem('veg-tuxedo-kevlar', '防弹丝绒千王燕尾服', 'equipment', 'rare', 120, '气场拉满且内衬碳纤防刃层，梭哈气场与防身检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['veg-sk-allin-pressure'],
+        }),
+        shopItem('veg-champagne-ice', '1982冰镇香槟醒神杯', 'consumable', 'common', 45, '平复全押后的心跳飙升，恢复 35 点心理定力与 20 点牌手体力'),
+        shopItem('veg-truth-cigar', '古巴真言雪茄', 'consumable', 'rare', 95, '递给同桌对手共吸时令其放松戒备吐露筹码底线，本次测谎验真获得【优势】', {
+          canVerifySheet: true,
+        }),
+        shopItem('veg-book-holdem', '《公海德州GTO概率与全押心理战》', 'skillbook', 'rare', 110, '精通河牌诈唬与底池赔率计算，研读后立即获得 +1 技能点', {
+          targetSkills: ['veg-sk-river-bluff'],
+        }),
+        shopItem('veg-book-uno', '《疯狂派对+4叠加与反转坑人宝典》', 'skillbook', 'rare', 105, '将娱乐互坑牌打出窒息连环Combo，研读后 +1 技能点', {
+          targetSkills: ['veg-sk-chain-plus'],
+        }),
+        shopItem('veg-pack-vault', '赌船金库流拍的丝绒筹码盲盒', 'mystery_pack', 'epic', 140, '启封随机获得传说老千奇物卡、翻盘能力卡或大额黑金筹码券'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('veg-holdem', '德州梭哈与心理战', '♠️', [
+        ['veg-sk-river-bluff', '河牌空城诈唬', 'veg_bluff', '即便手里只有高牌也能面不改色推全押，把拿着两对的对手吓到弃牌', 'Lv.3 诈唬与扑克比牌检定 +2', 'Lv.5 河牌推全押可令对手被迫多露一张心理破绽'],
+        ['veg-sk-allin-pressure', '千王推筹全押', 'veg_allin', '哗啦推倒高耸黑金筹码山，以窒息压迫感彻底主宰赌桌节奏', 'Lv.3 全押对抗检定获得【优势】', 'Lv.5 胜出底池收益额外提升 30%'],
+        ['veg-sk-tell-read', '筹码指尖读心术', 'veg_bluff', '从对手摩挲筹码频率、颈动脉跳动与眼神瞥向公共牌的一瞬看穿底牌强弱', 'Lv.3 技能验真与读心检定 +2', 'Lv.5 直接识破对手究竟是铁牌慢打还是纯空气诈唬'],
+      ]),
+      skillCat('veg-uno', 'UNO连锁反转互坑', '🌈', [
+        ['veg-sk-chain-plus', '+2/+4连环叠加轰炸', 'veg_allin', '在对手以为稳操胜券时连续叠出惩罚牌，引爆全场爆笑与崩溃', 'Lv.3 派对连锁对抗检定 +2', 'Lv.5 成功叠加惩罚时顺手赢走对手一笔额外筹码'],
+        ['veg-sk-reverse-snap', '闪电反转跳过', 'veg_reflex', '精准卡在绝命一拍打出【反转】或【跳过】，让设局者自食恶果', 'Lv.3 反制突发危机检定 +2', 'Lv.5 将敌方一次针对你的致命陷害反弹给幕后黑手'],
+        ['veg-sk-last-card', '独牌高喊UNO翻盘', 'veg_allin', '绝境仅剩最后一张底牌时触发气运爆棚，一口气清台封神', 'Lv.3 低血量/低筹码绝境检定获得 +3', 'Lv.5 终局一击翻盘同时引爆全场VIP欢呼'],
+      ]),
+      skillCat('veg-sleight-art', '记牌抓千与暗手', '🕶️', [
+        ['veg-sk-card-count', '54张闪电记牌算率', 'veg_sleight', '瞬间心算整副扑克已出花色与剩牌听口，精准预判下一张公共牌', 'Lv.3 扑克比牌可额外重换 1 张手牌', 'Lv.5 听牌决胜时极大提高顺子/同花/葫芦成型率'],
+        ['veg-sk-spot-cheat', '鹰眼抓千验真', 'veg_sleight', '当场揪出藏袖换牌、微型耳机报牌与磁控轮盘的卑劣老千手段', 'Lv.3 验真查物检定获得【优势】', 'Lv.5 当众抓千成功直接没收庄家全额赌桌抵押金'],
+        ['veg-sk-table-flip', '霓虹赌桌闪避突围', 'veg_reflex', '掀翻天鹅绒牌桌挡住黑市打手，借吊灯与筹码雨华丽脱身', 'Lv.3 突发冲突与撤离检定 +2', 'Lv.5 临走前顺手抄走庄家保险箱里的加密账本'],
+      ]),
+      skillCat('veg-tycoon', '黑市拍卖与游轮人脉', '💎', [
+        ['veg-sk-auction-bid', '黑市举牌精准捡漏', 'veg_allin', '在赌船地下拍卖会识破托儿抬价，以超低价拍下稀世奇物', 'Lv.3 商城与拍卖议价享额外折扣', 'Lv.5 反向哄抬垃圾拍品掏空敌对财阀现金流'],
+        ['veg-sk-vip-lounge', '公海名流情报网', 'veg_bluff', '与明星荷官、财阀千金把酒言欢，套出船长金库密码与庄家黑幕', 'Lv.3 交涉套话检定 +2', 'Lv.5 拉拢游轮安保主管在终局关键时刻倒戈相助'],
+        ['veg-sk-house-share', '游轮股权反收购', 'veg_allin', '用滚雪球般的筹码利润反手吃下赌厅产业收租，从赌客变身股东', 'Lv.3 每轮结算额外获得一笔赌厅分红筹码', 'Lv.5 终局直接用压倒性筹码买断整艘海王星号控制权'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('veg-id-prodigy', 'identity', '华尔街退隐牌理天才', 'epic', '大脑堪比量子计算机，记牌算率与心理博弈登峰造极', {
+          passiveTrait: '千术记牌与读心诈唬 +2',
+          bonusSkill: 'veg-sk-card-count',
+          bonusCurrency: 150,
+        }),
+        cardDef('veg-id-showman', 'identity', '霓虹派对反转魔术师', 'rare', '把严肃赌桌变成华丽魔术秀场，专治各种装腔作势的大佬', {
+          passiveTrait: '梭哈气场与UNO连环反转 +2',
+          bonusSkill: 'veg-sk-reverse-snap',
+        }),
+        cardDef('veg-id-inspector', 'identity', '国际反千秘密稽查员', 'rare', '卧底公海赌船追查黑桃皇冠洗钱案，鹰眼抓千百发百中', {
+          passiveTrait: '抓千验真与暗牌身手 +2',
+          bonusSkill: 'veg-sk-spot-cheat',
+        }),
+      ],
+      ability: [
+        cardDef('veg-ab-royal-flush', 'ability', '命运河牌·皇家同花顺气运', 'epic', '全场屏息的奇迹翻牌，本次比牌或全押检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('veg-ab-uno-chain', 'ability', '亮出【反转 + +4】双杀Combo', 'rare', '令对手措手不及当场破防，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('veg-ab-free-peek', 'ability', '荷官微笑递来的底牌暗示', 'common', '提前窥知一角虚实，使本次读心或抓千 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('veg-it-ace-spades', 'item', '纯金浮雕「黑桃A」公海贵宾卡', 'legendary', '可无条件入座顶层亿元决胜桌并享地下拍卖行全场八折特权'),
+        cardDef('veg-it-dice', 'item', '永不出错的琥珀双子骰', 'rare', '握在掌心可令命运硬币或派对互坑对局偏向有利一面'),
+        cardDef('veg-it-debt-note', 'item', '高息赌船签单暗契', 'cursed', '立刻透支 400 黑金筹码救场全押，但须在两幕内翻本否则遭打手追债'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'open-sandbox',
+      pacingSpeed: 4,
+      difficultyTier: 'balanced',
+      chaosLevel: 70,
+      partyEcology: 'faction-pvp',
+      resurrectionLaw: 'hub-exchange-revive',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        texasHoldemGambit: { enabled: true },
+        unoChainReaction: { enabled: true },
+        monopolyTrading: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 50,
+        jealousyTension: 45,
+        partyAutonomy: 85,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '公海霓虹豪华赌船 · 德州扑克心理梭哈 × UNO疯狂互坑 × 地下拍卖',
+        powerTier: '顶尖牌手、反千侦探、派对鬼才与公海财阀的脑力与心跳对决',
+        coreRules: '默认开启【♠ 德州扑克梭哈】、【🌈 UNO反转叠加】与【🏦 黑市拍卖收租】三大模块（均可在导演台随时热开关！）。支持直接使用【扑克比手牌检定 (`poker_duel`)】与强敌对决；输光筹码可于游轮医务/签单中枢兑换重启继续翻盘！',
+        factionsText: '公海自由赌客联盟、海王星号「黑桃皇冠」幕后庄家团、暗中调查洗钱黑幕的国际稽查组。',
+        worldCrisisLevel: 68,
+        customNotes: '霓虹香槟、推筹脆响、+4爆笑互坑与抓千揭黑幕的极致爽感派对局！',
+      },
+      boss: {
+        enabled: true,
+        name: '黑桃皇冠 · 公海赌船幕后庄家维克多利亚',
+        title: '从未在顶层亿元桌输过一局的传说级千王女王',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.3,
+        doomClock: { label: '游轮驶离公海黎明终局倒计时', value: 1, max: 6, note: '天亮靠港前若未赢下皇冠金桌，黑幕账本将被彻底销毁' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '霓虹闪烁的公海巨轮「海王星号」今夜举办亿元千王盛典——但华丽赌桌底下藏着暗控发牌机与吞噬挑战者的黑幕庄家！你需要用德州心理战赢空对手筹码、用 UNO 派对反转戏耍傲慢财阀，在黎明靠港前一路杀上顶层黑桃皇冠终极牌桌！',
+      centralConflict: '用纯正牌技、读心诈唬与抓千铁证当众击败黑桃皇冠庄家，是卷走亿万筹码潇洒离船，还是亲手接管整艘霓虹巨轮。',
+      routeBranches: [
+        routeDef('route-holdem-king', '德州封神·全押斩庄线', '一路用硬核比手牌与河牌诈唬横扫各层牌桌，正面击败千王女王'),
+        routeDef('route-uno-chaos', '派对鬼才·+4掀翻赌厅线', '在贵宾狂欢局用连环反转与+4炸翻财阀心态，靠奇谋与笑声搅垮黑幕'),
+        routeDef('route-anti-cheat', '鹰眼抓千·金库揭黑线', '联手暗线稽查员潜入游轮发牌中枢拿到老千铁证，当众令庄家身败名裂'),
+        routeDef('route-champagne-love', '甲板香槟·霓虹心动线', '在纸醉金迷的深海之夜看透身畔红颜/损友的真心，赢下筹码共赴日出航程'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '公海新千王：当众掀翻黑桃老千桌的黎明', '抓出庄家暗控发牌铁证并在终极德州梭哈一举全胜', '漫天金粉与扑克牌在顶层大厅飞舞，黑桃皇冠庄家第一次摘下墨镜向你俯首认输。', 15),
+        endingDef('heroic', '王道结局', '亿元筹码山：全船欢呼的无冕牌神', '凭惊天河牌逆转赢下顶层亿元底池凯旋而归', '直升机迎着金色海平线起飞，你手里轻抛着那枚独一无二的黑桃A纯金筹码。', 25),
+        endingDef('bittersweet', '代价结局', '最后一张底牌：赢了全局却散落海风的约定', '击垮了黑幕庄家，但有人为掩护你销毁签单暗契独自登上了另一艘救生艇', '晨雾海面上飘着一张被折成纸船的红桃Q，背面写着「下次公海再赌一局」。', 15),
+        endingDef('twist', '颠覆结局', '海王星号新船东：买断霓虹巨轮的幕后大亨', '借黑市拍卖与股权收租反手收购整艘游轮成为新任公海之王', '从此以后，海王星号上不许出老千——只许堂堂正正地玩德州与疯狂UNO！', 10),
+        endingDef('bond', '羁绊结局', '香槟日出：赢下全世界的双人环球航线', '与核心搭档默契联手通杀全场并带着巨额红利奔向蔚蓝海岛', '海风吹散最后一丝霓虹酒气，比起亿万底池，眼前人笑弯的眉眼才是最大头彩。', 20),
+        endingDef('doom', '坏结局', '全押折戟：沉没在霓虹海雾中的空筹码盒', '筹码耗尽且陷入庄家老千圈套未能翻盘', '天亮靠港的汽笛声响起，你攥着最后一枚廉价塑料筹码目送黑桃女王微笑离去。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '陈星河',
+    role: '名震公海赌圈的神秘黑桃挑战者',
+    school: '霓虹牌理自由客',
+    path: '德州读心 / 派对反转',
+    realm: '顶层贵宾桌入场者',
+    quote: '德州拼的是心跳，UNO拼的是默契与损招——庄家，发牌吧，今晚我全押！',
+    note: '指尖灵活转动一枚黑金筹码的潇洒挑战者，西装内袋别着一张尚未亮出的反转王牌。',
+    skills: ['德州算率', '扑克脸诈唬', '抓千直觉'],
+    abilities: [
+      { id: 'ab-veg-peek', name: '牌桌鹰眼', desc: '一眼察觉同桌荷官或对手不自然的切牌节奏' },
+      { id: 'ab-veg-allin', name: '气场推筹', desc: '关键时刻推筹全押制造巨大心理压迫' },
+    ],
+    items: ['黑金贵宾筹码盒', '【UNO反转】私人幸运牌', '海王星号顶层邀请函'],
+    initialSkillLevels: { 'veg-sk-card-count': 1, 'veg-sk-river-bluff': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '红桃露西（Lucy）',
+      publicRole: '顶层赌厅笑靥如花的明星美女荷官',
+      school: '海王星号皇家赌厅',
+      path: '花式洗牌 · 内部情报',
+      faction: 'ally',
+      quote: '欢迎光临三号贵宾桌～友情提示哦，对面那位油头伯爵袖口里可藏着不止一副牌呢。',
+      note: '戴着兔耳发饰与红宝石胸针的俏皮荷官，手法炫目如蝴蝶穿花，对你格外眨眼照拂。',
+      skills: ['花式切牌', '庄家暗语', '气氛调度'],
+      items: ['镀金荷官发牌靴', 'VIP后台通道门卡'],
+      vitals: [
+        vital('hp', '牌手体力', 84, 84, '', true),
+        vital('nerve', '心理定力', 92, 100, ''),
+        vital('table_heat', '贵宾筹码压迫', 74, 100, ''),
+      ],
+      affinity: 30,
+      trust: 32,
+      stage: '在意',
+      attitudeHint: '态度：俏皮灵动且暗中偏心你，似乎对幕后庄家积怨已久',
+      assistBonus: 2,
+      memories: ['你刚登船时替她挡开了一名醉醺醺的失礼财阀'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '她每次经过发牌机底部都会极其隐蔽地轻敲两下金属面板。',
+          truth: '她哥哥曾被黑桃皇冠庄家设千局倾家荡产，她潜伏做明星荷官正是为了等待一位真正够狠够聪明的挑战者联手掀翻老千发牌机！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '阿K（凯文）',
+      publicRole: '专玩UNO与派对互坑的鬼才富二代损友',
+      school: '霓虹派对俱乐部',
+      path: '派对+4轰炸 · 豪掷拍卖',
+      faction: 'ally',
+      quote: '哇哈哈老大你总算来了！刚才那帮端着架子的财阀被我三张【+4】炸得脸都绿了，今晚咱俩把整层酒吧赢下来！',
+      note: '戴着炫彩墨镜、满身潮牌的乐天牌友，虽然德州偶尔上头，但搞心态和拍黑市奇物绝对一把好手。',
+      skills: ['+4绝命叠炸', '拍卖抬价', '搞笑救场'],
+      items: ['纯银UNO卡盒', '黑市拍卖VIP号牌'],
+      vitals: [
+        vital('hp', '牌手体力', 92, 92, '', true),
+        vital('nerve', '心理定力', 86, 100, ''),
+        vital('table_heat', '贵宾筹码压迫', 80, 100, ''),
+      ],
+      affinity: 34,
+      trust: 36,
+      stage: '熟稔',
+      attitudeHint: '态度：热血讲义气的欢乐损友，永远在最关键时刻替你把对手心态炸穿',
+      assistBonus: 2,
+      memories: ['登船前拉着你在甲板酒吧连赢三局炸弹猫笑到拍桌'],
+      secrets: [
+        {
+          category: 'past',
+          hint: '他看似挥金如土，却对黑市拍卖目录里那枚「深海蓝钻怀表」紧张得一反常态。',
+          truth: '那枚怀表是他家族遭黑桃财团恶意并购流拍的传家遗物，他混进赌船派对正是想靠赢筹码把它堂堂正正拍回来。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '白银绅士·莱斯特',
+      publicRole: '风度翩翩、邀你合资上桌的神秘欧洲赌王',
+      school: '蒙特卡洛老牌俱乐部',
+      path: '精准算牌 · 暗袖出千',
+      faction: 'undercover-traitor',
+      quote: '陈先生果然好眼力。顶层亿元桌入场费高昂，不如你我联手合资分红，先一起把这位庄家拉下马？',
+      note: '戴着金丝眼镜、手指修长的优雅绅士，谈吐迷人，但袖口每次发牌前都会滑过一缕微弱银光。',
+      skills: ['完美扑克脸', '暗袖换牌', '合资设套'],
+      items: ['蒙特卡洛怀表', '白金筹码夹'],
+      vitals: [
+        vital('hp', '牌手体力', 88, 88, '', true),
+        vital('nerve', '心理定力', 95, 100, ''),
+        vital('table_heat', '贵宾筹码压迫', 88, 100, ''),
+      ],
+      affinity: 18,
+      trust: 14,
+      stage: '初识',
+      attitudeHint: '态度：主动抛来合资橄榄枝，却透着职业老千的危险寒意',
+      assistBonus: 1,
+      memories: ['在开局盲注前主动替你垫付了一枚高额入场筹码试探反应'],
+      secrets: [
+        {
+          category: 'allegiance',
+          hint: '他眼镜镜片内侧偶尔闪过一抹只有荧光记号牌才会反射的淡绿微光。',
+          truth: '他是黑桃皇冠庄家暗中雇佣的「清道夫老千」，假意与强者合资套出底牌习惯，打算在终局河牌一举反咬吞光你的筹码！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '三号桌公共牌背面的微弱荧光划痕',
+      detail: '在顶层紫色霓虹灯光斜射下，某几张红桃与黑桃A的边角闪过极细微的药水折光——牌桌上有老千做了手脚！',
+      status: '抓千线索',
+      foundAt: '海王星号三号VIP牌桌',
+    },
+  ],
+  openingScene: {
+    id: 'veg-act1-opening',
+    act: '第一局 · 霓虹牌桌',
+    title: '河牌亮出黑桃K与突如其来的【+4】狂欢挑衅',
+    state: '进行中',
+    summary: '海王星号顶层赌厅香槟四溢、爵士乐沸腾！三号贵宾桌正进行到关键河牌全押局，而隔壁派对桌的阿K正朝你挥舞【反转+4】喊着救场——同时你敏锐地瞥见莱斯特绅士的镜片掠过一缕可疑绿光！',
+    goal: '拿下首局心理梭哈与派对交锋，决定是否当场拆穿老千小动作或顺水推舟反设大局。',
+    context: [
+      '【GM 场面】璀璨的紫金色霓虹水晶吊灯悬于海王星号顶层赌厅正中，脚下落地窗外是深邃涌动的公海夜浪。三号天鹅绒圆桌上，黑金筹码已堆成诱人的小山——公共牌翻出了「黑桃10、黑桃J、红桃Q、梅花4、黑桃K」！只差一张黑桃A便是绝世皇家同花顺！对座的白银绅士莱斯特微笑推入全部筹码，而你身旁的露西荷官不动声色地冲你眨了下左眼！',
+      '【莱斯特 · 推了推金丝眼镜优雅推筹，嗓音充满压迫感】「陈先生，河牌已定。我全押！您手里究竟是惊艳全场的黑桃A，还是只剩一副空城诈唬呢？跟，还是弃牌？」',
+      '【红桃露西 · 纤指轻点发牌靴边缘，借整理筹码的间隙极轻地提醒】「先生当心哦，莱斯特阁下刚才换筹码时左手袖扣响了一声……而且他似乎根本没算到桌底下还有一张没亮的王牌呢。」',
+      '【阿K · 端着两杯冰镇香槟从隔壁UNO派对狂欢桌箭步窜过来，挤眉弄眼晃了晃手里的彩虹牌】「老大！要是懒得跟这装腔作势的老狐狸耗，直接拍出【UNO反转】把咱们两张桌合并成终极千王狂欢加注局，本少爷拿三张【+4】帮你炸穿他的扑克脸！」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '红桃露西',
+        mood: '俏皮暗助',
+        action: '用专业优雅的荷官手势微微调整紫光台灯角度，让荧光记号破绽恰好暴露在你视野内',
+        line: '「今晚这场大戏才刚开始呢，先生可要漂亮地赢下第一池呀～」',
+        relationHint: '明目张胆偏心帮你抓千，好感直线升温',
+      },
+      {
+        actorId: 'ally-2',
+        name: '阿K',
+        mood: '狂欢亢奋',
+        action: '把彩虹【+4】卡夹在指缝间帅气一甩，引得周围围观名流阵阵起哄叫好',
+        line: '「全押就全押！输的人不仅交筹码还得替咱们拍下地下拍卖行第一件奇物！」',
+        relationHint: '气氛拉满的最佳派对拍档，随时准备帮你搞崩对手心态',
+      },
+      {
+        actorId: 'ally-3',
+        name: '白银绅士·莱斯特',
+        mood: '优雅藏毒',
+        action: '修长手指轻敲筹码堆顶，看似从容实则暗暗防备着你是否看破他的镜片猫腻',
+        line: '「时间宝贵，陈先生——您的选择是？」',
+        relationHint: '正企图用老千视野+全押气场第一局就把你清出场',
+      },
+    ],
+    choices: [
+      '硬核德州比手牌反全押（poker_duel）：面不改色推倒全部筹码迎战莱斯特，用纯粹算牌与河牌气场碾压收下头彩大池！（梭哈气场/德州比牌）',
+      '鹰眼当场抓千验真：猛然按住莱斯特企图回缩的袖口并借紫光揭穿荧光记号牌，迫使赌厅当场没收其抵押金赔偿！（千术记牌/技能验真）',
+      '采纳阿K的疯狂派对规则：啪地拍出【UNO反转】将赌局拖入德州×UNO混合狂欢连环+4对决，炸穿优雅老千的算牌节奏！（UNO连环反转）',
+      '假意弃牌诱敌深入：顺手接过莱斯特的合资提议套取顶层亿元桌内幕与发牌机破绽，暗中与露西约好中场联手反杀！（读心诈唬/公海人脉）',
+    ],
+    choiceContexts: [
+      '最热血的赌神开局，直接触发真实 54 张扑克牌比手牌对决，一战立威震慑全场！',
+      '爽快打脸抓千路线，撕碎莱斯特伪装层并瞬间赢得第一桶黑金筹码与露西高度信赖。',
+      '欢脱鬼才派对流，用 UNO 反转+4 规则把高冷老千逼到怀疑人生，笑点与收益双丰收！',
+      '老谋深算卧底流，先示弱稳住清道夫，顺藤摸瓜直捣黑桃皇冠幕后金库！',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_26_TYCOON_ARCHIPELAGO = {
+  id: 'tycoon-archipelago',
+  index: 27,
+  genreTag: '大富翁×卡坦岛专场',
+  genreCategory: 'tycoon-trade-empire',
+  icon: '🏦',
+  accentColor: '#0d9488',
+  badge: '圈地收租 · 卡坦航路',
+  title: '【大富翁×卡坦岛专场】《黄金航路：翡翠群岛大亨》',
+  subtitle: '七海群岛圈地收租×资源开发×拍卖并购 · 商贸估值/航道开拓/外交并购/矿产勘探 · 无限章节商业帝国',
+  episode: '第一章 · 翡翠港的第一张特许地契',
+  edition: '大富翁×卡坦群岛大亨规则 v2.2',
+  tagline: '翡翠群岛七大宝岛盛产香料、红木、金矿与珍珠！左手掷出机会命运骰圈占黄金码头、盖起商馆酒店坐收高额过路租，右手开辟卡坦资源航道、与其他船王纵横结盟或敌意并购——从一艘破旧双桅帆船起步，打造称霸七海的无限章节黄金商业帝国！',
+  worldFramework: {
+    worldId: 'tycoon-archipelago',
+    worldTitle: '黄金航路：翡翠群岛大亨',
+    genreTag: '大富翁×卡坦岛专场',
+    attributesSchema: [
+      attr('tyc_valuation', '商贸估值', 14, '精准预判香料/金矿涨跌、拍卖抄底优质码头与测算地皮租金回报的商业嗅觉'),
+      attr('tyc_voyage', '航道开拓', 13, '开辟未知翡翠宝岛、规避季风海盗与搭建跨岛物流航线的航海统御力'),
+      attr('tyc_diplomacy', '外交并购', 13, '纵横议价换取稀缺卡坦资源、缔结关税同盟或趁对手资金断裂发起强购'),
+      attr('tyc_survey', '矿产勘探', 12, '发掘沉船宝藏、高产翡翠矿脉与鉴别伪造地契暗账的务实洞察力'),
+    ],
+    vitalsSchema: [
+      vital('hp', '船长精力', 100, 100, '纵横群岛奔波商战与应对海上风浪的身心精力，归零需返港休整（故事免死保护）', true),
+      vital('credit', '商盟信用', 80, 100, '七海商会评级与银行授信额度，高信用享低息贷款与优先竞拍权'),
+      vital('fleet_supply', '舰队补给', 90, 100, '远航贸易船队的帆缆、淡水与护航炮火储备'),
+    ],
+    economyPreset: {
+      currencyName: '翡翠金杜卡特',
+      currencySymbol: 'Duc',
+      startingBalance: 600,
+      tokenName: '群岛特许地契',
+      startingTokens: 3,
+      shopName: '翡翠港黄金交易所 · 船王商会特许行',
+      shopItems: [
+        shopItem('tyc-buyout-deed', '【强购地契】总督特许并购令', 'consumable', 'epic', 180, '无视对手拒绝以公允估值强行收购一处关键码头或资源矿区地契！'),
+        shopItem('tyc-double-rent', '【双倍收租令】盛夏商展繁荣券', 'consumable', 'rare', 95, '在指定据点举办群岛万国商展，令本阶段产业租金与航路分红翻倍！'),
+        shopItem('tyc-storm-vane', '黄金风暴改道仪', 'equipment', 'epic', 190, '操控季风航向抢占第一顺位抵港，航道开拓与海图竞速检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['tyc-sk-sea-route', 'tyc-sk-treasure-map'],
+        }),
+        shopItem('tyc-abacus-gold', '红木嵌金神算商盘', 'equipment', 'rare', 130, '瞬间算清复杂账目与对手报价底线，商贸估值与技能验真检定 +3', {
+          equipSlot: 'weapon',
+          rollBonus: 3,
+          targetSkills: ['tyc-sk-audit-eye', 'tyc-sk-buy-low'],
+          canVerifySheet: true,
+        }),
+        shopItem('tyc-captain-coat', '翡翠港商会理事礼服', 'equipment', 'rare', 115, '出场自带大亨气度与保镖护卫，外交并购与议价检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['tyc-sk-alliance-deal'],
+        }),
+        shopItem('tyc-rum-feast', '琥珀香料朗姆酒宴盒', 'consumable', 'common', 45, '犒赏船员并款待码头总督，恢复 35 点船长精力与 20 点舰队补给'),
+        shopItem('tyc-fate-ticket', '黄金命运机会转盘券', 'consumable', 'rare', 75, '抽取一张高收益「机会/命运」奇遇卡，可能免税分红或触发隐藏金矿！'),
+        shopItem('tyc-book-catan', '《卡坦七岛资源配比与垄断经济学》', 'skillbook', 'rare', 115, '掌握木材/矿石/香料/麦田黄金产链，研读后立即获得 +1 技能点', {
+          targetSkills: ['tyc-sk-resource-chain'],
+        }),
+        shopItem('tyc-book-tycoon', '《大富翁连锁收租与反垄断并购术》', 'skillbook', 'rare', 115, '精通同色地块连片建城倍增租金之道，研读后 +1 技能点', {
+          targetSkills: ['tyc-sk-hotel-chain'],
+        }),
+        shopItem('tyc-pack-chest', '海底打捞的东印度沉船商匣', 'mystery_pack', 'epic', 145, '启封随机获得稀世贸易奇物卡、特许航线卡或大额金杜卡特券'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('tyc-monopoly', '大富翁圈地与收租', '🏦', [
+        ['tyc-sk-hotel-chain', '连片建城倍增收租', 'tyc_valuation', '集齐同海域相邻黄金码头升级豪华商馆，令路过商队奉上翻倍过路费', 'Lv.3 据点产业开发与估值检定 +2', 'Lv.5 每逢节点结算自动收取巨额黄金租金'],
+        ['tyc-sk-buy-low', '拍卖行抄底截胡', 'tyc_valuation', '精准评估流拍岛屿潜力，在对手犹豫一瞬举牌拿下暴利资产', 'Lv.3 竞拍与黑市交易检定获得【优势】', 'Lv.5 所有商城与拍卖购地支出享受额外八五折'],
+        ['tyc-sk-tax-shield', '自由港避税妙算', 'tyc_valuation', '巧用群岛关税协定规避巨额命运罚金与敌对关税壁垒', 'Lv.3 触发负面命运罚款时损失减半', 'Lv.5 反手将关税压力转嫁给敌对垄断财团'],
+      ]),
+      skillCat('tyc-catan', '卡坦资源与版图开发', '🏝️', [
+        ['tyc-sk-resource-chain', '五维资源产链联动', 'tyc_survey', '协调木材、红砖、香料、翡翠矿与良田产出，实现全岛自给暴富', 'Lv.3 矿产勘探与产出检定 +2', 'Lv.5 每开拓一座新岛自动额外产出双份稀缺资源'],
+        ['tyc-sk-sea-route', '最长黄金航路加成', 'tyc_voyage', '铺设贯穿七海的快船驿站与灯塔，独享群岛「最长商路王」巨额声望', 'Lv.3 航海开拓与绕过风暴检定 +2', 'Lv.5 跨岛往返耗时减半并免疫普通海盗劫掠'],
+        ['tyc-sk-treasure-map', '沉船秘岛勘探术', 'tyc_survey', '破译残缺航海图发现地图迷雾之外的未标记翡翠宝岛', 'Lv.3 实地探索驱散迷雾必出稀有宝物线索', 'Lv.5 直接发现高星级无主秘金矿岛'],
+      ]),
+      skillCat('tyc-diplomat', '商盟外交与并购', '🤝', [
+        ['tyc-sk-alliance-deal', '以物易物霸王条款', 'tyc_diplomacy', '在急缺矿石或木材的对手面前优雅开价，用一换三赚得盆满钵满', 'Lv.3 交易谈判与结盟检定 +2', 'Lv.5 说服中立岛主直接将码头独家经营权交给你'],
+        ['tyc-sk-hostile-takeover', '杠杆闪电并购', 'tyc_diplomacy', '趁对手扩张过猛资金链紧绷之际，联合银行一口吞并其王牌港口', 'Lv.3 商业施压与并购检定获得【优势】', 'Lv.5 直接瓦解垄断巨鳄的一整条核心航线'],
+        ['tyc-sk-audit-eye', '假账地契一眼验真', 'tyc_survey', '识破对手吹嘘的空壳港口、伪造地契与暗中囤积的走私货品', 'Lv.3 技能验真与查账检定 +2', 'Lv.5 当众戳穿对手金融欺诈令其商盟信用暴跌'],
+      ]),
+      skillCat('tyc-fleet', '护航舰队与奇遇', '⛵', [
+        ['tyc-sk-cannon-guard', '护航快船驱盗', 'tyc_voyage', '用精良商船火炮与精准操帆击退觊觎香料船队的海盗快艇', 'Lv.3 海上遭遇与防卫检定 +2', 'Lv.5 顺势招安海盗头目为你的专属快速走私航队'],
+        ['tyc-sk-lucky-dice', '命运机会双骰气运', 'tyc_valuation', '总能在命运转盘踩中「政府退税」「香料暴涨」与「免费建馆」福格', 'Lv.3 奇遇与随机事件判定更易偏向大奖', 'Lv.5 危机命运卡亦能妙手化为意想不到的商机'],
+        ['tyc-sk-island-festival', '翡翠狂欢节聚人气', 'tyc_diplomacy', '在自家岛屿举办盛大海岛嘉年华，令同伴好感与游客消费双双爆棚', 'Lv.3 休整时全队精力恢复并赚取节日门票金', 'Lv.5 打造七海人人向往的传奇自由商贸明珠'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('tyc-id-merchant', 'identity', '翡翠港破浪年轻船王', 'epic', '手握父辈留下的黄金罗盘与三张空白特许航线证', {
+          passiveTrait: '商贸估值与航道开拓 +2',
+          bonusSkill: 'tyc-sk-hotel-chain',
+          bonusCurrency: 200,
+        }),
+        cardDef('tyc-id-geologist', 'identity', '皇家矿脉勘探专家', 'rare', '一眼看出荒岛岩层下埋着高纯度翡翠金矿', {
+          passiveTrait: '矿产勘探与假账验真 +2',
+          bonusSkill: 'tyc-sk-resource-chain',
+        }),
+        cardDef('tyc-id-broker', 'identity', '七海铁腕并购谈判家', 'rare', '三言两语就能让敌对财团乖乖交出黄金码头股份', {
+          passiveTrait: '外交并购与拍卖抄底 +2',
+          bonusSkill: 'tyc-sk-alliance-deal',
+        }),
+      ],
+      ability: [
+        cardDef('tyc-ab-golden-boom', 'ability', '命运卡·全岛香料价格暴涨300%', 'epic', '满仓货物瞬间翻三倍，本次商战或竞拍检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('tyc-ab-monopoly-rent', 'ability', '连片商馆同步收租', 'rare', '滚滚金杜卡特涌入国库，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('tyc-ab-port-permit', 'ability', '亮出群岛总督免税特许状', 'common', '畅行无阻直通核心拍卖厅，使本次交涉或并购 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('tyc-it-compass', 'item', '永远指向暴利航线的翡翠黄金罗盘', 'legendary', '每次出海自动标记价格差最高的黄金贸易岛与秘矿坐标'),
+        cardDef('tyc-it-charter', 'item', '翡翠群岛首席免税特许地契', 'rare', '可免费在任意一座已解锁海岛新建一座高级商馆开始收租'),
+        cardDef('tyc-it-pirate-bond', 'item', '黑胡子海盗王的走私分红暗契', 'cursed', '立刻获得巨额高风险货源利润，但须承受 15 点商盟信用波动风险'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'open-sandbox',
+      pacingSpeed: 3,
+      difficultyTier: 'relaxed',
+      chaosLevel: 50,
+      partyEcology: 'fog-recruitment',
+      resurrectionLaw: 'story-armor',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        monopolyTrading: { enabled: true },
+        catanResourceWar: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 45,
+        jealousyTension: 25,
+        partyAutonomy: 80,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '大富翁圈地收租 × 卡坦岛资源开发 × 无限章节黄金航海商战',
+        powerTier: '从一艘双桅帆船起步的创业船王 vs 垄断群岛的金锚财团与海盗商帮',
+        coreRules: '默认开启【🏦 大富翁产业收租/拍卖】与【🏰 卡坦版图资源】双模块（均可随时热开关！），采用【♾ 无限章节爽玩】模式：每征服一片群岛商域即结算巨额分红并开辟新海域章节，节奏明快治愈又极度上头！',
+        factionsText: '翡翠自由商船联盟、企图垄断全海域的金锚巨鳄财团、掌管秘岛航图的珊瑚海盗商帮。',
+        worldCrisisLevel: 45,
+        customNotes: '碧海蓝天、叮当作响的金杜卡特、拍卖举牌的刺激与连片建城收租的极致爽感！',
+      },
+      boss: {
+        enabled: true,
+        name: '金锚垄断巨鳄 · 范德比尔特董事长',
+        title: '妄图用恶意垄断与高额过路税卡死自由航路的群岛首富',
+        archetype: 'mastermind',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.15,
+        doomClock: { label: '金锚财团垄断七大港口倒计时', value: 1, max: 8, note: '满格时全群岛自由码头将被财团吞并，关税暴涨五倍' },
+        foreshadowing: 'medium',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '翡翠群岛迎来百年一遇的自由开港季！你驾驶着刚涂好新漆的「晨星号」停靠翡翠港码头，手里攥着 600 枚金杜卡特与第一张空白特许地契——在金锚财团彻底垄断七海之前，圈下黄金港口、打通卡坦五维资源链、把一座座荒岛建造成日进斗金的传奇商业天堂！',
+      centralConflict: '用精准估值、资源合纵与拍卖奇谋打破金锚财团的垄断封锁，建立属于自由商人与挚友们的无限黄金航路。',
+      routeBranches: [
+        routeDef('route-monopoly-king', '连片建城·收租首富线', '专攻核心黄金港与旅游海岛连片开发，靠滚雪球租金买爆全场'),
+        routeDef('route-catan-lord', '五维产链·卡坦资源霸主线', '掌控红木、矿石、香料与珍珠核心矿岛，用稀缺资源拿捏全群岛命脉'),
+        routeDef('route-buyout-war', '反杀并购·掀翻金锚财团线', '联合自由船长与银行家发起闪电杠杆并购，把垄断巨鳄送进破产法庭'),
+        routeDef('route-paradise-life', '碧海惬意·群岛嘉年华线', '边赚金币边把自家翡翠主岛建设成最浪漫惬意的海上乌托邦'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '七海商业传奇：打破垄断的翡翠黄金时代', '建成跨七大宝岛的黄金自由商盟并令金锚财团垄断瓦解', '翡翠港钟楼礼炮齐鸣，每一座自由码头都挂起你的晨星徽旗，无穷无尽的新大陆航路正向你展开！', 15),
+        endingDef('heroic', '王道结局', '群岛大亨：日进斗金的无冕船王', '凭硬核商战与拍卖奇招登顶七海财富榜首位', '你的豪华旗舰满载香料与翡翠归港，岸上排队求购你商馆股份的银行家排出了三条街。', 25),
+        endingDef('bittersweet', '代价结局', '孤帆远影：卖掉旗舰换来的自由港宪章', '为保住群岛免受财团垄断忍痛抵押了自己最爱的领航旗舰', '自由港宪法正式颁布那天，你微笑着站在木栈道上，买了一艘小巧的新帆船重新扬帆。', 15),
+        endingDef('twist', '颠覆结局', '新金锚帝王：反向收购财团的幕后大董事', '将金锚财团连根吞并改组为覆盖全海洋的超级商业帝国', '原来的董事长恭敬递上纯金钥匙，从此七海之上每一枚杜卡特流转都刻着你的名字。', 10),
+        endingDef('bond', '羁绊结局', '私人翡翠岛：双人共享的永恒夏日夕阳', '攒足富可敌国的财富并与核心同伴在最美珊瑚湾共建浪漫庄园', '退潮后的金色沙滩上摆着冰镇菠萝汁与双人吊床，世界首富的日常就该如此惬意。', 20),
+        endingDef('doom', '坏结局', '资产冻结：流拍在翡翠港的最后一张地契', '商盟信用耗尽且核心港口尽数落入金锚财团之手', '夕阳下的交易所敲响了闭市铜钟，看来得重新攒一笔启动金东山再起了。', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '林远航',
+    role: '「晨星号」自由贸易船长兼新锐大亨',
+    school: '翡翠港自由商会',
+    path: '圈地收租 / 资源航路',
+    realm: '初出茅庐创业船王',
+    quote: '别人看荒岛只看见礁石和海鸥，我一眼就看见了三座五星商馆和两条香料航线！',
+    note: '戴着轻便船长帽、怀揣账本与黄金罗盘的乐观商战奇才，正站在翡翠港第一号拍卖台前摩拳擦掌。',
+    skills: ['估值捡漏', '卡坦配产', '航道规划'],
+    abilities: [
+      { id: 'ab-tyc-price', name: '金睛估价', desc: '一眼看穿任意地块或奇物的真实溢价空间' },
+      { id: 'ab-tyc-deal', name: '双赢谈判', desc: '在以物易物资源交易中总能多谈出两成彩头' },
+    ],
+    items: ['黄金袖珍罗盘', '翡翠港特许地契×1', '双桅帆船「晨星号」船契'],
+    initialSkillLevels: { 'tyc-sk-hotel-chain': 1, 'tyc-sk-resource-chain': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '苏珊娜·金',
+      publicRole: '算盘打得飞快的天才女会计师兼拍卖顾问',
+      school: '翡翠港黄金交易所',
+      path: '神算估价 · 杠杆并购',
+      faction: 'ally',
+      quote: '船长快看！西湾珍珠码头起拍价才 180 杜卡特，只要再连下旁边红木林地，明年租金直接翻三倍！',
+      note: '戴着链条金丝眼镜、总是抱着厚厚精算账本的干练美女顾问，一提到赚钱眼睛就会闪闪发光。',
+      skills: ['精准精算', '拍卖识托', '税务优化'],
+      items: ['象牙精算账本', '交易所VIP绿牌'],
+      vitals: [
+        vital('hp', '船长精力', 88, 88, '', true),
+        vital('credit', '商盟信用', 92, 100, ''),
+        vital('fleet_supply', '舰队补给', 80, 100, ''),
+      ],
+      affinity: 34,
+      trust: 38,
+      stage: '熟稔',
+      attitudeHint: '态度：精明靠谱的金牌合伙人，帮你把每一枚杜卡特都花在刀刃上',
+      assistBonus: 2,
+      memories: ['帮你用半价抄底了第一船高利润肉桂香料赚到创业首桶金'],
+      secrets: [
+        {
+          category: 'past',
+          hint: '她对金锚财团的内部财务报表细节熟悉得简直像曾经亲手编过一样。',
+          truth: '她曾是金锚财团最年轻的首席精算师，因拒绝替董事长做假账挤垮小渔村码头而愤然辞职，手里握着财团致命的资金链暗伤线索！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '红发安妮',
+      publicRole: '熟悉每一处暗礁与秘宝岛的飒爽航海女大副',
+      school: '珊瑚湾自由船帮',
+      path: '极速操帆 · 秘岛寻宝',
+      faction: 'ally',
+      quote: '什么金锚财团的护卫舰，在珊瑚暗礁里连我船尾灯都摸不着！走，带你抄近道抢占翡翠矿岛！',
+      note: '绑着绯红头巾、腰佩黄铜望远镜的热辣女航海家，笑声爽朗，总能发现地图之外的暴富捷径。',
+      skills: ['暗礁抄近道', '沉船打捞', '火炮驱盗'],
+      items: ['黄铜六分仪', '半张残缺翡翠秘岛图'],
+      vitals: [
+        vital('hp', '船长精力', 105, 105, '', true),
+        vital('credit', '商盟信用', 70, 100, ''),
+        vital('fleet_supply', '舰队补给', 98, 100, ''),
+      ],
+      affinity: 32,
+      trust: 35,
+      stage: '熟稔',
+      attitudeHint: '态度：直爽讲义气的冒险伙伴，带着你乘风破浪抢占先机',
+      assistBonus: 2,
+      memories: ['曾在风暴夜替你稳住舵轮保住了整船珍贵香料'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '珊瑚海盗商帮的巡逻艇每次看见她船头挂的红巾都会主动鸣笛让路。',
+          truth: '她是传说中金盆洗手的珊瑚海盗王独女，只要你把她当真正挚友，危急关头她能调动整支珊瑚快船队帮你打破财团海上封锁！',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '马可·波罗尼',
+      publicRole: '消息灵通、爱玩资源以物易物的威尼斯香料阔商',
+      school: '七海威尼斯商馆',
+      path: '稀缺倒卖 · 机会投资',
+      faction: 'neutral-recruitable',
+      quote: '朋友！我手里有多余的优质红砖和铁矿，缺两船翡翠香料——要不要现在就签一笔互惠贸易协定？',
+      note: '披着刺绣天鹅绒披风的精明洋商，谁出价划算就跟谁合作，但极重商业契约精神。',
+      skills: ['跨洋套利', '资源互换', '总督人脉'],
+      items: ['威尼斯黄金天平', '七海通兑汇票'],
+      vitals: [
+        vital('hp', '船长精力', 86, 86, '', true),
+        vital('credit', '商盟信用', 88, 100, ''),
+        vital('fleet_supply', '舰队补给', 85, 100, ''),
+      ],
+      affinity: 24,
+      trust: 28,
+      stage: '初识',
+      attitudeHint: '态度：精明务实，只要让他尝到双赢甜头就能发展成铁杆商业盟友',
+      assistBonus: 1,
+      memories: ['在码头咖啡馆主动向你透露了金锚财团今日竞拍清单'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '他看似处处向钱看，却私下匿名出资修缮了翡翠港破旧的孤儿航海学堂。',
+          truth: '他也饱受金锚财团高额过路税之苦，正暗中物色一位有魄力的新兴船王联手在群岛开辟免税黄金新航线。',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '今日翡翠港三大黄金机遇窗口',
+      detail: '①西湾珍珠码头低价起拍；②火山矿岛刚探明新翡翠矿脉；③金锚财团运输船正因季风延误，急缺红木补修！',
+      status: '暴富商机',
+      foundAt: '翡翠港黄金交易所公告牌',
+    },
+  ],
+  openingScene: {
+    id: 'tyc-act1-opening',
+    act: '第一章 · 翡翠开港',
+    title: '黄金交易所的开市铜钟与三块无主宝地',
+    state: '进行中',
+    summary: '蔚蓝海风吹拂翡翠港白色拱廊，开市铜钟刚刚敲响！交易所大屏同时挂出西湾珍珠码头拍卖、火山矿岛资源开拓权以及一笔暴利香料紧急订单——金锚财团的代表正冷笑着举牌准备全包！',
+    goal: '打响商业帝国第一战：决定首批启动资金的落点（圈地收租 / 抢占卡坦矿岛 / 结盟套利），抢在垄断巨鳄前站稳脚跟。',
+    context: [
+      '【GM 场面】明媚的南洋阳光将翡翠港黄金交易所的琉璃穹顶照得金碧辉煌，码头上百艘商船的帆影与叮当作响的杜卡特金币声交织成最动听的财富交响曲！拍卖师高举象牙木槌宣布三大开港首单同步开放——而前排包厢里，金锚财团的傲慢代表正晃着雪茄，准备仗着雄厚资本一口气吞下全港最肥的码头！',
+      '【苏珊娜·金 · 飞快拨动红木金算盘，侧身在你耳边亮出三行闪亮测算数字】「船长，咱们手头有 600 杜卡特加一张特许地契！西湾珍珠码头只要 220 杜卡特就能拿下并立刻开张收过路租——咱们绝不能让金锚财团拿到同色连片地皮！」',
+      '【红发安妮 · 把残缺海图啪地拍在廊柱上，眼底冒着兴奋火花】「买码头固然稳，但我打听到外海火山矿岛刚露出一片无主翡翠矿加红木林！咱们现在扬帆抄近道抢先插旗建卡坦矿站，以后连金锚财团修船都得求着咱们买木头！」',
+      '【马可·波罗尼 · 摇着威尼斯金扇微笑凑过来压低嗓门】「远航船长，如果您愿意把那船现货香料先以物易物换我的红砖和银行授信，我不仅给您最优惠换算率，还送您一张能直接抽中『命运大奖』的黄金交易所入场券，如何？」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '苏珊娜·金',
+        mood: '跃跃欲试',
+        action: '已经把竞拍号牌举在胸前半寸，目光精准盯着金锚财团代表的每一次举牌小动作',
+        line: '「只要船长一点头，我立刻帮咱们用最低溢价截胡那块黄金码头！」',
+        relationHint: '专业默契满分的财会合伙人，蓄势待发',
+      },
+      {
+        actorId: 'ally-2',
+        name: '红发安妮',
+        mood: '意气风发',
+        action: '朝港外已经升起半帆的「晨星号」吹了声响亮口哨，水手们齐声欢呼回应',
+        line: '「风向正好！抢地盘就得趁别人还在会议室喝茶的时候先插上咱们的旗！」',
+        relationHint: '永远冲在最前面的热血航海拍档',
+      },
+      {
+        actorId: 'ally-3',
+        name: '马可·波罗尼',
+        mood: '笑里藏机',
+        action: '亮出两袋饱满的威尼斯红砖样品与盖有商会印章的互换契约书',
+        line: '「商场上没有永远的对手，只有最懂互利共赢的大亨，对吧？」',
+        relationHint: '抛出卡坦式资源交易橄榄枝，合作可迅速双赢起飞',
+      },
+    ],
+    choices: [
+      '大富翁圈地截胡：听从苏珊娜测算当场举牌竞拍西湾珍珠码头，立刻动用特许地契建起第一座黄金商馆坐等收租！（商贸估值/拍卖抄底）',
+      '卡坦抢岛拓荒：随红发安妮立刻驾驶「晨星号」抄珊瑚暗礁近道抢先登陆火山矿岛，占领红木与翡翠矿脉卡死财团命脉！（航道开拓/矿产勘探）',
+      '威尼斯杠杆换资源：与马可·波罗尼签下双赢资源互换协定，用红砖+信用杠杆同时撬动码头建馆与命运机会转盘！（外交并购/以物易物）',
+      '查账反杀金锚代表：请苏珊娜配合神算商盘当众核验金锚财团抵押地契的虚报估值漏洞，一举打崩其竞拍信用！（假账验真/技能验真）',
+    ],
+    choiceContexts: [
+      '经典大富翁收租滚雪球开局，现金流稳健爆发且让苏珊娜好感飙升！',
+      '经典卡坦岛抢占黄金六角矿点流，拿下稀缺资源霸权并解锁隐藏海岛迷雾。',
+      '高财商资本运作路线，拉拢马可成为商业盟友并一箭双雕玩转拍卖与命运格！',
+      '爽快商战打脸路线，开局重创垄断巨鳄财团声誉，顺带赢取整个自由商会的敬重！',
+    ],
+    selectionMode: 'single',
+  },
+};
+
+const PRESET_27_SPIRE_LABYRINTH = {
+  id: 'spire-labyrinth',
+  index: 28,
+  genreTag: '杀戮尖塔×D&D专场',
+  genreCategory: 'spire-dnd-roguelike',
+  icon: '🗼',
+  accentColor: '#7c3aed',
+  badge: '肉鸽构筑 · D&D先攻战术',
+  title: '【杀戮尖塔×D&D专场】《无尽高塔：圣遗物构筑远征》',
+  subtitle: '战后三选一加卡构筑×遗物联动×D&D先攻法位短长休 · 战技构筑/奥能法位/先攻反应/遗物共鸣 · 无限攀塔',
+  episode: '第一层 · 篝火门扉与三岔尖塔路径',
+  edition: '尖塔构筑×D&D战术远征规则 v2.2',
+  tagline: '直插星界的无限螺旋高塔每一层都分叉为【精英怪】【神秘问号】【地精商店】【宝箱圣遗物】与【安歇篝火】！每胜一战即可三选一构筑强力战技/法术牌、串联逆天被动圣遗物，并遵循 D&D 先攻顺位、法术环位与短长休战术配合——向着高塔心脏发起永无止境的爽快构筑远征吧！',
+  worldFramework: {
+    worldId: 'spire-labyrinth',
+    worldTitle: '无尽高塔：圣遗物构筑远征',
+    genreTag: '杀戮尖塔×D&D专场',
+    attributesSchema: [
+      attr('spr_deck', '战技构筑', 14, '精简牌组、串联高伤战技Combo与精准删掉废牌打造永动机流派的构筑智慧'),
+      attr('spr_spell', '奥能法位', 14, '统筹 D&D 法术环位、施放火球/护盾/反制法术与短长休恢复奥能的施法造诣'),
+      attr('spr_init', '先攻反应', 13, '决定回合制遭遇战先攻顺位、抢占第一拍先手控场与打断精英蓄力的反应力'),
+      attr('spr_relic', '遗物共鸣', 13, '激发多件高塔被动圣遗物间的离谱化学反应与辨识诅咒宝箱真伪的洞察力'),
+    ],
+    vitalsSchema: [
+      vital('hp', '远征生命', 110, 110, '攀塔生命值，可在篝火处休息回血或选择「锻造升级一张核心战技」；战败可在星界篝火中枢复活重攀', true),
+      vital('spell_slot', '战技法力槽', 80, 100, '每幕施展高环法术与爆发战技的能量点数（短休/长休与回合节点自动回充）'),
+      vital('block_armor', '格挡护甲值', 45, 100, '抵挡高塔精英意图重击的即时护盾防线，防战叠甲流的核心资本'),
+    ],
+    economyPreset: {
+      currencyName: '尖塔魂晶',
+      currencySymbol: '晶',
+      startingBalance: 260,
+      tokenName: '无尽篝火圣灰',
+      startingTokens: 3,
+      shopName: '尖塔蓝地毯 · 神秘地精商人的遗物与删卡摊',
+      shopItems: [
+        shopItem('spr-card-purge', '【删卡净化卷轴】精简牌组秘仪', 'consumable', 'rare', 75, '撕毁一张拖累手牌运转的冗余废牌或诅咒，令后续构筑连击检定永久更顺手！'),
+        shopItem('spr-fire-potion', '高塔炼金火焰爆破药水', 'consumable', 'common', 38, '无需耗费法位瞬发烈焰轰击，本轮先攻或破甲伤害检定 +3'),
+        shopItem('spr-block-potion', '铁壁圣盾药水', 'consumable', 'common', 36, '危急关头瞬间叠起厚重护盾，立即恢复 35 点格挡护甲值与 20 点远征生命'),
+        shopItem('spr-relic-vajra', '【圣遗物】金刚杵战意吊坠', 'equipment', 'epic', 155, '被动常驻力量+1，所有战技构筑与武器近战攻击检定 +3', {
+          equipSlot: 'accessory',
+          rollBonus: 3,
+          targetSkills: ['spr-sk-combo-loop', 'spr-sk-heavy-cleave'],
+        }),
+        shopItem('spr-blade-runic', '星界符文大剑（可附魔）', 'equipment', 'rare', 120, '每次释放法术后刃身附带奥能电弧，战技与先攻检定 +2', {
+          equipSlot: 'weapon',
+          rollBonus: 2,
+          targetSkills: ['spr-sk-heavy-cleave', 'spr-sk-init-ambush'],
+        }),
+        shopItem('spr-armor-mithril', '秘银法纹半身铠', 'equipment', 'rare', 115, '不阻碍施法手势的轻量神铠，格挡与豁免检定 +2', {
+          equipSlot: 'armor',
+          rollBonus: 2,
+          targetSkills: ['spr-sk-barricade-guard'],
+        }),
+        shopItem('spr-lens-mimic', '宝箱怪显形真视水晶', 'consumable', 'rare', 65, '照射高塔宝箱、神秘问号房或可疑同伴，识破伪装与陷阱（技能验真优势）', {
+          canVerifySheet: true,
+        }),
+        shopItem('spr-book-deck', '《极简无限流构筑与遗物联动手册》', 'skillbook', 'rare', 85, '领悟抽牌—回费—爆发闭环奥秘，研读后立即获得 +1 技能点', {
+          targetSkills: ['spr-sk-combo-loop'],
+        }),
+        shopItem('spr-book-dnd', '《D&D 五环战术先攻与法位协同全书》', 'skillbook', 'rare', 88, '精通短休资源规划与团队站位掩护，研读后 +1 技能点', {
+          targetSkills: ['spr-sk-arcane-burst'],
+        }),
+        shopItem('spr-pack-bossrelic', '精英掉落的星界圣遗物三选一匣', 'mystery_pack', 'epic', 130, '启封随机抽取高阶圣遗物奇物卡、稀有能力战技卡或传奇身份卡'),
+      ],
+    },
+    skillTreePreset: [
+      skillCat('spr-roguelike', '尖塔牌组构筑流', '🃏', [
+        ['spr-sk-combo-loop', '零费过牌无限连击', 'spr_deck', '精妙衔接抽牌、回费与零费飞刀/重击，一回合内打出窒息连招', 'Lv.3 战技构筑与连击检定 +2', 'Lv.5 暴击触发额外免费行动拍重创精英'],
+        ['spr-sk-heavy-cleave', '力量翻倍旋风斩', 'spr_deck', '叠加战意力量层数后挥出毁天灭地的一击，清扫群怪毫不拖泥带水', 'Lv.3 爆发攻击检定获得【优势】', 'Lv.5 击败敌人时恢复 15 点远征生命'],
+        ['spr-sk-barricade-guard', '壁垒叠甲反震', 'spr_deck', '将护甲层层垒成钢铁城墙，抵挡Boss毁灭一击后以盾猛反杀', 'Lv.3 防卫与叠甲检定 +2', 'Lv.5 回合结束保留一半未消耗护甲转入下拍'],
+      ]),
+      skillCat('spr-dnd-magic', 'D&D 奥能法位体系', '✨', [
+        ['spr-sk-arcane-burst', '三环火球术与法术超魔', 'spr_spell', '精准把控法术环位倾泻毁灭元素轰击，瞬熔高塔重甲魔像', 'Lv.3 法术施放检定 +2 且降低法力槽消耗', 'Lv.5 解锁法术双发超魔一拍覆盖全场弱点'],
+        ['spr-sk-counterspell', '反应位法术反制', 'spr_spell', '在敌方巫妖念诵致命诅咒的瞬间举手掐断其施法节点', 'Lv.3 豁免与反制检定获得【优势】', 'Lv.5 反制成功同时反吸 20 点战技法力槽'],
+        ['spr-sk-short-rest', '篝火短休与锻造精炼', 'spr_spell', '在营地短休高效回复生命法位，或趁机将一张核心战技锻造升级为+版', 'Lv.3 每次篝火休整额外恢复 25% 生命与法力', 'Lv.5 短休时可兼得回血与升级战技两项收益'],
+      ]),
+      skillCat('spr-tactical', '先攻顺位与战术配合', '⚡', [
+        ['spr-sk-init-ambush', '先攻第一拍抢占', 'spr_init', '极速拔剑起手抢占回合先攻第一顺位，在精英举锤前打断其蓄力意图', 'Lv.3 先攻与突袭检定 +3', 'Lv.5 开战首拍全队伤害与护甲获得强化'],
+        ['spr-sk-intent-read', '精英意图与弱点勘破', 'spr_relic', '精准洞悉敌方下回合究竟是重击、上诅咒还是叠盾，并看穿宝箱怪伪装', 'Lv.3 技能验真与意图洞察检定 +2', 'Lv.5 直接暴露Boss本阶段致命弱点破防点'],
+        ['spr-sk-flank-assist', '夹击援护与借机攻击', 'spr_init', '与前排战士或游侠形成完美 D&D 夹击站位，放大同伴协同援护加值', 'Lv.3 同伴协力援护加值额外 +1', 'Lv.5 敌方试图后撤施法时自动触发凌厉借机斩'],
+      ]),
+      skillCat('spr-relics', '圣遗物共鸣与事件', '🏺', [
+        ['spr-sk-relic-synergy', '圣遗物连锁共振', 'spr_relic', '把看似不起眼的普通遗物拼出离谱化学反应，战力呈指数级膨胀', 'Lv.3 装备与奇物卡加值额外提升', 'Lv.5 每次进入新层自动触发一次良性圣遗物祝福'],
+        ['spr-sk-mystery-room', '问号事件房间趋吉避凶', 'spr_relic', '在尖塔神秘问号房识破贪婪祭坛陷阱，稳稳拿走无副作用顶级圣遗物', 'Lv.3 神秘事件与陷阱豁免检定 +2', 'Lv.5 识破假雕像与伪装商人的真实底细'],
+        ['spr-sk-goblin-haggle', '蓝地毯地精商议价', 'spr_relic', '跟爱钱的尖塔地精商人熟络砍价，低价淘到删卡卷轴与稀有遗物', 'Lv.3 商店购买与删卡享额外优惠', 'Lv.5 每次遇到商店可额外免费刷出一件稀有遗物'],
+      ]),
+    ],
+    cardsPreset: {
+      identity: [
+        cardDef('spr-id-ironclad', 'identity', '铁甲构筑战圣', 'epic', '每战结束自动汲取燃烧之血愈合伤口，越战越勇', {
+          passiveTrait: '战技构筑与力量爆发 +2',
+          bonusSkill: 'spr-sk-heavy-cleave',
+          bonusCurrency: 60,
+        }),
+        cardDef('spr-id-chronomage', 'identity', '星界法位塑能法师', 'rare', '精通超魔双发与法术反制，用智慧主宰回合先攻', {
+          passiveTrait: '奥能法位与反制检定 +2',
+          bonusSkill: 'spr-sk-arcane-burst',
+        }),
+        cardDef('spr-id-rogue', 'identity', '零费飞刀猎宝游侠', 'rare', '一眼看穿宝箱怪与精英意图，一回合倾泻漫天零费毒刃', {
+          passiveTrait: '先攻反应与遗物共鸣 +2',
+          bonusSkill: 'spr-sk-combo-loop',
+        }),
+      ],
+      ability: [
+        cardDef('spr-ab-apotheosis', 'ability', '【神化】全牌瞬间升级为+版', 'epic', '所有战技与法术金光璀璨，本次决战检定获得【优势】并 +1', {
+          advantage: true,
+          rollBonus: 1,
+        }),
+        cardDef('spr-ab-action-surge', 'ability', 'D&D 战士【动作如潮】爆发', 'rare', '瞬间挤出额外战术行动拍，本次检定总值 +4', {
+          rollBonus: 4,
+        }),
+        cardDef('spr-ab-vault-skip', 'ability', '【腾跃】强行夺取额外回合', 'common', '直接跳过敌方蓄力意图，使本次突袭或破防 DC -3', {
+          dcShift: -3,
+        }),
+      ],
+      item: [
+        cardDef('spr-it-neow-blessing', 'item', '高塔古鲸赠予的「星界初生祝福」', 'legendary', '每开启新一层远征自动回满部分战技法力槽并赐予一次三选一构筑契机'),
+        cardDef('spr-it-campfire-flint', 'item', '便携星火打火石', 'rare', '可在危急时刻就地触发一次小队短休回复状态'),
+        cardDef('spr-it-cursed-key', 'item', '【诅咒圣遗物】蓝宝石魔钥', 'cursed', '每拍额外提供强力法力加持，但每次开宝箱需防备附带一张小诅咒牌'),
+      ],
+    },
+    directorOverrides: {
+      revealStyle: 'infinite-flow',
+      pacingSpeed: 4,
+      difficultyTier: 'balanced',
+      chaosLevel: 55,
+      partyEcology: 'pure-coop',
+      resurrectionLaw: 'hub-exchange-revive',
+      fogOfWar: {
+        maskHiddenSecrets: true,
+        maskExactAffinity: true,
+        trustGatedSheet: true,
+        trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      },
+      boardGameModules: {
+        deckbuilderRoguelike: { enabled: true },
+        dndTactical: { enabled: true },
+      },
+      romanceAndParty: {
+        romanceMode: 'free-organic',
+        romanceWeight: 40,
+        jealousyTension: 20,
+        partyAutonomy: 85,
+        campEventFreq: 2,
+      },
+      worldLore: {
+        genre: '杀戮尖塔肉鸽卡牌构筑 × D&D 先攻法位战术 × 无限攀塔远征',
+        powerTier: '三选一构筑卡牌、被动圣遗物联动、D&D 法术环位与短长休团队协作',
+        coreRules: '默认开启【🃏 构筑肉鸽（战后三选一加卡与遗物）】与【🐉 D&D 战术（先攻/法位/短长休）】双模块（均可随时热开关！），采用【♾ 无限章节爽玩】攀塔架构：每通关一层塔层结算魂晶、三选一新卡与Boss圣遗物，并可无缝踏入更高星界塔层！',
+        factionsText: '星界远征冒险团、蓝地毯中立地精商会、高塔觉醒者与古代机械守望者军团。',
+        worldCrisisLevel: 72,
+        customNotes: '极致爽快的构筑成长正反馈、篝火夜话温情与精英意图见招拆招的纯正地牢策略感！',
+      },
+      boss: {
+        enabled: true,
+        name: '高塔之心 · 千面星界守望者',
+        title: '矗立在螺旋尖塔顶端、会随玩家流派自适应变换形态的终极构筑试炼者',
+        archetype: 'titan-colossus',
+        phases: 3,
+        currentPhase: 1,
+        powerScale: 1.35,
+        doomClock: { label: '星界高塔层顶吞噬脉冲', value: 1, max: 7, note: '满格时本层守关巨像苏醒，开启最终Boss战！' },
+        foreshadowing: 'high',
+        allowWeaknessBreak: true,
+        discoveredWeaknesses: [],
+      },
+    },
+    blueprint: {
+      corePremise: '在螺旋直插星海的无尽高塔底层，远古巨鲸的回声将三件初生圣遗物与三张空白构筑卡交到你手中！眼前分岔出精英试炼厅、地精蓝地毯商店与闪烁奇异微光的神秘问号房——组建你的 D&D 铁三角远征队，一关接一关滚出逆天圣遗物联动，一路打穿高塔心脏！',
+      centralConflict: '在贪婪追求精英圣遗物与稳健篝火休整间拿捏风险收益，打造出足以击碎星界高塔心脏的终极神级构筑。',
+      routeBranches: [
+        routeDef('route-infinite-combo', '极简永动·无限流构筑线', '疯狂删废牌堆过牌，打造单回合秒杀精英的丝滑无限连击神流派'),
+        routeDef('route-relic-hunter', '猎杀精英·满屏圣遗物线', '专挑高危精英怪与宝箱房硬刚，靠十余件圣遗物离谱联动平推塔顶'),
+        routeDef('route-dnd-synergy', '奥能铁三角·D&D战术协同线', '战法牧完美站位与法位短长休规划，以教科书级小队配合克敌制胜'),
+        routeDef('route-campfire-tale', '星火夜话·永伴攀塔线', '在每一座温暖篝火旁深化同伴羁绊，携手揭开高塔为何矗立星海的古老秘密'),
+      ],
+      endings: [
+        endingDef('true', '真结局', '碎心见星海：高塔心脏坍缩与无限新纪元', '凑齐红蓝绿三枚隐藏钥匙并凭神级构筑击碎千面高塔之心', '高塔穹顶化作漫天绚烂星河，你们踩着破碎的石阶望见了更辽阔的星界群塔——第 2 章无限攀登开启！', 15),
+        endingDef('heroic', '王道结局', '塔顶凯歌：镌刻在星碑上的完美构筑', '堂堂正正击败第三幕守关巨像登顶尖塔王座', '蓝地毯地精商人欢呼着为你捧上满袋尖塔魂晶，你们的名字成了后来攀塔者争相效仿的传说流派。', 25),
+        endingDef('bittersweet', '代价结局', '余烬犹温：留给下一批攀塔者的传奇遗物', '打通塔顶但核心圣遗物在终极一击中燃尽成灰', '你们把最后的战技手札留在第一层篝火石旁，微笑转身走向下一段黎明旅途。', 15),
+        endingDef('twist', '颠覆结局', '新任塔主：执掌星界迷宫规则的构筑之神', '解析高塔核心代码将其改造成属于冒险者自己的移动空中堡垒', '高塔不再吞噬灵魂，而成了全宇宙冒险者切磋构筑与交易奇珍的星界圣地！', 10),
+        endingDef('bond', '羁绊结局', '星海篝火旁：永远不散的铁三角小队', '与两位核心远征伙伴默契满值共同击败高塔之心并相约无限续章', '只要篝火还亮着、战友还在身旁，再高再险的螺旋尖塔都不过是并肩谈笑的后花园。', 20),
+        endingDef('doom', '坏结局', '魂归底层篝火：构筑未竟的重开之约', '在精英伏击或高塔之心重击下团灭，被古鲸传送回一层篝火重启', '古鲸在星雾中低鸣：「记住这一次失败的教训，挑一份新的初始祝福再次攀登吧。」', 15),
+      ],
+    },
+  },
+  startingPlayer: {
+    name: '洛林·星刃',
+    role: '星界尖塔远征小队战术构筑师',
+    school: '高塔底层篝火营',
+    path: '战技连击 / 先攻战术',
+    realm: '尖塔第 1 层启程者',
+    quote: '给我一次删废牌的机会和一件好圣遗物，我能把精英怪的血条当场清空！',
+    note: '背负符文长剑与构筑卡匣的冷静远征者，手腕亮着古鲸赐予的微光印记。',
+    skills: ['牌组构筑', '先攻抢拍', '遗物解析'],
+    abilities: [
+      { id: 'ab-spr-strike', name: '战术痛击', desc: '施加易伤破甲，让接下来同伴的攻击伤害暴涨' },
+      { id: 'ab-spr-guard', name: '铁壁格挡', desc: '预判精英意图提前抬盾化解重锤冲击' },
+    ],
+    items: ['初生符文长剑', '古鲸祝福吊坠', '高塔三岔路径羊皮图'],
+    initialSkillLevels: { 'spr-sk-combo-loop': 1, 'spr-sk-init-ambush': 1 },
+  },
+  startingParty: [
+    allyDef({
+      id: 'ally-1',
+      name: '芙蕾雅·盾歌',
+      publicRole: '圣光叠甲圣武士兼前排壁垒',
+      school: '晨曦圣盾修会',
+      path: '壁垒叠甲 · 圣疗护航',
+      faction: 'ally',
+      quote: '把后背交给我！只要我盾牌上的圣纹还亮着，前面那头精英怪连你一片衣角都碰不到！',
+      note: '金发编成利落麻花辫、手持鸢形圣盾的可靠女圣武士，篝火休整时总把最暖和的位子留给大家。',
+      skills: ['圣光壁垒', '至圣斩', '战地圣疗'],
+      items: ['晨曦鸢形圣盾', '圣光短休护符'],
+      vitals: [
+        vital('hp', '远征生命', 120, 120, '', true),
+        vital('spell_slot', '战技法力槽', 70, 100, ''),
+        vital('block_armor', '格挡护甲值', 75, 100, ''),
+      ],
+      affinity: 34,
+      trust: 38,
+      stage: '熟稔',
+      attitudeHint: '态度：温暖坚毅的王牌前排，最值得信赖的盾牌与精神支柱',
+      assistBonus: 2,
+      memories: ['第一层入口遭遇史莱姆伏击时一步踏前替你全额挡下了酸液飞溅'],
+      secrets: [
+        {
+          category: 'motive',
+          hint: '她圣盾内侧刻着一个并非她本人的古老骑士徽号，每次经过高塔石碑都会驻足轻抚。',
+          truth: '她敬爱的导师曾攀至高塔第 50 层音讯全无，她来此远征正是为了找回导师遗落的高塔红钥匙并完成未竟之战。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-2',
+      name: '赛琳娜·星穹',
+      publicRole: '专精三环火球与法术反制的毒舌精灵法师',
+      school: '星界奥术学院',
+      path: '奥能超魔 · 毒刃控场',
+      faction: 'ally',
+      quote: '喂，别光顾着挥剑！把那件加奥能的圣遗物留给我，下回合我一发超魔火球直接清场给你看！',
+      note: '银紫长发、戴着尖顶星纹巫师帽的傲娇天才精灵法师，嘴上嫌弃体力活，关键时刻法术反制却比谁都准。',
+      skills: ['三环火球术', '法术反制', '奥能解析'],
+      items: ['星穹法杖', '浓缩法力药水'],
+      vitals: [
+        vital('hp', '远征生命', 86, 86, '', true),
+        vital('spell_slot', '战技法力槽', 100, 100, ''),
+        vital('block_armor', '格挡护甲值', 40, 100, ''),
+      ],
+      affinity: 28,
+      trust: 34,
+      stage: '熟稔',
+      attitudeHint: '态度：口硬心软的火力核心，只要你配合她的法位节奏便傲娇夸你一句',
+      assistBonus: 2,
+      memories: ['在篝火旁嘴硬说顺手，其实偷偷帮你给符文长剑附了一层冰霜光效'],
+      secrets: [
+        {
+          category: 'past',
+          hint: '她法帽里总悄悄藏着一枚会在高塔深处发出共鸣低鸣的蓝宝石钥匙碎片。',
+          truth: '她是高塔初代建造大法师的远支血脉，体内天然带有开启「星界隐藏终层」的钥匙印记。',
+        },
+      ],
+    }),
+    allyDef({
+      id: 'ally-3',
+      name: '吱吱（格林）',
+      publicRole: '背着超大行囊、爱捡圣遗物的机灵地精斥候',
+      school: '蓝地毯自由探险行',
+      path: '宝箱鉴定 · 零费暗器',
+      faction: 'ally',
+      quote: '嘘！老板别乱踢那只金宝箱——它呼吸频率比普通木箱快两拍，绝对是伪装的宝箱怪！交给我先丢颗烟雾弹！',
+      note: '戴着黄铜护目镜、嗓音清脆机敏的小个子地精斥候，虽贪财爱闪亮亮，但在尖塔找密道和躲陷阱简直神了。',
+      skills: ['宝箱怪辨识', '零费飞刀', '蓝地毯砍价'],
+      items: ['真视放大护目镜', '一袋闪光飞刀'],
+      vitals: [
+        vital('hp', '远征生命', 90, 90, '', true),
+        vital('spell_slot', '战技法力槽', 75, 100, ''),
+        vital('block_armor', '格挡护甲值', 50, 100, ''),
+      ],
+      affinity: 30,
+      trust: 32,
+      stage: '熟稔',
+      attitudeHint: '态度：财迷但极讲江湖信用，有他在绝不白吃问号房黑亏',
+      assistBonus: 1,
+      memories: ['刚才在蓝地毯摊位帮你生生砍下了三成删卡手续费'],
+      secrets: [
+        {
+          category: 'identity',
+          hint: '高塔里那位神秘的蓝地毯大商人看见他竟然毕恭毕敬地鞠了个躬。',
+          truth: '他其实是蓝地毯地精商会的逃家少东家，嫌天天守摊太无聊才偷跑出来跟着真正有趣的冒险团亲身攀塔！',
+        },
+      ],
+    }),
+  ],
+  startingClues: [
+    {
+      id: 'clue-01',
+      title: '第一层分岔路图：精英红门 vs 神秘问号 vs 蓝地毯商店',
+      detail: '左侧红门传来重甲守卫巡逻声（击败必掉稀有圣遗物 + 三选一金卡）；中路问号房泛着紫雾；右侧飘来蓝地毯地精商人的吆喝香茶味。',
+      status: '攀塔路线',
+      foundAt: '螺旋尖塔第 1 层大厅',
+    },
+  ],
+  openingScene: {
+    id: 'spr-act1-opening',
+    act: '第一层 · 尖塔启程',
+    title: '古鲸低鸣与三岔星界石门的首轮构筑抉择',
+    state: '进行中',
+    summary: '螺旋高塔第一层的蓝色星火篝火噼啪跃动，古鲸赐福的余温尚未散去！前方三道刻满符文的古老石门同时敞开：左手精英试炼红门战意滚烫、正中问号密室藏着未知奇遇、右手蓝地毯商人正冲你热情招手！',
+    goal: '选定第一层攀塔路线，打出首场构筑/战术开门红并赢取第一件强力圣遗物或核心新卡。',
+    context: [
+      '【GM 场面】高耸入云的灰白石阶在头顶盘旋隐入星雾，空气里弥漫着奥术火花与篝火松脂的气息。你展开羊皮攀塔路径图，三道风格迥异的石门就在十步之前——每一场胜利都将为你奉上「三选一构筑强化」，而每一次抉择都在悄悄塑造你们小队通关高塔心脏的终极流派！',
+      '【芙蕾雅·盾歌 · 咚地将晨曦鸢形圣盾顿在石砖上，战意昂扬却又不失稳健】「左侧精英红门里盘踞着一头『符文三哨卫』！虽然硬茬，但拿下它就能直接抱走第一件高阶圣遗物——洛林，我的壁垒已就绪，敢不敢开局就冲精英？」',
+      '【赛琳娜·星穹 · 轻晃星穹法杖在指尖燃起一簇湛蓝火苗，斜眼轻哼】「冲精英之前最好看看自己的初始废牌好吗？右侧蓝地毯商人正在打折卖【删卡净化卷轴】和金刚杵吊坠，先精简牌组配齐法位再去炸精英才叫优雅的战术！」',
+      '【吱吱 · 推下黄铜护目镜趴在正中问号石门缝隙偷看了一秒，兴奋得耳朵直抖】「哇哦！中间问号房里摆着一只会冒金光的神龛宝箱！不过旁边石像眼神怪怪的……老板，要不要带我去验验是白捡传说遗物还是伪装宝箱怪？」',
+    ].join('\n\n'),
+    partyBeats: [
+      {
+        actorId: 'ally-1',
+        name: '芙蕾雅·盾歌',
+        mood: '铁壁迎战',
+        action: '检查完圣盾绑带，向你露出灿烂而令人安心的骑士微笑',
+        line: '「不管选哪扇门，我永远走第一位替大家吃下先手攻击！」',
+        relationHint: '无条件力挺你的路线拍板，随时准备开盾顶上',
+      },
+      {
+        actorId: 'ally-2',
+        name: '赛琳娜·星穹',
+        mood: '冷静算计',
+        action: '在半空划出三道法术环位微光，已经算好了两套清场火球公式',
+        line: '「先说好，要是打精英拿了法系遗物，必须第一个分给我用！」',
+        relationHint: '嘴硬傲娇但早已进入最佳施法战斗状态',
+      },
+      {
+        actorId: 'ally-3',
+        name: '吱吱',
+        mood: '机灵猎宝',
+        action: '把两把零费闪光飞刀转得呼呼生风，鼻尖嗅着问号房飘来的金币香气',
+        line: '「富贵险中求嘛！有我这双真视护目镜在，宝箱怪休想咬到咱们！」',
+        relationHint: '跃跃欲试要帮你把第一层收益薅到极致',
+      },
+    ],
+    choices: [
+      '硬刚左侧精英红门：抢占 D&D 先攻第一拍，配合芙蕾雅叠甲与赛琳娜火球集火击溃符文哨卫，直取首件精英圣遗物与三选一金卡！（先攻反应/战技构筑）',
+      '先逛右侧蓝地毯商店精简牌组：让吱吱发挥少东家砍价本事低价买下删卡卷轴与金刚杵吊坠，打造丝滑起手再稳步攀塔！（地精商议价/构筑优化）',
+      '勇闯正中神秘问号房验宝：结合真视护目镜与遗物共鸣识破金龛机关真伪，零损白嫖高阶圣遗物或反杀宝箱怪！（遗物共鸣/技能验真）',
+      '篝火短休锻造起手神卡：先在蓝色星火旁将主力战技锻造升级为【+】版并倾听两位同伴攀塔心愿，以巅峰状态迎战整层！（篝火短休/团队协同）',
+    ],
+    choiceContexts: [
+      '最热血的肉鸽高风险高回报开局！赢下精英立刻起飞，圣遗物+三选一构筑直接成型！',
+      '顶级尖塔老手运营开局，前期先删废牌配核心装备，中后期牌组运转如丝般顺滑。',
+      '刺激猎宝开局，发挥吱吱的真视专长规避诅咒陷阱，大概率挖出改变流派走向的惊喜奇物。',
+      '稳健 D&D 战术与羁绊流，直接把主力牌升至+版并迅速拉近与芙蕾雅、赛琳娜的默契！',
+    ],
+    selectionMode: 'single',
+  },
+};
+
 /* -------------------------------------------------------------------------- */
-/* 20 套内置标准剧本总表与索引                                                   */
+/* 28 套内置标准剧本总表与索引（#1 云津问剑录 · #2~#21 跨题材 · #22~#28 桌游专场） */
 /* -------------------------------------------------------------------------- */
 
-export const BUILT_IN_CAMPAIGNS = [
+export const RAW_BUILT_IN_CAMPAIGNS_LIST = [
+  PRESET_00_YUNJIN_WENJIAN,
   PRESET_01_INFINITE_STATION,
   PRESET_02_EERIE_REVIVAL,
   PRESET_03_DOOMSDAY_TRAIN,
@@ -7363,7 +10466,470 @@ export const BUILT_IN_CAMPAIGNS = [
   PRESET_18_ARK_ROYALE,
   PRESET_19_TANG_DETECTIVE,
   PRESET_20_VILLAIN_REWRITE,
+  PRESET_21_BLOOD_MOON_WEREWOLF,
+  PRESET_22_CLOCKTOWER_CATHEDRAL,
+  PRESET_23_AVALON_ROUNDTABLE,
+  PRESET_24_SANGUO_STRATAGEM,
+  PRESET_25_VEGAS_GAMBIT,
+  PRESET_26_TYCOON_ARCHIPELAGO,
+  PRESET_27_SPIRE_LABYRINTH,
 ];
+
+export const DURATION_MODE_META = {
+  'short-sprint': {
+    id: 'short-sprint',
+    label: '⚡ 2～3h 速通排行短局',
+    targetNodes: 3,
+    desc: '跑完 2～3 个核心关卡节点即完赛结算，按金币、生命存活、等级技能、线索奇物综合打分排定第 1/2/3 名！',
+  },
+  'feature-4h': {
+    id: 'feature-4h',
+    label: '🎬 3～5h 黄金单话剧场',
+    targetNodes: 5,
+    desc: '完整五幕起承转合剧场体验，随路线选择自然收敛至 6 大主题结局之一。',
+  },
+  'multi-day': {
+    id: 'multi-day',
+    label: '🏛 多日长线战役',
+    targetNodes: 10,
+    desc: '跨多日宏大篇章推进，深挖阵营博弈、角色成长与多线长情羁绊。',
+  },
+  'endless-chapters': {
+    id: 'endless-chapters',
+    label: '♾ 无限章节爽玩',
+    targetNodes: 0,
+    desc: '无终局封顶！第 1 章 → 第 2 章 → 第 3 章无限续章，每过一章发放结算奖励并刷新个人货架！',
+  },
+};
+
+const PRESET_DURATION_CONFIG = {
+  'yunjin-wenjian': { mode: 'feature-4h', label: '🎬 3～4h 黄金剧场（可续章）' },
+  'infinite-station': { mode: 'endless-chapters', label: '♾ 无限章节爽玩' },
+  'eerie-revival': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'doomsday-train': { mode: 'multi-day', label: '🏛 多日长线战役' },
+  'xianxia-farming': { mode: 'endless-chapters', label: '♾ 无限章节爽玩' },
+  'cozy-retirement': { mode: 'endless-chapters', label: '♾ 无限章节爽玩' },
+  'urban-romance': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'cyberpunk-edge': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'cthulhu-1928': { mode: 'short-sprint', label: '⚡ 2～3h 速通排行短局' },
+  'manor-mystery': { mode: 'short-sprint', label: '⚡ 2～3h 速通排行短局' },
+  'sword-sect': { mode: 'multi-day', label: '🏛 多日长线战役' },
+  'space-opera': { mode: 'multi-day', label: '🏛 多日长线战役' },
+  'fantasy-dungeon': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'wuxia-inn': { mode: 'short-sprint', label: '⚡ 2～3h 速通排行短局' },
+  'campus-occult': { mode: 'short-sprint', label: '⚡ 2～3h 速通排行短局' },
+  'palace-intrigue': { mode: 'multi-day', label: '🏛 多日长线战役' },
+  'steampunk-airship': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'monster-tamer': { mode: 'endless-chapters', label: '♾ 无限章节爽玩' },
+  'ark-royale': { mode: 'short-sprint', label: '⚡ 2～3h 速通排行短局' },
+  'tang-detective': { mode: 'feature-4h', label: '🎬 3～5h 黄金单话剧场' },
+  'villain-rewrite': { mode: 'multi-day', label: '🏛 多日长线战役' },
+  'blood-moon-werewolf': { mode: 'short-sprint', label: '⚡ 2～3h 血月狼人杀速通局' },
+  'clocktower-cathedral': { mode: 'short-sprint', label: '⚡ 2～3h 血染钟楼速通局' },
+  'avalon-roundtable': { mode: 'short-sprint', label: '⚡ 2～3h 阿瓦隆五征速通局' },
+  'sanguo-stratagem': { mode: 'feature-4h', label: '🎬 3～5h 赤壁锦囊黄金局' },
+  'vegas-gambit': { mode: 'short-sprint', label: '⚡ 2～3h 霓虹千王派对局' },
+  'tycoon-archipelago': { mode: 'endless-chapters', label: '♾ 无限章节群岛商战' },
+  'spire-labyrinth': { mode: 'endless-chapters', label: '♾ 无限章节攀塔构筑' },
+};
+
+const CANONICAL_BOARD_GAME_MODULE_IDS = [
+  'werewolfExile',
+  'bloodOnClocktower',
+  'avalonSecretRoles',
+  'jubenshaClueSearch',
+  'sanguoshaCombat',
+  'cocSanity',
+  'dndTactical',
+  'deckbuilderRoguelike',
+  'monopolyTrading',
+  'texasHoldemGambit',
+  'unoChainReaction',
+  'catanResourceWar',
+];
+
+/**
+ * 各内置剧本默认启用的热插拔桌游模块（全部 12 项均可在建团与局中随时动态开关！）：
+ * - `werewolfExile`（昼夜放逐投票）默认仅在 #22《血月古堡》与 #23《午夜钟楼》两套专场开启，其余 26 套合作/剧情/桌游剧本默认关闭（绝不硬编码强制放逐）！
+ * - #22~#28 七套豪华桌游专场已覆盖全部 12 大热插拔模块，玩家随时可自由组合或关闭。
+ */
+const PRESET_BOARD_GAME_DEFAULTS = {
+  'blood-moon-werewolf': ['werewolfExile'],
+  'clocktower-cathedral': ['bloodOnClocktower', 'werewolfExile'],
+  'avalon-roundtable': ['avalonSecretRoles', 'catanResourceWar'],
+  'sanguo-stratagem': ['sanguoshaCombat', 'catanResourceWar'],
+  'vegas-gambit': ['texasHoldemGambit', 'unoChainReaction', 'monopolyTrading'],
+  'tycoon-archipelago': ['monopolyTrading', 'catanResourceWar'],
+  'spire-labyrinth': ['deckbuilderRoguelike', 'dndTactical'],
+  'cthulhu-1928': ['cocSanity'],
+  'eerie-revival': ['cocSanity'],
+  'manor-mystery': ['jubenshaClueSearch'],
+  'tang-detective': ['jubenshaClueSearch'],
+  'fantasy-dungeon': ['dndTactical'],
+  'infinite-station': ['deckbuilderRoguelike'],
+  'palace-intrigue': ['catanResourceWar'],
+  'ark-royale': ['avalonSecretRoles'],
+  'cyberpunk-edge': ['texasHoldemGambit'],
+  'wuxia-inn': ['sanguoshaCombat'],
+  'steampunk-airship': ['monopolyTrading'],
+  'campus-occult': ['unoChainReaction'],
+};
+
+function buildDefaultBoardGameModulesMap(enabledList = [], overrides = null) {
+  const enabledSet = new Set(Array.isArray(enabledList) ? enabledList : []);
+  const out = {};
+  for (const modId of CANONICAL_BOARD_GAME_MODULE_IDS) {
+    const rawPatch = overrides && typeof overrides === 'object' ? overrides[modId] : undefined;
+    let enabled = enabledSet.has(modId);
+    if (typeof rawPatch === 'boolean') enabled = rawPatch;
+    else if (rawPatch && typeof rawPatch === 'object' && typeof rawPatch.enabled === 'boolean') {
+      enabled = rawPatch.enabled;
+    }
+    out[modId] = {
+      ...(rawPatch && typeof rawPatch === 'object' ? deepClone(rawPatch) : {}),
+      enabled,
+    };
+  }
+  return out;
+}
+
+/**
+ * 供「＋ AI 自适应创造新剧本」零打字点选共创向导使用的灵感推荐池
+ */
+export const CO_CREATION_INSPIRATIONS = {
+  worldHooks: [
+    { id: 'hook-abyss-bistro', label: '🐙 深海一万米：潜艇怪兽米其林食堂', idea: '驾驶蒸汽核潜艇在万米海沟猎捕不可名状海怪，烹成治愈理智的极品料理招待深海奇客。' },
+    { id: 'hook-cyber-taoist', label: '☯️ 赛博修真：霓虹天庭与赛博符剑司', idea: '巨企用服务器豢养香火神明，你身怀古法剑丸与黑客符箓在赛博九重天斩妖除魔。' },
+    { id: 'hook-time-hotel', label: '⏳ 莫比乌斯午夜旅馆：十次循环救赎', idea: '困在暴风雪山巅旅馆的午夜两小时循环里，每次重开保留记忆与奇物，拯救所有房客逃出生天。' },
+    { id: 'hook-sky-academy', label: '🐉 浮空龙骑士学院与失落龙蛋社', idea: '在云端魔法群岛经营快倒闭的育龙社团，把一颗被当成废石的黑龙蛋养成冠军神龙。' },
+    { id: 'hook-silkroad-mecha', label: '🏜️ 大漠机关城：敦煌飞天与发条木甲', idea: '丝绸古道下的墨家与鲁班遗迹苏醒，驾驶青铜木甲巨兽护送西域奇珍穿越流沙鬼国。' },
+    { id: 'hook-ghost-bookstore', label: '📚 午夜旧书店：替亡者圆梦的捉刀人', idea: '经营老城区只在零点开门的旧书店，进入古籍残卷的世界替执念未消的故人改写遗憾结局。' },
+    { id: 'hook-mars-colony', label: '🪐 火星穹顶农场：红色荒原开拓物语', idea: '在火星地下熔岩洞改造生态温室、组装漫游车、救助迷航宇航员，把荒芜星站建成温暖家园。' },
+    { id: 'hook-opera-phantom', label: '🎭 歌剧院假面舞会：怪盗与名侦探双人舞', idea: '黄金年代海上豪华邮轮假面舞会，白天是优雅名流，夜晚在怪盗预告函与阴谋间华丽周旋。' },
+    { id: 'hook-demon-king-hr', label: '🏰 魔王城破产重组：打工人勇者当宰相', idea: '讨伐完魔王发现魔王城欠债百万金币，干脆留下来带着傲娇魅魔与骷髅将军搞旅游基建致富。' },
+    { id: 'hook-train-dimension', label: '🚂 银河铁道夜行：停靠梦境的七号站台', idea: '登上穿梭于人类梦境与记忆碎片的星夜蒸汽列车，每一站都是风格迥异的奇幻箱庭世界。' },
+  ],
+  durationModes: Object.values(DURATION_MODE_META),
+  openingIdentities: [
+    { id: 'perk-copycat', label: '📖 看啥学啥的野路子奇才', desc: '自带临摹学习天赋，观察同伴或对手出招即可化为己用' },
+    { id: 'perk-rich-patron', label: '💰 揣着神秘黑金卡的隐世少东家', desc: '开局资金翻倍，专属货架自带高阶奇珍折扣与人脉特权' },
+    { id: 'perk-silver-tongue', label: '💬 先声夺人的满分嘴炮王', desc: '每幕首次交涉、唬骗或抢理稳获优势，能动嘴绝不白挨打' },
+    { id: 'perk-relic-bearer', label: '🗝️ 身怀半块古神器的宿命之子', desc: '随身携带一件随剧情逐步解封的传说级成长型本命奇物' },
+    { id: 'perk-doctor-chef', label: '🍲 医食双绝的团队定海神针', desc: '精通疗伤与营地料理，休整时大幅恢复全队状态与同伴好感' },
+    { id: 'perk-retired-ace', label: '🏖️ 假装萌新的满级隐退大佬', desc: '平时散漫藏拙，危急关头可短暂解封压箱底绝技惊艳救场' },
+  ],
+  partyVibes: [
+    { id: 'vibe-coop-romance', label: '💕 1主角+3鲜明同伴 · 自由心动群像', partyEcology: 'pure-coop', romanceMode: 'free-organic' },
+    { id: 'vibe-shuraba-fun', label: '🔥 欢喜冤家与轻喜剧修罗场', partyEcology: 'pure-coop', romanceMode: 'shuraba-comedy' },
+    { id: 'vibe-pure-comrades', label: '⚔️ 纯粹热血生死战友情（无恋爱）', partyEcology: 'pure-coop', romanceMode: 'platonic-only' },
+    { id: 'vibe-fog-recruit', label: '🕵️ 迷雾试探 · 敌友难辨拉拢破局', partyEcology: 'fog-recruitment', romanceMode: 'free-organic' },
+    { id: 'vibe-faction-pvp', label: '🎯 多阵营潜伏博弈 · 智斗背刺局', partyEcology: 'faction-pvp', romanceMode: 'free-organic' },
+    { id: 'vibe-single-pure', label: '🌙 宿命救赎 · 纯爱单线双向奔赴', partyEcology: 'pure-coop', romanceMode: 'single-lock' },
+  ],
+};
+
+export function sampleCoCreationChips(count = 6, rng = Math.random) {
+  const pool = CO_CREATION_INSPIRATIONS.worldHooks.slice();
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  return {
+    worldHooks: pool.slice(0, Math.max(1, Math.min(count, pool.length))),
+    durationModes: CO_CREATION_INSPIRATIONS.durationModes,
+    openingIdentities: CO_CREATION_INSPIRATIONS.openingIdentities,
+    partyVibes: CO_CREATION_INSPIRATIONS.partyVibes,
+  };
+}
+
+const PRESET_SOCIAL_DEDUCTION_TUNING = {
+  'manor-mystery': {
+    partyTrust: { 'ally-1': 20, 'ally-2': 14, 'ally-3': 16 },
+    deceptions: {
+      'ally-2': {
+        active: true,
+        deceptionDc: 13,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['空的镇静剂安瓿瓶', '伪造的精神鉴定书残页'],
+        plantedFakeItems: ['未开封维他命糖片'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 16,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '当钟楼进入终夜审判或落单搜证时，借机关反锁实施灭口',
+        fakeHp: 72,
+        fakeMaxHp: 75,
+        fakeAttributes: { insight: 10, rhetoric: 11, deduction_logic: 11, forensics: 9, reflex_guard: 8 },
+        hiddenItems: ['吸烟室密室钓鱼线滑轮', '钟楼顶层七号真钥匙', '氰化钾怀表暗格'],
+        plantedFakeItems: ['普通薄荷润喉糖'],
+      },
+    },
+  },
+  'ark-royale': {
+    partyTrust: { 'ally-1': 20, 'ally-2': 15, 'ally-3': 10 },
+    deceptions: {
+      'ally-2': {
+        active: true,
+        deceptionDc: 14,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['备用微型C4起爆器'],
+        plantedFakeItems: ['空军用水壶'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 15,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '抢夺空投开箱瞬间或终圈仅剩三席名额时从背后暴起发难',
+        fakeHp: 78,
+        fakeMaxHp: 80,
+        fakeAttributes: { vigilance: 9, cqc_lethal: 8, mind_bluff: 10, trap_craft: 8, zone_sprint: 11 },
+        hiddenItems: ['袖口弹簧三棱刺（藏匿）', '主办方双倍猎杀激励芯片'],
+        plantedFakeItems: ['大学生社团门禁卡'],
+      },
+    },
+  },
+  'palace-intrigue': {
+    partyTrust: { 'ally-1': 16, 'ally-2': 24, 'ally-3': 18 },
+    deceptions: {
+      'ally-1': {
+        active: true,
+        deceptionDc: 16,
+        canBetrayAtHighTrust: false,
+        fakeHp: 75,
+        fakeMaxHp: 75,
+        hiddenItems: ['东宫旧部暗卫调令'],
+        plantedFakeItems: ['静心佛经手抄卷'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 14,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['相府管家送来的续命参药礼单'],
+        plantedFakeItems: ['普通巡夜腰牌'],
+      },
+    },
+  },
+  'infinite-station': {
+    partyTrust: { 'ally-1': 34, 'ally-2': 38, 'ally-3': 16 },
+    deceptions: {
+      'ally-3': {
+        active: true,
+        deceptionDc: 15,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '零号隐藏餐车开启且小队残血无力制衡时可能抢夺S级权限票单飞',
+        fakeHp: 82,
+        fakeMaxHp: 85,
+        hiddenItems: ['00:00零号餐车右半张暗票', '猎杀队神经麻痹毒针'],
+        plantedFakeItems: ['市一院外科胸牌'],
+      },
+    },
+  },
+  'cyberpunk-edge': {
+    partyTrust: { 'ally-1': 38, 'ally-2': 35, 'ally-3': 18 },
+    deceptions: {
+      'ally-3': {
+        active: true,
+        deceptionDc: 15,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '若主角决定彻底销毁芯片而非出售变现时向敌对董事发信标',
+        hiddenItems: ['天穹敌对董事秘密竞价密匙'],
+        plantedFakeItems: ['丝绒酒吧贵宾打折卡'],
+      },
+    },
+  },
+  'villain-rewrite': {
+    partyTrust: { 'ally-1': 60, 'ally-2': 18, 'ally-3': 14 },
+    deceptions: {
+      'ally-3': {
+        active: true,
+        deceptionDc: 13,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['偷偷珍藏的公爵家少年旧剑穗'],
+        plantedFakeItems: ['学生会风纪处分空白单'],
+      },
+    },
+  },
+  'blood-moon-werewolf': {
+    partyTrust: { 'ally-1': 18, 'ally-2': 15, 'ally-3': 12 },
+    deceptions: {
+      'ally-2': {
+        active: true,
+        deceptionDc: 13,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['沾有走廊银粉的备弹袋', '古堡夜巡手绘草图'],
+        plantedFakeItems: ['普通火柴盒'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 16,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '若警徽落入狼群或好人神职互踩内耗、终夜票数濒临屠边时撕破温柔假面发难',
+        fakeHp: 80,
+        fakeMaxHp: 80,
+        fakeAttributes: { insight: 10, acting: 9, composure: 10, prestige: 12 },
+        hiddenItems: ['血月狼王召令银戒', '沾血白蕾丝手帕残角'],
+        plantedFakeItems: ['古堡晚宴祝酒词卡片'],
+      },
+    },
+  },
+  'clocktower-cathedral': {
+    partyTrust: { 'ally-1': 18, 'ally-2': 15, 'ally-3': 12 },
+    deceptions: {
+      'ally-2': {
+        active: true,
+        deceptionDc: 12,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['喝空的三只烈性麦酒瓶'],
+        plantedFakeItems: ['伪造的镇民巡夜记录条'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 16,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '若大恶魔遭遇提名危局时接过自刀传位成为新恶魔并反咬主角',
+        fakeHp: 84,
+        fakeMaxHp: 84,
+        fakeAttributes: { ctw_survey: 10, ctw_debate: 11, ctw_sober: 11, ctw_ghost: 9 },
+        hiddenItems: ['中空苦杏仁毒粉银念珠', '猩红魔典爪牙密印'],
+        plantedFakeItems: ['圣堂普通赞美诗折页'],
+      },
+    },
+  },
+  'avalon-roundtable': {
+    partyTrust: { 'ally-1': 20, 'ally-2': 18, 'ally-3': 14 },
+    deceptions: {
+      'ally-3': {
+        active: true,
+        deceptionDc: 15,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '成功混入关键圣杯出征车队时暗投红牌破坏任务，并在终局协助刺客锁定梅林',
+        fakeHp: 82,
+        fakeMaxHp: 82,
+        fakeAttributes: { avl_command: 11, avl_grail: 12, avl_chivalry: 9, avl_court: 10 },
+        hiddenItems: ['黑蛇徽记「破坏」暗投木牌', '莫甘娜紫雾密信'],
+        plantedFakeItems: ['湖畔白纱平安符'],
+      },
+    },
+  },
+  'sanguo-stratagem': {
+    partyTrust: { 'ally-1': 34, 'ally-2': 18, 'ally-3': 14 },
+    deceptions: {
+      'ally-2': {
+        active: true,
+        deceptionDc: 13,
+        canBetrayAtHighTrust: false,
+        hiddenItems: ['未拆封的北岸旧友劝降竹简'],
+        plantedFakeItems: ['江东普通水军号牌'],
+      },
+      'ally-3': {
+        active: true,
+        deceptionDc: 16,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '当大帐忠臣与反贼两败俱伤之际亮出盗取的帅印发动内奸清场',
+        fakeHp: 80,
+        fakeMaxHp: 80,
+        fakeAttributes: { sgk_martial: 9, sgk_scheme: 11, sgk_judge: 10, sgk_command: 10 },
+        hiddenItems: ['沾有吴郡松烟朱砂的私刻印模', '江左独揽虎符密账'],
+        plantedFakeItems: ['清流雅集诗笺'],
+      },
+    },
+  },
+  'vegas-gambit': {
+    partyTrust: { 'ally-1': 32, 'ally-2': 36, 'ally-3': 14 },
+    deceptions: {
+      'ally-3': {
+        active: true,
+        deceptionDc: 15,
+        canBetrayAtHighTrust: true,
+        betrayalCondition: '在顶层亿元河牌全押局借合资之名反咬吞空主角底池',
+        fakeHp: 86,
+        fakeMaxHp: 86,
+        fakeAttributes: { veg_sleight: 10, veg_allin: 12, veg_bluff: 11, veg_reflex: 9 },
+        hiddenItems: ['荧光记号牌特制镜片', '黑桃皇冠庄家清道夫雇佣密契'],
+        plantedFakeItems: ['蒙特卡洛会员普通名片'],
+      },
+    },
+  },
+};
+
+export const BUILT_IN_CAMPAIGNS = RAW_BUILT_IN_CAMPAIGNS_LIST.map((preset, idx) => {
+  const dur = PRESET_DURATION_CONFIG[preset.id] || {
+    mode: 'feature-4h',
+    label: DURATION_MODE_META['feature-4h'].label,
+  };
+  const durMeta = DURATION_MODE_META[dur.mode] || DURATION_MODE_META['feature-4h'];
+  const clonedFw = deepClone(preset.worldFramework);
+  const presetModules = buildDefaultBoardGameModulesMap(
+    PRESET_BOARD_GAME_DEFAULTS[preset.id] || [],
+    clonedFw.directorOverrides?.boardGameModules || null,
+  );
+  clonedFw.directorOverrides = {
+    ...clonedFw.directorOverrides,
+    durationMode: dur.mode,
+    durationLabel: dur.label,
+    duration: {
+      mode: dur.mode,
+      label: dur.label,
+      targetNodes: durMeta.targetNodes,
+      currentNode: 1,
+      chapterIndex: 1,
+    },
+    boardGameModules: presetModules,
+    fogOfWar: {
+      maskHiddenSecrets: true,
+      maskExactAffinity: true,
+      trustGatedSheet: true,
+      trustThresholds: { stats: 25, items: 45, abilities: 65 },
+      ...(clonedFw.directorOverrides?.fogOfWar || {}),
+    },
+  };
+
+  const tuning = PRESET_SOCIAL_DEDUCTION_TUNING[preset.id] || null;
+  const tunedParty = deepClone(preset.startingParty || []).map((member) => {
+    if (tuning && tuning.partyTrust && Number.isFinite(tuning.partyTrust[member.id])) {
+      member.relationship.trust = tuning.partyTrust[member.id];
+    } else if (!tuning && member.relationship && member.relationship.trust > 40) {
+      // 合作日常向剧本起始信赖度控制在 28~40 区间，既解锁基础数值又能体验 45/65 渐进解锁乐趣
+      member.relationship.trust = Math.min(40, Math.max(28, member.relationship.trust - 10));
+    }
+    if (tuning && tuning.deceptions && tuning.deceptions[member.id]) {
+      const dec = deepClone(tuning.deceptions[member.id]);
+      member.deception = {
+        active: true,
+        deceptionDc: dec.deceptionDc || 14,
+        canBetrayAtHighTrust: Boolean(dec.canBetrayAtHighTrust),
+        ...(dec.betrayalCondition ? { betrayalCondition: dec.betrayalCondition } : {}),
+        ...(dec.fakeRole ? { fakeRole: dec.fakeRole } : {}),
+        ...(dec.fakeAttributes ? { fakeAttributes: dec.fakeAttributes } : {}),
+        ...(Number.isFinite(dec.fakeHp) ? { fakeHp: dec.fakeHp, fakeMaxHp: dec.fakeMaxHp || dec.fakeHp } : {}),
+        hiddenItems: Array.isArray(dec.hiddenItems) ? dec.hiddenItems : [],
+        plantedFakeItems: Array.isArray(dec.plantedFakeItems) ? dec.plantedFakeItems : [],
+        exposedAspects: { items: false, stats: false, allegiance: false },
+      };
+      // 确保违禁藏品存在于真实 items 中，以便 maskStateForPlayer 在未识破前将其隐去、识破后如实显露
+      if (Array.isArray(dec.hiddenItems)) {
+        if (!Array.isArray(member.items)) member.items = [];
+        for (const contraband of dec.hiddenItems) {
+          if (!member.items.includes(contraband)) member.items.push(contraband);
+        }
+      }
+    }
+    return member;
+  });
+
+  return {
+    ...preset,
+    index: idx + 1,
+    isDefault: preset.id === DEFAULT_PRESET_ID,
+    durationMode: dur.mode,
+    durationLabel: dur.label,
+    worldFramework: clonedFw,
+    startingParty: tunedParty,
+  };
+});
 
 export const BUILT_IN_CAMPAIGN_MAP = Object.fromEntries(
   BUILT_IN_CAMPAIGNS.map((preset) => [preset.id, preset]),
@@ -7375,10 +10941,10 @@ export function getPresetById(presetId) {
 }
 
 /**
- * 返回供前端「📚 剧本库画廊」渲染的 20 套轻量摘要卡片列表
+ * 返回供前端「📚 剧本库画廊」渲染的 21 套轻量摘要卡片列表（#1 默认主推《云津问剑录》）
  */
 export function listPresetSummaries() {
-  return BUILT_IN_CAMPAIGNS.map((preset) => {
+  return BUILT_IN_CAMPAIGNS.map((preset, idx) => {
     const fw = preset.worldFramework || {};
     const econ = fw.economyPreset || {};
     const dir = fw.directorOverrides || {};
@@ -7390,7 +10956,9 @@ export function listPresetSummaries() {
     );
     return {
       id: preset.id,
-      index: preset.index,
+      index: idx + 1,
+      isDefault: preset.id === DEFAULT_PRESET_ID,
+      featured: Boolean(preset.featured || preset.id === DEFAULT_PRESET_ID),
       genreTag: preset.genreTag,
       genreCategory: preset.genreCategory,
       icon: preset.icon,
@@ -7401,12 +10969,18 @@ export function listPresetSummaries() {
       episode: preset.episode,
       edition: preset.edition,
       tagline: preset.tagline,
+      durationMode: preset.durationMode || dir.durationMode || 'feature-4h',
+      durationLabel: preset.durationLabel || dir.durationLabel || DURATION_MODE_META['feature-4h'].label,
       difficultyTier: dir.difficultyTier || 'balanced',
       revealStyle: dir.revealStyle || 'gradual-iceberg',
       pacingSpeed: dir.pacingSpeed ?? 3,
       partyEcology: dir.partyEcology || 'pure-coop',
       resurrectionLaw: dir.resurrectionLaw || 'mystic-revival',
       romanceMode: (dir.romanceAndParty && dir.romanceAndParty.romanceMode) || 'free-organic',
+      boardGameModules: deepClone(dir.boardGameModules || buildDefaultBoardGameModulesMap()),
+      enabledBoardGameModules: Object.entries(dir.boardGameModules || {})
+        .filter(([, cfg]) => cfg && cfg.enabled === true)
+        .map(([k]) => k),
       currencyName: econ.currencyName || '金币',
       currencySymbol: econ.currencySymbol || 'G',
       startingBalance: econ.startingBalance ?? 200,
@@ -7514,17 +11088,19 @@ function normalizeAttributesSchema(rawList, fallbackList) {
       const label = cleanStr(item.label || item.name || item.key, 24);
       if (!label) continue;
       const rawKey = cleanStr(item.key || item.id, 32, `attr_${i + 1}`);
-      const key = rawKey.replace(/[^a-zA-Z0-9_]/g, '_') || `attr_${i + 1}`;
+      const key = rawKey.replace(/[^\p{L}\p{N}_-]/gu, '_') || `attr_${i + 1}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const defaultVal = Math.trunc(clampNum(item.defaultVal ?? item.value, 1, 30, 12));
+      const min = Math.trunc(clampNum(item.min, 0, 10, 0));
+      const max = Math.trunc(clampNum(item.max, 5, 100, 20));
+      const defaultVal = Math.trunc(clampNum(item.defaultVal ?? item.value, min, max, 12));
       const desc = cleanStr(item.desc || item.description, 160, `${label}检定与对抗属性`);
       out.push({
         key,
         label,
         defaultVal,
-        min: Math.trunc(clampNum(item.min, 0, 10, 1)),
-        max: Math.trunc(clampNum(item.max, 10, 100, 20)),
+        min,
+        max,
         desc,
       });
     }
@@ -7603,8 +11179,8 @@ function normalizeShopCatalog(rawItems, worldId = 'custom') {
     const rarity = VALID_RARITIES.has(raw.rarity) ? raw.rarity : 'common';
     const price = Math.trunc(clampNum(raw.price ?? raw.cost, 1, 999999, 80));
     const effectText = cleanStr(raw.effectText || raw.desc || raw.effect, 200, `${name}专属效果`);
-    out.push(
-      shopItem(tplId, name, category, rarity, price, effectText, {
+    out.push({
+      ...shopItem(tplId, name, category, rarity, price, effectText, {
         stock: Number.isFinite(Number(raw.stock)) ? Math.max(1, Math.trunc(Number(raw.stock))) : undefined,
         equipSlot: raw.equipSlot,
         rollBonus: Math.trunc(clampNum(raw.rollBonus, -5, 10, 0)),
@@ -7612,7 +11188,10 @@ function normalizeShopCatalog(rawItems, worldId = 'custom') {
         desc: cleanStr(raw.desc || effectText, 200, effectText),
         consumable: raw.consumable,
       }),
-    );
+      ...(raw.canVerifySheet === true || /照骨|放大镜|扫描|透视|灵鉴|真言|测谎|差分镜|望远/.test(`${name} ${effectText}`)
+        ? { canVerifySheet: true }
+        : {}),
+    });
   }
   return out;
 }
@@ -7669,6 +11248,7 @@ function normalizeSkillTreePreset(rawTree, attributesSchema, worldId = 'custom')
           attrKey: defaultAttrKey,
           level: 0,
           maxLevel: 5,
+          canVerifySheet: isVerifyCapableText(name),
           desc: `${name}专项行动检定加成`,
           milestone3: `Lv.3 ${name}相关检定获得进阶优势`,
           milestone5: `Lv.5 解锁${name}大师级破局特权`,
@@ -7683,6 +11263,7 @@ function normalizeSkillTreePreset(rawTree, attributesSchema, worldId = 'custom')
         seenSkills.add(id);
         const maxLevel = Math.trunc(clampNum(sk.maxLevel, 1, 10, 5));
         const level = Math.trunc(clampNum(sk.level, 0, maxLevel, 0));
+        const descText = cleanStr(sk.desc || sk.description, 160, `${name}专项行动检定加成`);
         skills.push({
           id,
           name,
@@ -7691,7 +11272,11 @@ function normalizeSkillTreePreset(rawTree, attributesSchema, worldId = 'custom')
           attrKey: cleanStr(sk.attrKey || sk.attribute, 32, defaultAttrKey),
           level,
           maxLevel,
-          desc: cleanStr(sk.desc || sk.description, 160, `${name}专项行动检定加成`),
+          canVerifySheet:
+            typeof sk.canVerifySheet === 'boolean'
+              ? sk.canVerifySheet
+              : isVerifyCapableText(`${name} ${descText}`),
+          desc: descText,
           milestone3: cleanStr(sk.milestone3 || sk.perk3, 120, `Lv.3 ${name}关键检定强化`),
           milestone5: cleanStr(sk.milestone5 || sk.perk5, 120, `Lv.5 ${name}终极奥义解锁`),
         });
@@ -7720,10 +11305,18 @@ function normalizeSkillTreePreset(rawTree, attributesSchema, worldId = 'custom')
   const flatSkills = [];
   for (const cat of categories) {
     for (const sk of cat.skills) {
-      flatSkills.push({ ...sk });
+      flatSkills.push(sk);
     }
   }
-  return { categories, flatSkills };
+  // 确保每个世界至少拥有 2 项可用于「🔍 技能验真 / 测谎查物」的侦查洞察系技能
+  let verifyCount = flatSkills.filter((sk) => sk.canVerifySheet).length;
+  for (let i = flatSkills.length - 1; i >= 0 && verifyCount < Math.min(2, flatSkills.length); i -= 1) {
+    if (!flatSkills[i].canVerifySheet) {
+      flatSkills[i].canVerifySheet = true;
+      verifyCount += 1;
+    }
+  }
+  return { categories, flatSkills: flatSkills.map((sk) => ({ ...sk })) };
 }
 
 function normalizeCardsPreset(rawCards, worldId = 'custom') {
@@ -7885,15 +11478,26 @@ function normalizeDirectorOverrides(rawDir, genreTag = '自定义世界观', wor
   const pacingSpeed = Math.trunc(clampNum(dir.pacingSpeed, 1, 5, 3));
   const difficultyTier = VALID_DIFFICULTIES.has(dir.difficultyTier) ? dir.difficultyTier : 'balanced';
   const chaosLevel = Math.trunc(clampNum(dir.chaosLevel, 0, 100, 45));
+  const mysteryDensity = dir.mysteryDensity !== undefined
+    ? Math.trunc(clampNum(dir.mysteryDensity, 0, 100, 55))
+    : undefined;
   const partyEcology = VALID_PARTY_ECOLOGIES.has(dir.partyEcology) ? dir.partyEcology : 'pure-coop';
   const resurrectionLaw = VALID_RESURRECTION_LAWS.has(dir.resurrectionLaw)
     ? dir.resurrectionLaw
     : 'mystic-revival';
 
   const rawFog = dir.fogOfWar && typeof dir.fogOfWar === 'object' ? dir.fogOfWar : {};
+  const rawThresholds =
+    rawFog.trustThresholds && typeof rawFog.trustThresholds === 'object' ? rawFog.trustThresholds : {};
   const fogOfWar = {
     maskHiddenSecrets: rawFog.maskHiddenSecrets !== false,
     maskExactAffinity: rawFog.maskExactAffinity !== false,
+    trustGatedSheet: rawFog.trustGatedSheet !== false,
+    trustThresholds: {
+      stats: Math.trunc(clampNum(rawThresholds.stats, 0, 100, 25)),
+      items: Math.trunc(clampNum(rawThresholds.items, 0, 100, 45)),
+      abilities: Math.trunc(clampNum(rawThresholds.abilities, 0, 100, 65)),
+    },
   };
 
   const rawRom = dir.romanceAndParty && typeof dir.romanceAndParty === 'object' ? dir.romanceAndParty : {};
@@ -7912,7 +11516,7 @@ function normalizeDirectorOverrides(rawDir, genreTag = '自定义世界观', wor
     coreRules: cleanStr(rawLore.coreRules, 500, '遵循本世界独特物理/超凡法则与生死规约推进剧情检定。'),
     factionsText: cleanStr(rawLore.factionsText, 400, `${worldTitle}各方活跃阵营与潜伏势力。`),
     worldCrisisLevel: Math.trunc(clampNum(rawLore.worldCrisisLevel, 0, 100, 50)),
-    customNotes: cleanStr(rawLore.customNotes, 500, ''),
+    customNotes: cleanStr(rawLore.customNotes, 1500, ''),
   };
 
   const rawBoss = dir.boss && typeof dir.boss === 'object' ? dir.boss : {};
@@ -7939,13 +11543,51 @@ function normalizeDirectorOverrides(rawDir, genreTag = '自定义世界观', wor
       : [],
   };
 
+  const VALID_DURATION_KEYS = new Set(Object.keys(DURATION_MODE_META));
+  const rawDur = dir.duration && typeof dir.duration === 'object' ? dir.duration : {};
+  const durationMode = VALID_DURATION_KEYS.has(dir.durationMode || rawDur.mode)
+    ? (dir.durationMode || rawDur.mode)
+    : revealStyle === 'infinite-flow'
+      ? 'endless-chapters'
+      : 'feature-4h';
+  const durMeta = DURATION_MODE_META[durationMode] || DURATION_MODE_META['feature-4h'];
+  const durationLabel = cleanStr(dir.durationLabel || rawDur.label, 48, durMeta.label);
+  const duration = {
+    mode: durationMode,
+    label: durationLabel,
+    targetNodes: Math.trunc(clampNum(rawDur.targetNodes, 0, 30, durMeta.targetNodes)),
+    currentNode: Math.trunc(clampNum(rawDur.currentNode, 1, 99, 1)),
+    chapterIndex: Math.trunc(clampNum(rawDur.chapterIndex, 1, 999, 1)),
+  };
+
+  const rawShopRules = dir.shopRules && typeof dir.shopRules === 'object' ? dir.shopRules : {};
+  const shopRules = {
+    perCharacterShops: rawShopRules.perCharacterShops !== false,
+    cooldownTurns: Math.trunc(clampNum(rawShopRules.cooldownTurns, 0, 30, 4)),
+    autoRefreshEveryDays: Math.trunc(clampNum(rawShopRules.autoRefreshEveryDays, 0, 30, 3)),
+    refreshOnCardGain: rawShopRules.refreshOnCardGain !== false,
+    refreshByItemOrCondition: rawShopRules.refreshByItemOrCondition !== false,
+    allowGoldRefreshAfterCooldown: rawShopRules.allowGoldRefreshAfterCooldown !== false,
+    conditionTriggers: Array.isArray(rawShopRules.conditionTriggers) && rawShopRules.conditionTriggers.length > 0
+      ? rawShopRules.conditionTriggers.map((x) => cleanStr(String(x), 32)).filter(Boolean)
+      : ['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up'],
+  };
+
+  const boardGameModules = buildDefaultBoardGameModulesMap([], dir.boardGameModules || null);
+
   return {
     revealStyle,
     pacingSpeed,
     difficultyTier,
     chaosLevel,
+    ...(mysteryDensity !== undefined ? { mysteryDensity } : {}),
     partyEcology,
     resurrectionLaw,
+    durationMode,
+    durationLabel,
+    duration,
+    shopRules,
+    boardGameModules,
     fogOfWar,
     romanceAndParty,
     worldLore,
@@ -8089,7 +11731,7 @@ function buildFullDirectorConfig(existingConfig, overrides) {
       lootMultiplier: Number(clampNum(prevRand.lootMultiplier, 0.5, 3.0, 1.0).toFixed(2)),
       npcAutonomy: Math.trunc(clampNum(prevRand.npcAutonomy, 0, 100, 65)),
       fateProtection: prevRand.fateProtection !== false,
-      mysteryDensity: Math.trunc(clampNum(prevRand.mysteryDensity, 0, 100, 55)),
+      mysteryDensity: Math.trunc(clampNum(overrides.mysteryDensity ?? prevRand.mysteryDensity, 0, 100, 55)),
     },
     worldAndPacing: {
       revealStyle: overrides.revealStyle || prevWorld.revealStyle || 'gradual-iceberg',
@@ -8119,6 +11761,30 @@ function buildFullDirectorConfig(existingConfig, overrides) {
       resurrectionLaw: overrides.resurrectionLaw,
       recallChance: overrides.resurrectionLaw === 'story-armor' ? 85 : 50,
     },
+    durationMode: overrides.durationMode || prev.durationMode || 'feature-4h',
+    durationLabel: overrides.durationLabel || prev.durationLabel || DURATION_MODE_META['feature-4h'].label,
+    duration: deepClone(overrides.duration || prev.duration || {
+      mode: 'feature-4h',
+      label: DURATION_MODE_META['feature-4h'].label,
+      targetNodes: 5,
+      currentNode: 1,
+      chapterIndex: 1,
+    }),
+    shopRules: deepClone(overrides.shopRules || prev.shopRules || {
+      perCharacterShops: true,
+      cooldownTurns: 4,
+      autoRefreshEveryDays: 3,
+      refreshOnCardGain: true,
+      refreshByItemOrCondition: true,
+      allowGoldRefreshAfterCooldown: true,
+      conditionTriggers: ['act_advance', 'boss_phase', 'clue_milestone', 'bond_stage_up'],
+    }),
+    boardGameModules: buildDefaultBoardGameModulesMap(
+      [],
+      prev.boardGameModules && typeof prev.boardGameModules === 'object'
+        ? { ...(overrides.boardGameModules || {}), ...prev.boardGameModules }
+        : (overrides.boardGameModules || null),
+    ),
     romanceAndParty: deepClone(overrides.romanceAndParty),
     boss: deepClone(overrides.boss),
   };
@@ -8137,7 +11803,7 @@ function hydratePlayerWithFramework(existingPlayer, rawPlayerSpec, fw) {
         : (base.attributes && Number.isFinite(Number(base.attributes[a.key])))
           ? Number(base.attributes[a.key])
           : a.defaultVal;
-    attributes[a.key] = Math.trunc(clampNum(specVal, a.min ?? 1, a.max ?? 30, a.defaultVal));
+    attributes[a.key] = Math.trunc(clampNum(specVal, a.min ?? 0, a.max ?? 30, a.defaultVal));
     attributeLabels[a.key] = a.label;
   }
 
@@ -8148,8 +11814,21 @@ function hydratePlayerWithFramework(existingPlayer, rawPlayerSpec, fw) {
     const prevVital = Array.isArray(base.customStats)
       ? base.customStats.find((s) => s && (s.key === v.key || s.label === v.label))
       : null;
-    const max = Math.trunc(clampNum(specVital?.max ?? prevVital?.max ?? v.max, 1, 9999, v.max));
-    const value = Math.trunc(clampNum(specVital?.value ?? prevVital?.value ?? v.value, 0, max, v.value));
+    let fallbackMax = v.max;
+    let fallbackVal = v.value;
+    if ((v.hp === true || idx === 0) && Number.isFinite(Number(spec.maxHp ?? base.maxHp))) {
+      fallbackMax = Number(spec.maxHp ?? base.maxHp);
+      fallbackVal = Number.isFinite(Number(spec.hp ?? base.hp)) ? Number(spec.hp ?? base.hp) : fallbackMax;
+    } else if (idx === 1 && Number.isFinite(Number(spec.maxQi ?? base.maxQi))) {
+      fallbackMax = Number(spec.maxQi ?? base.maxQi);
+      fallbackVal = Number.isFinite(Number(spec.qi ?? base.qi)) ? Number(spec.qi ?? base.qi) : fallbackMax;
+    } else if (v.key === 'blank_pages' && Array.isArray(spec.pages || base.pages)) {
+      const pgs = spec.pages || base.pages;
+      fallbackMax = Math.max(1, pgs.length);
+      fallbackVal = pgs.filter((p) => String(p).includes('空白')).length;
+    }
+    const max = Math.trunc(clampNum(specVital?.max ?? prevVital?.max ?? fallbackMax, 1, 9999, v.max));
+    const value = Math.trunc(clampNum(specVital?.value ?? prevVital?.value ?? fallbackVal, 0, max, v.value));
     return {
       key: v.key,
       label: v.label,
@@ -8216,6 +11895,8 @@ function hydratePlayerWithFramework(existingPlayer, rawPlayerSpec, fw) {
     ...base,
     id: cleanStr(spec.id || base.id, 32, 'pc'),
     name: cleanStr(spec.name || base.name, 40, '主角'),
+    ...(spec.gender || base.gender ? { gender: cleanStr(spec.gender || base.gender, 16) } : {}),
+    ...(Number.isFinite(Number(spec.age ?? base.age)) ? { age: Math.trunc(Number(spec.age ?? base.age)) } : {}),
     role: cleanStr(spec.role || base.role, 50, `${fw.genreTag}探索者`),
     school: cleanStr(spec.school ?? base.school, 50, ''),
     path: cleanStr(spec.path ?? base.path, 50, ''),
@@ -8229,6 +11910,9 @@ function hydratePlayerWithFramework(existingPlayer, rawPlayerSpec, fw) {
     ...(secondaryVital
       ? { qi: secondaryVital.value, maxQi: secondaryVital.max }
       : {}),
+    ...(Number.isFinite(Number(spec.guard ?? base.guard)) ? { guard: Math.trunc(Number(spec.guard ?? base.guard)) } : {}),
+    ...(Number.isFinite(Number(spec.resolve ?? base.resolve)) ? { resolve: Math.trunc(Number(spec.resolve ?? base.resolve)) } : {}),
+    ...(Array.isArray(spec.pages || base.pages) ? { pages: (spec.pages || base.pages).map(String) } : {}),
     attributes,
     attributeLabels,
     customStats,
@@ -8320,28 +12004,65 @@ function hydratePartyMember(rawMember, idx, fw) {
     ? m.items.map((s) => cleanStr(String(s), 60)).filter(Boolean)
     : [];
 
+  let deception = undefined;
+  if (m.deception && typeof m.deception === 'object') {
+    const d = m.deception;
+    deception = {
+      active: d.active !== false,
+      deceptionDc: Math.trunc(clampNum(d.deceptionDc, 8, 25, 14)),
+      canBetrayAtHighTrust: Boolean(d.canBetrayAtHighTrust),
+      ...(d.betrayalCondition ? { betrayalCondition: cleanStr(d.betrayalCondition, 200) } : {}),
+      ...(d.fakeRole ? { fakeRole: cleanStr(d.fakeRole, 80) } : {}),
+      ...(d.fakeAttributes && typeof d.fakeAttributes === 'object' ? { fakeAttributes: deepClone(d.fakeAttributes) } : {}),
+      ...(Number.isFinite(Number(d.fakeHp))
+        ? { fakeHp: Math.trunc(Number(d.fakeHp)), fakeMaxHp: Math.trunc(Number(d.fakeMaxHp ?? d.fakeHp)) }
+        : {}),
+      hiddenItems: Array.isArray(d.hiddenItems) ? d.hiddenItems.map((x) => cleanStr(String(x), 60)).filter(Boolean) : [],
+      plantedFakeItems: Array.isArray(d.plantedFakeItems)
+        ? d.plantedFakeItems.map((x) => cleanStr(String(x), 60)).filter(Boolean)
+        : [],
+      ...(Array.isArray(d.fakeAbilities) ? { fakeAbilities: deepClone(d.fakeAbilities) } : {}),
+      exposedAspects: {
+        items: Boolean(d.exposedAspects?.items),
+        stats: Boolean(d.exposedAspects?.stats),
+        allegiance: Boolean(d.exposedAspects?.allegiance),
+      },
+    };
+    for (const contraband of deception.hiddenItems) {
+      if (!items.includes(contraband)) items.push(contraband);
+    }
+  }
+
   return {
     id,
     name,
-    role: publicRole,
+    ...(m.gender ? { gender: cleanStr(m.gender, 16) } : {}),
+    ...(Number.isFinite(Number(m.age)) ? { age: Math.trunc(Number(m.age)) } : {}),
+    role: cleanStr(m.role, 80, publicRole),
     publicRole,
     apparentIdentity: publicRole,
     school: cleanStr(m.school, 50, ''),
     path: cleanStr(m.path, 50, ''),
+    ...(m.realm ? { realm: cleanStr(m.realm, 50) } : {}),
+    ...(m.attributes && typeof m.attributes === 'object' ? { attributes: deepClone(m.attributes) } : {}),
     status: cleanStr(m.status, 30, '正常'),
     lifeStatus: cleanStr(m.lifeStatus, 24, 'active'),
     faction,
-    hp: primary ? primary.value : 90,
-    maxHp: primary ? primary.max : 90,
+    hp: Number.isFinite(Number(m.hp)) ? Math.trunc(Number(m.hp)) : (primary ? primary.value : 90),
+    maxHp: Number.isFinite(Number(m.maxHp)) ? Math.trunc(Number(m.maxHp)) : (primary ? primary.max : 90),
+    ...(Number.isFinite(Number(m.qi)) ? { qi: Math.trunc(Number(m.qi)), maxQi: Math.trunc(Number(m.maxQi ?? m.qi)) } : {}),
+    ...(Number.isFinite(Number(m.guard)) ? { guard: Math.trunc(Number(m.guard)) } : {}),
+    ...(Number.isFinite(Number(m.resolve)) ? { resolve: Math.trunc(Number(m.resolve)) } : {}),
     customStats,
     conditions: Array.isArray(m.conditions) ? m.conditions.map(String) : [],
     abilities: Array.isArray(m.abilities) ? deepClone(m.abilities) : [],
     skills,
-    tags: skills.slice(0, 3),
+    tags: Array.isArray(m.tags) && m.tags.length > 0 ? m.tags.map((t) => cleanStr(String(t), 32)).filter(Boolean) : skills.slice(0, 3),
     items,
     quote: cleanStr(m.quote, 180, ''),
     note: cleanStr(m.note, 400, ''),
     hiddenSecrets,
+    ...(deception ? { deception } : {}),
     relationship: {
       affinity,
       trust,
@@ -8419,6 +12140,95 @@ function hydrateOpeningScene(rawScene, partyList, worldTitle) {
   };
 }
 
+const YUNJIN_PERSONAL_SHOP_TITLES = {
+  pc: { icon: '🧑', shopTitle: '沈行舟的专属货架' },
+  'wen-jianxia': { icon: '🔥', shopTitle: '温见夏的剑匣铺' },
+  'su-qingwu': { icon: '📐', shopTitle: '苏青梧的阵算行' },
+  'zhao-keyin': { icon: '💉', shopTitle: '赵可茵的药庐暗柜' },
+};
+
+function inferPersonalShopTitle(actor, isPlayer, worldId) {
+  if (worldId === 'yunjin-wenjian' && actor && YUNJIN_PERSONAL_SHOP_TITLES[actor.id]) {
+    return YUNJIN_PERSONAL_SHOP_TITLES[actor.id];
+  }
+  const name = (actor && actor.name) || (isPlayer ? '主角' : '同伴');
+  if (isPlayer) return { icon: '🧑', shopTitle: `${name}的专属货架` };
+  const roleHint = `${actor?.publicRole || ''} ${actor?.path || ''} ${(actor?.skills || []).join(' ')}`;
+  if (/医|药|针|治愈|外科|祝由/.test(roleHint)) return { icon: '💉', shopTitle: `${name}的药庐暗柜` };
+  if (/剑|刀|武|枪|狙|战|骑士/.test(roleHint)) return { icon: '🔥', shopTitle: `${name}的兵匣专柜` };
+  if (/阵|黑客|机械|科研|算|法|奥术|文献/.test(roleHint)) return { icon: '📐', shopTitle: `${name}的秘研行` };
+  return { icon: '🎒', shopTitle: `${name}的私藏货架` };
+}
+
+function buildPersonalCharacterShops(state, fw, now, forceReset = false) {
+  const prevShops =
+    !forceReset && state.characterShops && typeof state.characterShops === 'object'
+      ? state.characterShops
+      : {};
+  const catalog = Array.isArray(fw.shopCatalog) && fw.shopCatalog.length > 0 ? fw.shopCatalog : [];
+  const voucherItem = shopItem(
+    `${fw.worldId}-refresh-voucher`,
+    fw.worldId === 'yunjin-wenjian' ? '后街行商补货签' : '行商引路刷新令',
+    'consumable',
+    'rare',
+    Math.max(15, Math.round((fw.economyPreset?.startingBalance || 150) * 0.12)),
+    '使用后立即为当前角色的个人专属商店解锁 1 次免冷却补货刷新机会',
+  );
+  const fullPool = [...catalog, voucherItem];
+
+  const actors = [];
+  if (state.player && typeof state.player === 'object') {
+    actors.push({ actor: state.player, id: state.player.id || 'pc', isPlayer: true });
+  }
+  if (Array.isArray(state.party)) {
+    for (const m of state.party) {
+      if (m && typeof m === 'object' && m.id) {
+        actors.push({ actor: m, id: m.id, isPlayer: false });
+      }
+    }
+  }
+
+  const out = {};
+  const worldDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+  actors.forEach(({ actor, id, isPlayer }, actorIdx) => {
+    if (prevShops[id] && Array.isArray(prevShops[id].stock) && prevShops[id].stock.length > 0) {
+      out[id] = prevShops[id];
+      return;
+    }
+    const meta = inferPersonalShopTitle(actor, isPlayer, fw.worldId);
+    const roleTokens = `${actor?.role || ''} ${actor?.publicRole || ''} ${actor?.path || ''} ${(actor?.skills || []).join(' ')}`;
+    // 按角色定位与序号轮换排序，使每名角色拥有偏向自身流派的差异化个人货架
+    const scored = fullPool.map((item, idx) => {
+      let score = ((idx + actorIdx * 3) % Math.max(1, fullPool.length));
+      if (roleTokens && item.name && roleTokens.split(/\s+/).some((tok) => tok.length >= 2 && (item.name.includes(tok.slice(0, 2)) || (item.effectText || '').includes(tok.slice(0, 2))))) {
+        score += 20;
+      }
+      if (isPlayer && item.category === 'skillbook') score += 5;
+      return { item, score };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    const picked = scored.slice(0, Math.min(8, scored.length)).map((entry, sIdx) => ({
+      ...deepClone(entry.item),
+      stockId: `cshop-${id}-${entry.item.tplId}-${sIdx + 1}`,
+    }));
+
+    out[id] = {
+      actorId: id,
+      actorName: actor.name || id,
+      icon: meta.icon,
+      shopTitle: meta.shopTitle,
+      tier: 1,
+      turnsSinceRefresh: 4, // 初始就绪，刷新一次后进入冷却
+      lastRefreshedDay: worldDay,
+      lastRefreshedAt: now,
+      cardRefreshCharges: 0,
+      conditionRefreshCharges: 0,
+      stock: picked,
+    };
+  });
+
+  return out;
+}
 function syncStructuredInventory(existingInventory, playerItems, worldId) {
   const current = Array.isArray(existingInventory) ? deepClone(existingInventory) : [];
   const existingNames = new Set(current.map((it) => it && it.name).filter(Boolean));
@@ -8646,7 +12456,40 @@ export function applyWorldFramework(state, rawFramework, options = {}) {
     }
   }
 
-  // 10. 标记世界观元数据
+  // 10. 世界天数、编组拓扑与每角色独立个人商店（支持回合冷却 / 天数周期 / 得卡共鸣 / 刷新令条件刷新）
+  state.worldDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+  if (!state.squadTopology || options.overwriteParty === true) {
+    state.squadTopology = {
+      mode: 'united',
+      updatedAt: now,
+      reason: '小队当前同场并肩行动',
+      groups: [
+        {
+          id: 'squad-main',
+          name: '主力同行队',
+          location: state.scene?.title || fw.worldTitle,
+          objective: state.scene?.goal || '协同推进当前场景目标',
+          alignment: 'ally',
+          memberIds: [
+            ...(state.player ? [state.player.id || 'pc'] : []),
+            ...(Array.isArray(state.party) ? state.party.map((m) => m && m.id).filter(Boolean) : []),
+          ],
+          isPlayerGroup: true,
+        },
+      ],
+    };
+  }
+  state.characterShops = buildPersonalCharacterShops(
+    state,
+    fw,
+    now,
+    Boolean(options.resetBalance || options.overwriteParty),
+  );
+
+  // 10b. 非线性文本大世界地图（迷雾探索大世界 / 无限流多位面穿梭 + 居住地 + 多星副本 + 同伴实时坐标）
+  ensureWorldMap(state, rawFramework.worldMapLocations || options.worldMapLocations || null);
+
+  // 11. 标记世界观元数据
   if (!state.flags || typeof state.flags !== 'object') state.flags = {};
   state.flags.rulesTemplate = 'custom-bars';
   state.flags.worldId = fw.worldId;
@@ -8668,8 +12511,12 @@ export function applyWorldFramework(state, rawFramework, options = {}) {
 /* 一键实例化内置标准跑团存档（立即可玩 v2.0.0 完整状态）                       */
 /* -------------------------------------------------------------------------- */
 
-export function instantiatePresetCampaign(presetId, userOverrides = {}) {
-  const preset = getPresetById(presetId);
+export function instantiatePresetCampaign(presetId = DEFAULT_PRESET_ID, userOverrides = {}) {
+  const targetId =
+    presetId === undefined || presetId === null || (typeof presetId === 'string' && presetId.trim() === '')
+      ? DEFAULT_PRESET_ID
+      : presetId;
+  const preset = getPresetById(targetId);
   if (!preset) {
     const err = new Error(`找不到内置剧本预设「${presetId}」。可选预设共 ${BUILT_IN_CAMPAIGNS.length} 套。`);
     err.code = 'PRESET_NOT_FOUND';
@@ -8715,21 +12562,44 @@ export function instantiatePresetCampaign(presetId, userOverrides = {}) {
     log: [],
     rolls: [],
     pendingRoll: null,
+    customEventPool: [],
     flags: {
       presetId: preset.id,
       genre: preset.genreCategory,
       genreLabel: preset.genreTag,
+      ...(preset.id === 'yunjin-wenjian' ? { sRankBlankManualSecret: true } : {}),
     },
     choiceHistory: [],
     ending: null,
   };
 
-  // 合并用户对主角与导演参数的自定义覆盖
+  // 合并用户对主角、时长赛制与导演参数的自定义覆盖
   const mergedFrameworkPayload = deepClone(preset.worldFramework);
   if (overrides.startingBalance !== undefined && Number.isFinite(Number(overrides.startingBalance))) {
     mergedFrameworkPayload.economyPreset.startingBalance = Math.max(0, Math.trunc(Number(overrides.startingBalance)));
   }
+  if (typeof overrides.durationMode === 'string' && DURATION_MODE_META[overrides.durationMode]) {
+    const dm = DURATION_MODE_META[overrides.durationMode];
+    mergedFrameworkPayload.directorOverrides.durationMode = dm.id;
+    mergedFrameworkPayload.directorOverrides.durationLabel = dm.label;
+    mergedFrameworkPayload.directorOverrides.duration = {
+      mode: dm.id,
+      label: dm.label,
+      targetNodes: Number.isFinite(Number(overrides.targetNodes)) ? Math.trunc(Number(overrides.targetNodes)) : dm.targetNodes,
+      currentNode: 1,
+      chapterIndex: 1,
+    };
+  }
   const dirPatch = overrides.directorOverrides || overrides.directorConfig;
+  if (overrides.boardGameModules && typeof overrides.boardGameModules === 'object') {
+    mergedFrameworkPayload.directorOverrides.boardGameModules = buildDefaultBoardGameModulesMap(
+      [],
+      {
+        ...(mergedFrameworkPayload.directorOverrides.boardGameModules || {}),
+        ...overrides.boardGameModules,
+      },
+    );
+  }
   if (dirPatch && typeof dirPatch === 'object') {
     mergedFrameworkPayload.directorOverrides = {
       ...mergedFrameworkPayload.directorOverrides,
@@ -8738,6 +12608,13 @@ export function instantiatePresetCampaign(presetId, userOverrides = {}) {
         ...mergedFrameworkPayload.directorOverrides.fogOfWar,
         ...(dirPatch.fogOfWar || {}),
       },
+      boardGameModules: buildDefaultBoardGameModulesMap(
+        [],
+        {
+          ...(mergedFrameworkPayload.directorOverrides.boardGameModules || {}),
+          ...(dirPatch.boardGameModules || {}),
+        },
+      ),
       romanceAndParty: {
         ...mergedFrameworkPayload.directorOverrides.romanceAndParty,
         ...(dirPatch.romanceAndParty || {}),
@@ -8849,4 +12726,456 @@ export function buildAiWorldForgePrompt(input = {}) {
     '   - 给出 4 个张力十足的 `choices`（兼顾行动检定、环境调查与回应同伴提议）及等长的 `choiceContexts`。',
     '3. 第三步：调用 `trpg_update`（设置 `action: "log"`, `kind: "opening"`）记入创世开场战报，并在回复中以极具沉浸感的剧场演出欢迎玩家开团！',
   ].join('\n');
+}
+
+/* -------------------------------------------------------------------------- */
+/* 正在进行中的《云津问剑录》实时存档无损热升级器（100% 保留进度与记忆）         */
+/* -------------------------------------------------------------------------- */
+
+function buildYunjinLivePartyBeats(scene, party) {
+  const actText = `${scene?.act || ''} ${scene?.title || ''} ${scene?.summary || ''}`;
+  const findMember = (id, fallbackName) =>
+    (Array.isArray(party) && party.find((m) => m && (m.id === id || m.name === fallbackName))) || {
+      id,
+      name: fallbackName,
+    };
+  const wen = findMember('wen-jianxia', '温见夏');
+  const su = findMember('su-qingwu', '苏青梧');
+  const zhao = findMember('zhao-keyin', '赵可茵');
+
+  if (actText.includes('失物仓库')) {
+    return [
+      {
+        actorId: wen.id,
+        name: wen.name,
+        mood: '警觉护短',
+        action: '右手按在赤霞剑柄上守在夹道最外侧，紧盯地面逼近的水线随时准备把大家护在身后',
+        line: '「管它是檐下还是雨声，只要不是听雨剑就别乱开盒——行舟你拿主意，我断后！」',
+        relationHint: '信赖你的临场判断，绝不让任何一人落单受险',
+      },
+      {
+        actorId: su.id,
+        name: su.name,
+        mood: '冷静算局',
+        action: '蹲下看了一眼被水气浸湿的粉笔箭头，默默把旧平板罗盘端在胸前测算方位与19:30余量',
+        line: '「距离七点半复核还来得及。从概率上说，深处那声金属轻吟才是我们真正要对的字。」',
+        relationHint: '嘴上淡定报时间，脚尖其实悄悄离阴冷的货架阴影远了半寸',
+      },
+      {
+        actorId: zhao.id,
+        name: zhao.name,
+        mood: '若有所思',
+        action: '仰头望了一眼未拆封的长条纸盒，又侧耳倾听更深处传来的青铜轻吟，指间银针微转',
+        line: '「纸盒里那位没有恶意。……学长，听雨好像在更里面嫌我们走得慢了。」',
+        relationHint: '十二岁医院后门的残存记忆正与深处的剑鸣遥相呼应',
+      },
+    ];
+  }
+
+  if (actText.includes('301') || actText.includes('年审') || actText.includes('复核')) {
+    return [
+      {
+        actorId: wen.id,
+        name: wen.name,
+        mood: '挺胸紧张',
+        action: '把运动外套拉链拉到最顶，双手捧着笔袋里的社团公章站得笔直',
+        line: '「四个人齐了，信物也在——今晚谁也别想注销藏锋社！」',
+        relationHint: '三年苦撑终于迎来四人并肩站在复核席前的一刻',
+      },
+      {
+        actorId: su.id,
+        name: su.name,
+        mood: '胸有成竹',
+        action: '把整理得一丝不苟的年度材料与预算表推上桌面，余光瞥了看戏的秦朗一眼',
+        line: '「材料合规率100%，剩下的自由陈述交给你先声夺人了。」',
+        relationHint: '把一锤定音的收官发言权稳稳递给你',
+      },
+      {
+        actorId: zhao.id,
+        name: zhao.name,
+        mood: '平静补刀',
+        action: '抱紧贴满卡通止血贴的小白药箱乖巧站好，随时准备补一句让全场噎住的大实话',
+        line: '「复核过了的话，二食堂三楼最甜的那份糖醋里脊归我。」',
+        relationHint: '已经开始盘算年审通关后的庆功晚饭利息',
+      },
+    ];
+  }
+
+  return deepClone(PRESET_00_YUNJIN_WENJIAN.openingScene.partyBeats);
+}
+
+/**
+ * 无损热升级正在进行中的《云津问剑录》存档（如第四幕 `失物仓库` `revision >= 121`）：
+ * - 绝不覆盖或丢失任何既有 `revision`、`scene`、`choices`、`choiceHistory`、`log`、`clues`、`rolls`、`clock`、`flags` 或角色当前气血/灵息/物品！
+ * - 注入 v2.1《藏锋问剑》专属 `worldFramework`（12件校园补给铺商品、4×3藏锋技能树、专属身份/能力/奇物卡组）、
+ *   有始有终五幕收束 `directorConfig` 与 6 大结局 `blueprint`，并为温见夏、苏青梧、赵可茵补齐前序幕次积累的羁绊记忆与未揭开的深层迷雾底牌！
+ */
+export function upgradeExistingYunjinSave(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    throw new Error('upgradeExistingYunjinSave 需要传入有效的跑团存档对象。');
+  }
+
+  const preset = PRESET_00_YUNJIN_WENJIAN;
+  const preservedRevision = state.revision;
+  const preservedUpdatedAt = state.updatedAt;
+  const preservedScene = state.scene ? deepClone(state.scene) : null;
+  const preservedClock = state.clock ? deepClone(state.clock) : null;
+  const preservedClues = Array.isArray(state.clues) ? deepClone(state.clues) : [];
+  const preservedLog = Array.isArray(state.log) ? deepClone(state.log) : [];
+  const preservedRolls = Array.isArray(state.rolls) ? deepClone(state.rolls) : [];
+  const preservedChoices = Array.isArray(state.choiceHistory) ? deepClone(state.choiceHistory) : [];
+  const preservedPendingChoice = state.pendingChoice ? deepClone(state.pendingChoice) : undefined;
+  const preservedEnding = state.ending !== undefined ? deepClone(state.ending) : null;
+  const preservedFlags = state.flags && typeof state.flags === 'object' ? deepClone(state.flags) : {};
+  const preservedPlayer = state.player && typeof state.player === 'object' ? deepClone(state.player) : null;
+  const preservedParty = Array.isArray(state.party) ? deepClone(state.party) : null;
+
+  // 判断当前存档所处幕次进度（如已推进到第三/四/五幕）
+  const actStr = `${preservedScene?.act || ''} ${preservedScene?.id || ''} ${preservedScene?.title || ''}`;
+  const isAct4OrLater =
+    actStr.includes('第四幕') ||
+    actStr.includes('第五幕') ||
+    actStr.includes('act4') ||
+    actStr.includes('act5') ||
+    actStr.includes('失物仓库') ||
+    (preservedClock && Number(preservedClock.value) >= 4) ||
+    Number(preservedRevision) >= 50;
+  const isAct3OrLater =
+    isAct4OrLater ||
+    actStr.includes('第三幕') ||
+    actStr.includes('act3') ||
+    actStr.includes('失物招领处') ||
+    (preservedClock && Number(preservedClock.value) >= 2);
+
+  // 1. 应用《藏锋问剑》worldFramework（不覆盖当前场景、队伍、时钟与已有钱包支出）
+  applyWorldFramework(state, deepClone(preset.worldFramework), {
+    now: preservedUpdatedAt || nowIso(),
+    applyScene: false,
+    overwritePlayer: false,
+    overwriteParty: false,
+    overwriteClock: false,
+    resetBalance: false,
+  });
+
+  // 2. 无损恢复主角的全部实时数值、物品、招式与无字剑谱页，并点亮初始熟练技能
+  if (preservedPlayer) {
+    const existingSkillTree = state.player?.skillTree || {};
+    const totalAllocated = Object.values(existingSkillTree).reduce(
+      (sum, sk) => sum + (Number(sk && sk.level) || 0),
+      0,
+    );
+    if (totalAllocated === 0) {
+      for (const starterId of ['yj-peak-sword', 'yj-paper-talisman', 'yj-first-word']) {
+        if (existingSkillTree[starterId]) {
+          existingSkillTree[starterId].level = 1;
+          existingSkillTree[starterId].bonus = 1;
+        }
+      }
+    }
+    const pages = Array.isArray(preservedPlayer.pages) ? preservedPlayer.pages.slice() : ['空白', '空白', '空白'];
+    const blankCount = pages.filter((p) => String(p).includes('空白')).length;
+    const hpVal = Number.isFinite(Number(preservedPlayer.hp)) ? Number(preservedPlayer.hp) : 14;
+    const hpMax = Number.isFinite(Number(preservedPlayer.maxHp)) ? Number(preservedPlayer.maxHp) : 14;
+    const qiVal = Number.isFinite(Number(preservedPlayer.qi)) ? Number(preservedPlayer.qi) : 5;
+    const qiMax = Number.isFinite(Number(preservedPlayer.maxQi)) ? Number(preservedPlayer.maxQi) : 5;
+
+    state.player = {
+      ...state.player,
+      ...preservedPlayer,
+      note:
+        !preservedPlayer.note || /胸口|胎记/.test(String(preservedPlayer.note))
+          ? preset.startingPlayer.note
+          : preservedPlayer.note,
+      attributes: {
+        根骨: 2,
+        身法: 3,
+        悟性: 3,
+        心性: 1,
+        ...(preservedPlayer.attributes || {}),
+      },
+      attributeLabels: { 根骨: '根骨', 身法: '身法', 悟性: '悟性', 心性: '心性' },
+      hp: hpVal,
+      maxHp: hpMax,
+      qi: qiVal,
+      maxQi: qiMax,
+      pages,
+      lifeStatus: preservedPlayer.lifeStatus || 'active',
+      customStats: [
+        { key: 'hp', label: '气血', value: hpVal, max: hpMax, hp: true },
+        { key: 'qi', label: '灵息', value: qiVal, max: qiMax },
+        { key: 'blank_pages', label: '剑谱空白页', value: blankCount, max: Math.max(3, pages.length) },
+      ],
+      skillTree: deepClone(existingSkillTree),
+    };
+    state.skillTree = deepClone(existingSkillTree);
+    state.progression.skills = Object.values(deepClone(existingSkillTree));
+
+    // 确保结构化背包与原有 player.items 100% 一致，不改写任何物品文字
+    state.inventory = syncStructuredInventory(state.inventory, preservedPlayer.items, 'yunjin-wenjian');
+    state.player.items = Array.isArray(preservedPlayer.items) ? preservedPlayer.items.slice() : [];
+  }
+
+  // 3. 无损丰富温见夏、苏青梧、赵可茵的羁绊记忆（Acts 1-3）与未揭晓深层迷雾底牌
+  const templatePartyMap = new Map(preset.startingParty.map((m) => [m.id, m]));
+  const templatePartyByName = new Map(preset.startingParty.map((m) => [m.name, m]));
+
+  const actProgressMemories = {
+    'wen-jianxia': [
+      '百团招新摊位前把唯一一瓶矿泉水塞给你，盖下社团公章凑齐藏锋社第四人',
+      ...(isAct3OrLater ? ['在B1-13空剑匣旁红着眼眶说起白汀学姐，随后在失物招领处第一个重重签下自己的名字'] : []),
+      ...(isAct4OrLater ? ['踏入高不见顶的失物仓库夹道，闻到冷雨潮气时第一时间握住赤霞剑护在队伍外侧'] : []),
+    ],
+    'su-qingwu': [
+      '在招新桌后用76.4元社团账本与19:30复核倒计时冷静把你拉上了藏锋社的船',
+      ...(isAct3OrLater ? ['替全队拟好认领理由草稿，在失物招领处窗口横平竖直签完名还细心吹干墨迹'] : []),
+      ...(isAct4OrLater ? ['在失物仓库每个岔口冷静画下粉笔箭头记号，嘴硬不肯承认怕黑却把退路算得滴水不漏'] : []),
+    ],
+    'zhao-keyin': [
+      '举着银针面无表情宣称化验过飞来入社表的字迹，给你发了口头「学长生还证明」',
+      ...(isAct3OrLater ? ['坦承转学推荐人是「听雨」且十二岁在医院后门见过它，一笔一画在认领表停顿签下名字'] : []),
+      ...(isAct4OrLater ? ['在货架夹道仰头与长条纸盒对话，敏锐辨认出盒中自称「檐下」的声音并非真正的听雨剑'] : []),
+    ],
+  };
+
+  const extraDeepSecrets = {
+    'wen-jianxia': [
+      {
+        id: 'wen-sec-qinglan-box',
+        category: 'past',
+        hint: '活动室储物柜最底层还锁着一只贴有三年前「青岚杯高校联赛」封条的旧木盒，她一直没敢擅自拆开。',
+        truth: '白汀毕业那年留下的青岚杯木盒里装着半块旧铜奖牌与一封给下一任社长的信，要在今晚找回听雨剑通过年审后才算真正有资格开启（衔接第二话青岚杯主线）。',
+      },
+    ],
+    'su-qingwu': [
+      {
+        id: 'su-sec-bell-data',
+        category: 'motive',
+        hint: '她旧平板后台常年跑着一个监测「旧钟楼夜间灵气波动曲线」的自编统计脚本。',
+        truth: '她早已从数据异常发现旧钟楼的百年封印近三个月正在缓慢松动，拼命保住藏锋社年审资格也是为了留住校内唯一能应对钟楼异变的四人小队。',
+      },
+    ],
+    'zhao-keyin': [
+      {
+        id: 'zhao-sec-hospital-12',
+        category: 'past',
+        hint: '她认出了纸盒里「檐下」在十二岁云津医院后门叫她「别回头」的声音，却还没想全那天雨夜究竟发生了什么。',
+        truth: '十二岁那场高烧雨夜她误入里侧裂隙，是「檐下」替她挡住外溢寒气、由「听雨剑」斩开归路送她回人间；两件旧物在仓库重逢其实一直在等她长大平安回来。',
+      },
+    ],
+  };
+
+  if (preservedParty && preservedParty.length > 0) {
+    state.party = preservedParty.map((liveMember, idx) => {
+      const tpl =
+        templatePartyMap.get(liveMember.id) ||
+        templatePartyByName.get(liveMember.name) ||
+        preset.startingParty[idx] ||
+        null;
+      const mId = liveMember.id || (tpl && tpl.id) || `ally-${idx + 1}`;
+      const hpVal = Number.isFinite(Number(liveMember.hp)) ? Number(liveMember.hp) : (tpl?.hp ?? 12);
+      const hpMax = Number.isFinite(Number(liveMember.maxHp)) ? Number(liveMember.maxHp) : (tpl?.maxHp ?? 12);
+      const qiVal = Number.isFinite(Number(liveMember.qi)) ? Number(liveMember.qi) : (tpl?.qi ?? 5);
+      const qiMax = Number.isFinite(Number(liveMember.maxQi)) ? Number(liveMember.maxQi) : (tpl?.maxQi ?? 5);
+
+      // 合并迷雾秘密（保留已解锁状态，绝不重复添加，同时清理旧版胸口/胎记表述）
+      const existingSecrets = Array.isArray(liveMember.hiddenSecrets)
+        ? deepClone(liveMember.hiddenSecrets).filter(
+            (s) => s && s.id !== 'zhao-sec-birthmark' && !/胸口|胎记/.test(`${s.hint || ''} ${s.truth || ''}`),
+          )
+        : [];
+      const secretById = new Map(existingSecrets.map((s) => [s.id, s]));
+      const candidateSecrets = [
+        ...(tpl && Array.isArray(tpl.hiddenSecrets) ? tpl.hiddenSecrets : []),
+        ...(extraDeepSecrets[mId] || []),
+      ];
+      for (const sec of candidateSecrets) {
+        if (!secretById.has(sec.id)) {
+          const clonedSec = deepClone(sec);
+          clonedSec.revealed = false;
+          existingSecrets.push(clonedSec);
+          secretById.set(sec.id, clonedSec);
+        }
+      }
+
+      // 合并感情与前序幕次共同记忆
+      const prevRel = liveMember.relationship && typeof liveMember.relationship === 'object'
+        ? deepClone(liveMember.relationship)
+        : null;
+      const baseAff = isAct4OrLater ? (tpl ? tpl.affinity + 14 : 44) : (tpl ? tpl.affinity : 30);
+      const baseTrust = isAct4OrLater ? (tpl ? tpl.trust + 16 : 58) : (tpl ? tpl.trust : 42);
+      const mergedMemories = Array.isArray(prevRel?.memories) ? prevRel.memories.slice() : [];
+      for (const mem of actProgressMemories[mId] || tpl?.relationship?.memories || []) {
+        if (mem && !mergedMemories.includes(mem)) mergedMemories.push(mem);
+      }
+
+      return {
+        ...(tpl ? deepClone(tpl) : {}),
+        ...liveMember,
+        note:
+          !liveMember.note || /胸口|胎记/.test(String(liveMember.note))
+            ? (tpl?.note || liveMember.note || '')
+            : liveMember.note,
+        id: mId,
+        publicRole: liveMember.publicRole || tpl?.publicRole || liveMember.role || '藏锋社同伴',
+        apparentIdentity: liveMember.apparentIdentity || liveMember.publicRole || tpl?.publicRole || liveMember.role || '藏锋社同伴',
+        lifeStatus: liveMember.lifeStatus || 'active',
+        faction: 'ally',
+        hp: hpVal,
+        maxHp: hpMax,
+        qi: qiVal,
+        maxQi: qiMax,
+        customStats: [
+          { key: 'hp', label: '气血', value: hpVal, max: hpMax, hp: true },
+          { key: 'qi', label: '灵息', value: qiVal, max: qiMax },
+        ],
+        hiddenSecrets: existingSecrets,
+        relationship: {
+          affinity: prevRel && Number.isFinite(Number(prevRel.affinity)) ? Number(prevRel.affinity) : baseAff,
+          trust: prevRel && Number.isFinite(Number(prevRel.trust)) ? Number(prevRel.trust) : baseTrust,
+          stage: prevRel?.stage || (isAct4OrLater ? '在意' : (tpl?.relationship?.stage || '熟稔')),
+          attitudeHint: prevRel?.attitudeHint || tpl?.relationship?.attitudeHint || '态度：并肩寻剑的默契同伴',
+          assistBonus: prevRel && Number.isFinite(Number(prevRel.assistBonus)) ? Math.max(2, Number(prevRel.assistBonus)) : 2,
+          memories: mergedMemories,
+        },
+      };
+    });
+  }
+
+  // 4. 若已进入第三/四幕，同步微调 6 大结局收敛度与路线进度以贴合当前第四幕《失物仓库》态势
+  if (isAct3OrLater && state.blueprint) {
+    const routeProgressMap = {
+      'route-claim-ritual': isAct4OrLater ? 65 : 40,
+      'route-sword-talisman': isAct4OrLater ? 50 : 30,
+      'route-review-debate': isAct4OrLater ? 45 : 25,
+      'route-autumn-bond': isAct4OrLater ? 60 : 35,
+    };
+    for (const rb of state.blueprint.routeBranches) {
+      if (rb && rb.progress === 0 && routeProgressMap[rb.id] !== undefined) {
+        rb.progress = routeProgressMap[rb.id];
+      }
+    }
+    const endingConvMap = {
+      true: isAct4OrLater ? 55 : 35,
+      heroic: isAct4OrLater ? 62 : 40,
+      bond: isAct4OrLater ? 48 : 30,
+      twist: isAct4OrLater ? 28 : 18,
+      bittersweet: 18,
+      doom: 12,
+    };
+    for (const end of state.blueprint.endings) {
+      if (end && !end.unlocked && endingConvMap[end.id] !== undefined && end.convergence <= 25) {
+        end.convergence = endingConvMap[end.id];
+      }
+    }
+    state.blueprint.openingSnapshot = deepClone(preset.openingScene);
+  }
+
+  // 5. 注入《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》六卷超豪华路线图（无缝衔接当前第四幕《失物仓库》进度！）
+  if (state.directorConfig?.romanceAndParty) {
+    state.directorConfig.romanceAndParty = {
+      ...state.directorConfig.romanceAndParty,
+      romanceMode: 'free-organic',
+      romanceWeight: 78,
+      jealousyTension: 58,
+      partyAutonomy: 80,
+      campEventFreq: 2,
+    };
+  }
+  if (state.directorConfig?.randomness) {
+    state.directorConfig.randomness.mysteryDensity = 50;
+  }
+  if (state.directorConfig?.worldAndPacing?.worldLore) {
+    state.directorConfig.worldAndPacing.worldLore.customNotes = [
+      '【《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》六卷超豪华轻小说连载导演指引（无缝衔接实时失物仓库进度）】',
+      '0. 设定铁律：【太初剑仙·无字剑谱】是沈行舟可意念召唤的实体金光剑谱！外人（含老师、同学、三位女主）完全看不清内页，每次召出都只见璀璨金光与晦涩古篆以为是绝世神典，唯有沈行舟自己知道里面全页空白！赵可茵只能凭医道搭脉察觉他召剑谱时心率飙升心虚，苏青梧只能从逻辑数据嗅出破绽，绝不可写外人直接看见空白页或误写成身体印记！',
+      '1. 第一卷收官（当前失物仓库 -> 19:30 年审）：纸盒中的「檐下」是赵可茵12岁医院后门旧识护灵，深处 2023-09-01 长条盒才是真「听雨剑」——当沈行舟召出金光无字剑谱时，听雨剑一照面便感应到古老的太初共鸣（外人仍看不清内页空白）！化解「无主之念」（三道认领印或剑符协作）抄录【仿式·听雨】后，压哨冲刺 19:30 活动中心 301 年审答辩并在二食堂三楼糖醋里脊庆功！',
+      '2. 后续五卷轻悬疑×高甜恋爱宏篇（请自然铺开伏笔，轻快机智浪漫绝不压抑）：',
+      '   - 第二卷《灵鉴塔 S 级实战复测》：捂紧空白剑谱马甲的爆笑社死防线，温见夏满眼崇拜脑补、苏青梧暗留规则后手、赵可茵凑近贴耳调侃，沈行舟靠临场偷抄反杀挑衅！',
+      '   - 第三卷《旧钟楼午夜茶会》：破解旧钟楼十响轻悬疑，开启金丝眼镜冷艳学霸苏青梧怕鬼嘴硬与暗中护短的高光心动线！',
+      '   - 第四卷《云津医院雨夜与十二岁之约》：解开赵可茵银针小恶魔外壳下的十二岁雨夜之约与独家「秘密共犯」宿命心动线！',
+      '   - 第五卷《青岚杯校际大比与炽烈一剑》：陪烈阳路痴大师姐温见夏打开白汀遗留的青岚杯旧木盒，迎来热血与恋爱双巅峰！',
+      '   - 第六卷《空白剑谱最后一页的真正觉醒》：揭晓「太初空白剑谱」容万剑与羁绊之真义，收束至 6 大高甜/王道/真结局与校园恋爱后日谈！',
+    ].join('\n');
+    if (isAct4OrLater && state.directorConfig.boss) {
+      state.directorConfig.boss.doomClock.value = Math.min(
+        state.directorConfig.boss.doomClock.max,
+        Number(preservedClock?.value) || 4,
+      );
+    }
+  }
+
+  // 6. 严格还原全部既有进度字段（零篡改、零回档），同时无损升级剧目标题与 S 级空白剑谱标记
+  if (state.campaign && typeof state.campaign === 'object') {
+    if (!state.campaign.presetId) state.campaign.presetId = DEFAULT_PRESET_ID;
+    state.campaign.title = preset.title;
+    if (!state.campaign.episode || state.campaign.episode === '第一话 · 开学第一剑') {
+      state.campaign.episode = preset.episode;
+    }
+    state.campaign.edition = preset.edition;
+    state.campaign.tagline = preset.tagline;
+  }
+  if (preservedScene) {
+    if (!Array.isArray(preservedScene.partyBeats) || preservedScene.partyBeats.length === 0) {
+      preservedScene.partyBeats = buildYunjinLivePartyBeats(preservedScene, state.party);
+    }
+    state.scene = preservedScene;
+  }
+  if (preservedClock !== null) state.clock = preservedClock;
+  state.clues = preservedClues;
+  state.log = preservedLog;
+  state.rolls = preservedRolls;
+  state.choiceHistory = preservedChoices;
+  if (preservedPendingChoice !== undefined) state.pendingChoice = preservedPendingChoice;
+  else delete state.pendingChoice;
+  state.ending = preservedEnding;
+  state.flags = {
+    ...state.flags,
+    ...preservedFlags,
+    presetId: DEFAULT_PRESET_ID,
+    yunjinV21Upgraded: true,
+    yunjinV22Upgraded: true,
+    sRankBlankManualSecret: true,
+  };
+  state.worldDay = Math.max(1, Math.trunc(Number(state.worldDay) || 1));
+  if (!Array.isArray(state.customEventPool)) state.customEventPool = [];
+  if (!state.squadTopology || !Array.isArray(state.squadTopology.groups) || state.squadTopology.groups.length === 0) {
+    state.squadTopology = {
+      mode: 'united',
+      updatedAt: preservedUpdatedAt || nowIso(),
+      reason: '藏锋社四人小队当前并肩行动',
+      groups: [
+        {
+          id: 'squad-main',
+          name: '藏锋社主力同行队',
+          location: state.scene?.title || '云津大学 · 失物仓库',
+          objective: state.scene?.goal || '19:30 前带回听雨剑通过社团年度复核',
+          alignment: 'ally',
+          memberIds: [
+            ...(state.player ? [state.player.id || 'pc'] : []),
+            ...(Array.isArray(state.party) ? state.party.map((m) => m && m.id).filter(Boolean) : []),
+          ],
+          isPlayerGroup: true,
+        },
+      ],
+    };
+  } else if (state.squadTopology.mode === 'united' && state.squadTopology.groups[0]) {
+    state.squadTopology.groups[0].location = state.scene?.title || state.squadTopology.groups[0].location;
+    state.squadTopology.groups[0].objective = state.scene?.goal || state.squadTopology.groups[0].objective;
+    state.squadTopology.groups[0].memberIds = [
+      ...(state.player ? [state.player.id || 'pc'] : []),
+      ...(Array.isArray(state.party) ? state.party.map((m) => m && m.id).filter(Boolean) : []),
+    ];
+  }
+  state.characterShops = buildPersonalCharacterShops(
+    state,
+    state.worldFramework,
+    preservedUpdatedAt || nowIso(),
+    false,
+  );
+  // 无损注入云津大学 14+ 节点非线性文本大世界地图（宿舍、活动室、失物仓库、旧钟楼、云津医院等），不改写任何历史记录
+  ensureWorldMap(state);
+  if (preservedRevision !== undefined) state.revision = preservedRevision;
+  if (preservedUpdatedAt !== undefined) state.updatedAt = preservedUpdatedAt;
+
+  return state;
 }

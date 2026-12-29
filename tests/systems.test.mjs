@@ -6,15 +6,22 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_DIRECTOR_CONFIG,
+  DEFAULT_UI_APPEARANCE,
   DIRECTOR_PRESETS,
+  DURATION_MODES,
+  CHECK_PHASES,
+  CHECK_METHODS,
   EVENT_CATEGORIES,
   EVENT_SEEDS,
   RESURRECTION_LAWS,
   ENDING_ARCHETYPES,
   normalizeDirectorConfig,
+  normalizeUiAppearance,
+  sampleCoCreationChips,
   applyDirectorPreset,
   advanceTurnCounters,
   advanceBossClock,
+  registerCustomEvent,
   rollRandomEventIfDue,
   ensureBlueprint,
   updateBlueprint,
@@ -26,6 +33,12 @@ import {
   revealCharacterSecret,
   transitionActorLifeStatus,
   reviveOrRecallCharacter,
+  ensureSquadTopology,
+  applySquadSplit,
+  applyCompanionDeception,
+  verifyCompanionSheet,
+  calculateRunScoreboard,
+  advanceStageOrChapter,
   maskStateForPlayer,
   createPendingRoll,
   resolveManualRoll,
@@ -41,9 +54,15 @@ import {
   IDENTITY_CARDS,
   ABILITY_CARDS,
   ITEM_CARDS,
+  DEFAULT_SHOP_RULES,
   buildStandard54PokerDeck,
   evaluatePokerHand,
   ensureRichSystems,
+  ensureCharacterShops,
+  setActiveCharacterShop,
+  advanceWorldDay,
+  checkShopRefreshEligibility,
+  grantShopConditionRefresh,
   syncWorldFrameworkToSystems,
   setCurrencyPreset,
   adjustCurrency,
@@ -153,12 +172,13 @@ test('1. Pure ES Module portability: zero node:* or external npm imports in syst
   }
 });
 
-test('2. Catalog richness verification: 48+ items, 48+ event seeds, 54 poker cards, 16+ identity, 20+ ability, 20+ item cards, 18 skills', () => {
-  assert.equal(Object.keys(EVENT_CATEGORIES).length, 8);
-  assert.ok(EVENT_SEEDS.length >= 48, `Expected >=48 event seeds, got ${EVENT_SEEDS.length}`);
+test('2. Catalog richness verification: 55+ items, 10 categories / 120+ event seeds, 54 poker cards, 16+ identity, 20+ ability, 20+ item cards, 18 skills', () => {
+  assert.equal(Object.keys(EVENT_CATEGORIES).length, 10);
+  assert.ok(EVENT_CATEGORIES.squad_split && EVENT_CATEGORIES.faction_schism);
+  assert.ok(EVENT_SEEDS.length >= 120, `Expected >=120 event seeds, got ${EVENT_SEEDS.length}`);
   for (const catKey of Object.keys(EVENT_CATEGORIES)) {
     const count = EVENT_SEEDS.filter((s) => s.category === catKey).length;
-    assert.ok(count >= 5, `Category ${catKey} should have >=5 seeds`);
+    assert.ok(count >= 12, `Category ${catKey} should have >=12 seeds, got ${count}`);
   }
 
   assert.ok(ITEM_CATALOG.length >= 48, `Expected >=48 shop items, got ${ITEM_CATALOG.length}`);
@@ -190,7 +210,7 @@ test('3. Event cadence, probability miss, pity guarantee, 8-category weighting &
       frequencyTurns: 3,
       triggerChance: 50,
       pityMaxMisses: 2,
-      weights: { opportunity: 0, ambush: 0, twist: 0, environment: 0, merchant: 0, dilemma: 0, comic: 0, omen: 100 },
+      weights: { opportunity: 0, ambush: 0, twist: 0, environment: 0, merchant: 0, dilemma: 0, comic: 0, omen: 100, squad_split: 0, faction_schism: 0 },
     },
     boss: { enabled: true, name: '深渊织命者', phases: 2, doomClock: { label: '终局降临', value: 0, max: 4 } },
   });
@@ -396,10 +416,12 @@ test('5. Shop buy/sell/refresh, skillbooks, mystery-pack auto-open, 54-Poker com
   const playedItem = playCard(state, 'item', itemCard.instanceId);
   assert.ok(playedItem.summary.includes(itemCard.name));
 
-  // Refresh shop
+  // Refresh shop (using card-charge unlocked from mystery pack opening!)
   const refreshed = refreshShop(state, { tier: 3 });
   assert.equal(refreshed.tier, 3);
   assert.equal(refreshed.stock.length, 8);
+  assert.equal(refreshed.triggerUsed, 'card-charge');
+  assert.equal(refreshed.costPaid, 0);
 
   // 54-card Poker draw, combo evaluation, discard & shuffle
   const pDraw = drawPoker(state, 5);
@@ -442,6 +464,8 @@ test('6. Prompt compilation (Infinite-Flow vs Slow-Burn + Theatrical Stage Forma
   const infPrompt = compileDirectorSystemPrompt(state);
   assert.ok(infPrompt.includes('无限流副本闯关'));
   assert.ok(infPrompt.includes('手动可视化掷骰铁律'));
+  assert.ok(infPrompt.includes('严禁每回合强制塞入掷骰检定'));
+  assert.ok(infPrompt.includes('严禁在合作剧本中强行触发狼人杀放逐投票'));
   assert.ok(infPrompt.includes('正式跑团剧场发言格式'));
   assert.ok(infPrompt.includes('【GM 场面】'));
   assert.ok(infPrompt.includes('partyBeats'));
@@ -626,4 +650,298 @@ test('8. Dynamic AI WorldFramework hot-forging: custom currency, bespoke shop, b
   assert.equal(pending.skillId, 'spirit_farm');
   assert.equal(pending.skillBonus, 3);
   assert.equal(pending.equipmentBonus, 2);
+});
+
+test('9. Duration Modes (short-sprint 1st/2nd/3rd Leaderboard & endless-chapters infinite loop) + Co-Creation Chips', () => {
+  const state = makeSampleState();
+  ensureRichSystems(state);
+  applyDirectorPreset(state, { durationMode: 'short-sprint', duration: { targetNodes: 3 } });
+  assert.equal(Object.keys(DURATION_MODES).length, 4);
+  assert.equal(state.directorConfig.duration.mode, 'short-sprint');
+  assert.equal(state.directorConfig.duration.targetNodes, 3);
+
+  const sprintPrompt = compileDirectorSystemPrompt(state);
+  assert.ok(sprintPrompt.includes('速通竞技短局'));
+  assert.ok(sprintPrompt.includes('1/3'));
+
+  // Advance nodes 1 -> 2 -> 3 -> finish (4 > 3) triggering final podium scoreboard!
+  const step1 = advanceStageOrChapter(state);
+  assert.equal(step1.completed, false);
+  assert.equal(step1.currentNode, 2);
+
+  const step2 = advanceStageOrChapter(state);
+  assert.equal(step2.completed, false);
+  assert.equal(step2.currentNode, 3);
+
+  // Give player extra gold & clues to check breakdown math
+  adjustCurrency(state, 300, { reason: '速通秘宝搜刮' });
+  state.clues = [{ id: 'c1', title: '主控钥匙' }, { id: 'c2', title: '幕后名单' }];
+  const finalStep = advanceStageOrChapter(state, {
+    roomMembers: [
+      { id: 'u1', nickname: '队长阿明', claimedCharacterId: 'pc' },
+      { id: 'u2', nickname: '狙击手小雨', claimedCharacterId: 'ally-1' },
+      { id: 'u3', nickname: '医师小晴', claimedCharacterId: 'ally-2' },
+    ],
+  });
+  assert.equal(finalStep.completed, true);
+  assert.equal(finalStep.sprintCompleted, true);
+  assert.ok(finalStep.scoreboard.rankings.length >= 3);
+  assert.equal(finalStep.scoreboard.rankings[0].rank, 1);
+  assert.equal(finalStep.scoreboard.rankings[0].medal, '🥇');
+  assert.equal(finalStep.scoreboard.rankings[1].medal, '🥈');
+  assert.equal(finalStep.scoreboard.rankings[2].medal, '🥉');
+  assert.ok(['SSS', 'SS', 'S', 'A', 'B', 'C'].includes(finalStep.scoreboard.champion.grade));
+  assert.ok(state.leaderboard.length >= 1, 'Top run persisted into state.leaderboard');
+
+  // Switch hot mid-game to endless-chapters -> clears ending, increments chapter 1 -> 2, awards rewards & refreshes shop!
+  applyDirectorPreset(state, { durationMode: 'endless-chapters' });
+  const ch2 = advanceStageOrChapter(state, { chapterTitle: '第二章 · 霓虹高塔深层' });
+  assert.equal(ch2.completed, false);
+  assert.equal(ch2.chapterAdvanced, true);
+  assert.equal(ch2.chapterIndex, 2);
+  assert.equal(state.ending, null);
+  assert.ok(compileDirectorSystemPrompt(state).includes('无限章节模式'));
+
+  // Option-First Co-Creation Inspiration Chips
+  const chips = sampleCoCreationChips(6);
+  assert.equal(chips.worldHooks.length, 6);
+  assert.equal(chips.durationChoices.length, 4);
+  assert.equal(chips.openingIdentities.length, 6);
+  assert.equal(chips.partyVibes.length, 6);
+});
+
+test('10. Per-Character Personal Shops, Cooldown/Card/Day/Voucher/Condition Refresh Gates & Sleek 13px UI Defaults', () => {
+  assert.equal(DEFAULT_UI_APPEARANCE.fontSize, 13);
+  assert.equal(DEFAULT_UI_APPEARANCE.fontFamily, 'system-sans');
+  assert.equal(DEFAULT_UI_APPEARANCE.theme, 'starfield-glass');
+  assert.equal(DEFAULT_UI_APPEARANCE.density, 'compact');
+  assert.equal(normalizeUiAppearance({ fontSize: 99 }).fontSize, 20);
+  assert.equal(DEFAULT_SHOP_RULES.cooldownTurns, 4);
+
+  const state = makeSampleState();
+  ensureRichSystems(state);
+  const shops = ensureCharacterShops(state);
+  assert.ok(shops.pc && shops['ally-1'] && shops['ally-2'], 'Every character gets a personal shop');
+  assert.ok(shops['ally-1'].shopTitle.includes('凌霜'));
+  assert.ok(shops['ally-2'].shopTitle.includes('叶绯'));
+
+  // Anti-spam: on Turn 0, normal gold refresh is blocked (4 turns cooldown remaining)!
+  const elig0 = checkShopRefreshEligibility(state, 'pc');
+  assert.equal(elig0.canRefreshNow, false);
+  assert.equal(elig0.turnsRemaining, 4);
+  assert.throws(
+    () => refreshShop(state, { actorId: 'pc' }),
+    (err) => err.code === 'SHOP_REFRESH_COOLDOWN',
+  );
+
+  // Drawing a card unlocks free `card-charge` refresh on active character's shop!
+  const drawRes = drawCard(state, 'ability', 1);
+  assert.ok(drawRes.grantedShopRefresh && drawRes.grantedShopRefresh.cardRefreshCharges >= 1);
+  const eligCard = checkShopRefreshEligibility(state, 'pc');
+  assert.equal(eligCard.cardRefreshReady, true);
+  assert.equal(eligCard.recommendedTrigger, 'card-charge');
+  const cardRefreshed = refreshShop(state, { actorId: 'pc', trigger: 'card-charge' });
+  assert.equal(cardRefreshed.costPaid, 0);
+  assert.equal(cardRefreshed.triggerUsed, 'card-charge');
+
+  // Voucher item (`行商刷新令`) grants instant free refresh!
+  grantInventoryItem(state, 'cons-refresh-voucher', 1);
+  assert.equal(checkShopRefreshEligibility(state, 'ally-1').voucherReady, true);
+  const vRef = refreshShop(state, { actorId: 'ally-1', trigger: 'voucher-item' });
+  assert.equal(vRef.costPaid, 0);
+  assert.equal(vRef.triggerUsed, 'voucher-item');
+
+  // Day-cycle refresh unlocks after advancing 3 in-game days
+  advanceWorldDay(state, 3);
+  assert.equal(checkShopRefreshEligibility(state, 'ally-2').dayCycleReady, true);
+  const dRef = refreshShop(state, { actorId: 'ally-2', trigger: 'day-cycle' });
+  assert.equal(dRef.triggerUsed, 'day-cycle');
+  assert.equal(dRef.costPaid, 0);
+
+  // Cooldown turns unlock gold refresh after 4 turns
+  advanceTurnCounters(state, { turns: 4 });
+  const elig4 = checkShopRefreshEligibility(state, 'pc');
+  assert.equal(elig4.turnsRemaining, 0);
+  assert.equal(elig4.goldCooldownReady, true);
+  const gRef = refreshShop(state, { actorId: 'pc', trigger: 'cooldown-gold' });
+  assert.equal(gRef.costPaid, 15);
+  assert.equal(state.characterShops.pc.turnsSinceRefresh, 0);
+  assert.equal(gRef.eligibility.turnsRemaining, 4);
+  assert.equal(checkShopRefreshEligibility(state, 'pc').turnsRemaining, 4);
+  assert.throws(
+    () => refreshShop(state, { actorId: 'pc' }),
+    (err) => err.code === 'SHOP_REFRESH_COOLDOWN',
+  );
+
+  // Strict hardcore rule: allowGoldRefreshAfterCooldown = false blocks gold refresh even after 10 turns!
+  applyDirectorPreset(state, { shopRules: { allowGoldRefreshAfterCooldown: false } });
+  advanceTurnCounters(state, { turns: 10 });
+  assert.throws(
+    () => refreshShop(state, { actorId: 'pc', trigger: 'cooldown-gold' }),
+    (err) => err.code === 'SHOP_GOLD_REFRESH_DISABLED',
+  );
+
+  // Condition milestone refresh works even when gold refresh is disabled!
+  grantShopConditionRefresh(state, 'clue_milestone', 'pc');
+  const cRef = refreshShop(state, { actorId: 'pc', trigger: 'condition-charge' });
+  assert.equal(cRef.triggerUsed, 'condition-charge');
+  setActiveCharacterShop(state, 'ally-1');
+  assert.equal(state.activeShopActorId, 'ally-1');
+});
+
+test('11. AI Custom Event Registration (`registerCustomEvent`) & Dynamic Squad-Split / Faction Standoff (`applySquadSplit`)', () => {
+  const state = makeSampleState();
+  state.directorConfig = normalizeDirectorConfig({
+    events: {
+      enabled: true,
+      frequencyTurns: 1,
+      triggerChance: 100,
+      weights: { opportunity: 0, ambush: 0, twist: 100, environment: 0, merchant: 0, dilemma: 0, comic: 0, omen: 0, squad_split: 0, faction_schism: 0 },
+    },
+  });
+  const reg = registerCustomEvent(state, {
+    category: 'twist',
+    title: '钟楼地下密信自燃事件',
+    hook: '刚拆开的火漆密信遇风泛起淡蓝焰火，浮现出隐藏坐标！',
+    suggestedImpact: '需立刻记忆坐标或以水泼救。',
+    weight: 8,
+    oneShot: true,
+  });
+  assert.equal(reg.customPoolSize, 1);
+
+  // Roll due event with rng=0 -> picks the AI-planted custom event at the front of the pool!
+  advanceTurnCounters(state);
+  const rolled = rollRandomEventIfDue(state, () => 0);
+  assert.equal(rolled.triggered, true);
+  assert.equal(rolled.triggeredEvent.title, '钟楼地下密信自燃事件');
+  assert.equal(rolled.triggeredEvent.custom, true);
+
+  // Squad-Split & Faction Standoff lifecycle
+  const initTopo = ensureSquadTopology(state);
+  assert.equal(initTopo.mode, 'united');
+
+  const splitRes = applySquadSplit(state, {
+    subAction: 'split',
+    reason: '防爆石闸轰然坠落隔断前后队',
+    groups: [
+      { id: 'g-a', name: '前锋组', location: '主控室', memberIds: ['pc', 'ally-1'] },
+      { id: 'g-b', name: '外围组', location: '走廊外侧', memberIds: ['ally-2'] },
+    ],
+  });
+  assert.equal(splitRes.squadTopology.mode, 'split-squads');
+  assert.equal(splitRes.squadTopology.groups.length, 2);
+
+  applySquadSplit(state, { subAction: 'move_member', memberId: 'ally-1', targetGroupId: 'g-b' });
+  assert.deepEqual(state.squadTopology.groups.find((g) => g.id === 'g-b').memberIds, ['ally-2', 'ally-1']);
+
+  applySquadSplit(state, { subAction: 'faction_standoff', reason: '秘宝争夺爆发对峙' });
+  assert.equal(state.squadTopology.mode, 'faction-standoff');
+
+  applySquadSplit(state, { subAction: 'reunite' });
+  assert.equal(state.squadTopology.mode, 'united');
+  assert.equal(state.squadTopology.groups.length, 1);
+});
+
+test('12. Trust-Gated Sheets, Zero-Telltale Deception, Active Skill Verification, Life-and-Death Trait Bypass & Poker-Hand Duel Checks', () => {
+  const state = makeSampleState();
+  applyDirectorPreset(state, {
+    partyEcology: 'faction-pvp',
+    fogOfWar: { maskHiddenSecrets: true, maskExactAffinity: false, trustGatedSheet: true, trustThresholds: { stats: 25, items: 45, abilities: 65 } },
+  });
+  state.party[0].attributes = { 力量: 18, 敏捷: 19 };
+  state.party[0].items = ['狙击步枪', '失窃的密室钥匙'];
+  state.party[0].abilities = [{ id: 'ab-snipe', name: '百步穿杨' }];
+  state.party[0].relationship = { affinity: 30, trust: 15, stage: '初识', memories: [] };
+
+  // A) Trust < 25: stats, items, abilities ALL locked!
+  let masked = maskStateForPlayer(state);
+  let frost = masked.party[0];
+  assert.equal(frost.sheetLockState.statsLocked, true);
+  assert.equal(frost.sheetLockState.itemsLocked, true);
+  assert.equal(frost.sheetLockState.abilitiesLocked, true);
+  assert.equal(frost.attributes['力量'], '??');
+  assert.equal(frost.hp, null);
+  assert.ok(frost.items[0].includes('🔒'));
+
+  // B) Raise trust to 55 + plant Deception (fake weak stats & hidden contraband key!)
+  state.party[0].relationship.trust = 55;
+  applyCompanionDeception(state, {
+    actor: 'ally-1',
+    subAction: 'set',
+    deceptionDc: 14,
+    canBetrayAtHighTrust: true,
+    fakeAttributes: { 力量: 9, 敏捷: 10 },
+    fakeHp: 6,
+    hiddenItems: ['失窃的密室钥匙'],
+    plantedFakeItems: ['普通手帕'],
+  });
+  masked = maskStateForPlayer(state);
+  frost = masked.party[0];
+  // ZERO deception leakage in raw player JSON!
+  assert.equal(JSON.stringify(masked).includes('失窃的密室钥匙'), false, 'Hidden contraband MUST NOT leak before verification!');
+  assert.equal(frost.deception, undefined, 'Raw deception object stripped from player view!');
+  assert.equal(frost.attributes['力量'], 9, 'Fake weak attribute seamlessly substituted');
+  assert.ok(frost.items.includes('普通手帕'), 'Planted decoy item shown seamlessly');
+
+  // C) Active In-Sheet Verification (`verifyCompanionSheet`) catches hidden contraband!
+  allocateSkillPoint(state, 'perception', 3); // +3 bonus
+  const verHit = verifyCompanionSheet(state, { actorId: 'ally-1', aspect: 'items', skillId: 'perception' }, () => 0.75); // d20=16 + 3 = 19 >= 14
+  assert.equal(verHit.verdict, 'deception_exposed');
+  assert.ok(verHit.badge.includes('识破伪装'));
+  assert.ok(verHit.findings[0].includes('失窃的密室钥匙'));
+  assert.ok(state.clues.some((c) => c.title.includes('凌霜')));
+
+  // Now player view exposes the hidden contraband!
+  masked = maskStateForPlayer(state);
+  assert.ok(masked.party[0].items.includes('失窃的密室钥匙'));
+
+  // Anti-spam cooldown blocks repeating same aspect in same act without token/card
+  assert.throws(
+    () => verifyCompanionSheet(state, { actorId: 'ally-1', aspect: 'items', skillId: 'perception' }, () => 0.9),
+    (err) => err.code === 'VERIFY_ON_COOLDOWN',
+  );
+
+  // Verifying truthful ally-2 confirms genuine & unlocks items even if trust < 45!
+  state.party[1].relationship.trust = 20;
+  state.party[1].items = ['银针袋'];
+  const verClean = verifyCompanionSheet(state, { actorId: 'ally-2', aspect: 'items', skillId: 'perception' }, () => 0.8);
+  assert.equal(verClean.verdict, 'verified_genuine');
+  assert.ok(maskStateForPlayer(state).party[1].items.includes('银针袋'));
+
+  // D) Trait override: 【生死相依】(life-and-death-bond) locks trust=100, bypasses trust lock, blocks betrayal & skips verification!
+  state.party[1].traits = [{ id: 'life-and-death-bond', name: '生死相依' }];
+  ensurePartyDossiers(state);
+  assert.equal(state.party[1].relationship.trust, 100);
+  assert.ok(state.party[1].bondPactBadge.includes('生死相依'));
+  assert.throws(
+    () => applyCompanionDeception(state, { actor: 'ally-2', subAction: 'trigger_betrayal' }),
+    (err) => err.code === 'IMMUNE_TO_BETRAYAL_BY_TRAIT',
+  );
+  const skipVer = verifyCompanionSheet(state, { actorId: 'ally-2', aspect: 'stats' });
+  assert.equal(skipVer.skippedByTrait, true);
+  assert.ok(skipVer.badge.includes('免验真'));
+
+  // E) High-Trust Betrayal on deceptive ally-1 succeeds in faction-pvp!
+  const betray = applyCompanionDeception(state, { actor: 'ally-1', subAction: 'trigger_betrayal' });
+  assert.equal(betray.betrayed, true);
+  assert.equal(state.party[0].lifeStatus, 'turned_hostile');
+  assert.equal(state.squadTopology.mode, 'faction-standoff');
+
+  // F) Pre/Mid/Post-Dialogue `checkPhase` + `poker_duel` 54-Card Hand Showdown!
+  assert.equal(Object.keys(CHECK_PHASES).length, 3);
+  assert.equal(Object.keys(CHECK_METHODS).length, 4);
+  const pDuelPending = createPendingRoll(state, {
+    label: '与黑市荷官扑克对赌',
+    checkPhase: 'mid_exchange',
+    checkMethod: 'poker_duel',
+    handSize: 5,
+  });
+  assert.equal(pDuelPending.checkPhase, 'mid_exchange');
+  assert.equal(pDuelPending.checkMethod, 'poker_duel');
+  const duelRes = resolveManualRoll(state, { swapIndices: [0] }, () => 0.35);
+  assert.equal(duelRes.checkMethod, 'poker_duel');
+  assert.equal(duelRes.playerHand.length, 5);
+  assert.equal(duelRes.opponentHand.length, 5);
+  assert.ok(duelRes.playerRank && duelRes.opponentRank);
+  assert.ok(duelRes.formulaText.includes('扑克比手牌'));
 });
