@@ -1081,17 +1081,35 @@ function renderMapTab(rawState) {
   `;
 }
 
+function classifyVitalBarClass(st, pct) {
+  const lbl = String(st?.label || '');
+  if (st?.hp || /气血|生命|HP|血量/i.test(lbl)) {
+    if (pct <= 28) return 'hp-low';
+    if (pct <= 60) return 'hp-mid';
+    return 'hp-healthy';
+  }
+  if (/剑谱|页数|经验|成长|进度/i.test(lbl)) return 'gold';
+  if (/精力|体力|耐力/i.test(lbl)) return 'stamina';
+  if (/灵息|灵力|法力|理智|SAN/i.test(lbl)) return 'qi';
+  return 'qi';
+}
+
 function renderPlayerTab(rawState) {
   const p = rawState.player || { name: '尚未建卡', role: '冒险者', hp: 10, maxHp: 10 };
   const life = getCharacterLifeBadge(p, rawState);
   const fwAttrs = rawState.worldFramework?.attributesSchema || [];
   const attrs = p.attributes || {};
-  const customStats = Array.isArray(p.customStats) && p.customStats.length
-    ? p.customStats
+  const baseStats = Array.isArray(p.customStats) && p.customStats.length
+    ? p.customStats.slice()
     : [
-        { label: '生命 HP', value: p.hp ?? 10, max: p.maxHp ?? 10, hp: true },
-        ...(p.maxQi ? [{ label: '精力 / 灵力', value: p.qi ?? 6, max: p.maxQi }] : []),
+        { label: '气血 / 生命', value: p.hp ?? 10, max: p.maxHp ?? 10, hp: true },
+        ...(p.maxQi ? [{ label: '灵息 / 灵力', value: p.qi ?? 6, max: p.maxQi }] : []),
       ];
+  if (Array.isArray(p.pages) && p.pages.length > 0 && !baseStats.some((s) => /剑谱|页数/.test(String(s.label || '')))) {
+    const inscribed = p.pages.filter((pg) => pg && pg !== '空白').length;
+    baseStats.push({ label: '剑谱页数', value: inscribed, max: p.pages.length || 10 });
+  }
+  const customStats = baseStats;
   const activeId = rawState.randomizers?.activeIdentity;
 
   return `
@@ -1113,15 +1131,31 @@ function renderPlayerTab(rawState) {
       ` : ''}
 
       ${customStats.map((st) => {
-        const max = st.max || Math.max(10, st.value || 10);
-        const pct = Math.min(100, Math.max(0, Math.round(((st.value || 0) / Math.max(1, max)) * 100)));
+        const max = Math.max(1, Number(st.max ?? 10) || 10);
+        const val = Math.max(0, Number(st.value ?? 0) || 0);
+        const pct = val <= 0 ? 0 : Math.min(100, Math.round((val / max) * 100));
+        const fillClass = classifyVitalBarClass(st, pct);
         return `
           <div class="stat-bar-wrap">
-            <div class="stat-bar-head"><span>${esc(st.label)}</span><span>${st.value} / ${max}</span></div>
-            <div class="stat-bar-track"><div class="stat-bar-fill ${st.hp ? 'hp' : ''}" style="width:${pct}%"></div></div>
+            <div class="stat-bar-head"><span>${esc(st.label)}</span><span>${val} / ${max}</span></div>
+            <div class="stat-bar-track"><div class="stat-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
           </div>
         `;
       }).join('')}
+
+      ${Array.isArray(p.abilities) && p.abilities.length > 0 ? `
+        <div style="margin-top:9px;display:grid;gap:6px">
+          ${p.abilities.map((ab) => `
+            <div style="padding:7px 9px;border-radius:8px;background:rgba(14,116,144,0.14);border:1px solid rgba(56,189,248,0.28)">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-weight:600;color:#bae6fd">
+                <span>⚡ ${esc(ab.name || '专属能力')}</span>
+                ${ab.cost ? `<span class="badge gold">${esc(ab.cost)}</span>` : ''}
+              </div>
+              <div style="font-size:0.88em;color:#cbd5e1;margin-top:3px">${esc(ab.text || '')}</div>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
 
       ${(fwAttrs.length > 0 || Object.keys(attrs).length > 0) ? `
         <div style="margin-top:10px">
@@ -2588,10 +2622,17 @@ function wireGlobalEvents() {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    btn.setAttribute('data-busy', 'true');
     try {
       await dispatchUiAction(btn.dataset.action, btn);
+      if (btn.isConnected) {
+        btn.classList.add('is-flash-ok');
+        setTimeout(() => btn.classList.remove('is-flash-ok'), 320);
+      }
     } catch (err) {
-      showToast(err && err.message ? err.message : String(err), 3800);
+      showToast(`❌ ${err && err.message ? err.message : String(err)}`, 3800);
+    } finally {
+      if (btn.isConnected) btn.removeAttribute('data-busy');
     }
   });
 

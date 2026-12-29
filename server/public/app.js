@@ -176,13 +176,29 @@
   function showToast(msg, isError = false) {
     const stack = document.getElementById('toast-stack');
     if (!stack) return;
+    const raw = String(msg || '').trim();
+    if (!raw) return;
+    const kind = isError === true ? 'err' : (typeof isError === 'string' ? isError : 'ok');
+    const hasIcon = /^[✅⚡⚠️❌🎲✨🔍🗑⏪🔄🏆📍💕🤝🤖💻🔑📋]/.test(raw);
+    const prefix = hasIcon ? '' : (kind === 'err' ? '❌ ' : (kind === 'warn' ? '⚠️ ' : '✅ '));
     const item = document.createElement('div');
-    item.className = `toast${isError ? ' err' : ''}`;
-    item.textContent = msg;
+    item.className = `toast ${kind}`;
+    item.textContent = `${prefix}${raw}`;
     stack.appendChild(item);
+    while (stack.children.length > 4) {
+      stack.removeChild(stack.firstChild);
+    }
     setTimeout(() => {
       if (item.parentNode) item.parentNode.removeChild(item);
     }, 3400);
+  }
+
+  function flashButtonOk(el) {
+    if (!el || !el.classList) return;
+    el.classList.remove('is-flash-ok');
+    void el.offsetWidth;
+    el.classList.add('is-flash-ok');
+    setTimeout(() => el.classList.remove('is-flash-ok'), 600);
   }
 
   async function copyText(str, okMsg = '已复制到剪贴板') {
@@ -2587,7 +2603,18 @@
   function renderMeter(label, val, max, toneClass = '') {
     if (val === undefined || val === null) return '';
     const hasMax = max !== undefined && max !== null && Number(max) > 0;
-    const width = hasMax ? pct(val, max) : 100;
+    const width = hasMax ? pct(val, max) : (Number(val) > 0 ? 100 : 0);
+    let resolvedTone = toneClass;
+    const lbl = String(label || '');
+    if (resolvedTone === 'is-hp' || /生命|气血|hp/i.test(lbl)) {
+      resolvedTone = width <= 30 ? 'is-hp-low' : (width <= 60 ? 'is-hp-mid' : 'is-hp');
+    } else if (!resolvedTone) {
+      if (/精力|体力|耐力|stamina/i.test(lbl)) resolvedTone = 'is-stamina';
+      else if (/剑谱|页数|进度|经验|gold/i.test(lbl)) resolvedTone = 'is-gold';
+      else if (/好感|心动/i.test(lbl)) resolvedTone = 'is-pink';
+      else resolvedTone = 'is-qi';
+    }
+    const emptyCls = width <= 0 ? ' is-empty' : '';
     return `
       <div class="meter-box">
         <div class="meter-top">
@@ -2595,7 +2622,7 @@
           <span class="mono">${esc(val)}${hasMax ? ` / ${esc(max)}` : ''}</span>
         </div>
         <div class="meter-track">
-          <div class="meter-fill ${toneClass}" style="width:${width}%;"></div>
+          <div class="meter-fill ${resolvedTone}${emptyCls}" style="width:${width}%;"></div>
         </div>
       </div>
     `;
@@ -2603,6 +2630,8 @@
 
   async function runPlayerAction(action, payload = {}, okMsg = '') {
     if (!app.activeRoomCode) return null;
+    const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+    if (activeBtn) activeBtn.setAttribute('data-busy', 'true');
     try {
       const res = await apiRequest(`rooms/${app.activeRoomCode}/player-action`, {
         method: 'POST',
@@ -2611,14 +2640,15 @@
       });
       app.room = res.room;
       app.state = res.state;
-      if (okMsg || (res.result && res.result.summary)) {
-        showToast(okMsg || res.result.summary);
-      }
+      showToast(okMsg || (res.result && res.result.summary) || `操作已完成 (${action})`);
+      flashButtonOk(activeBtn);
       renderPlayWorkspace();
       return res;
     } catch (err) {
       showToast(err.message, true);
       return null;
+    } finally {
+      if (activeBtn) activeBtn.removeAttribute('data-busy');
     }
   }
 
@@ -3164,6 +3194,8 @@
 
   async function runMapAction(subAction, payload = {}, okMsg = '') {
     if (!app.activeRoomCode) return null;
+    const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+    if (activeBtn) activeBtn.setAttribute('data-busy', 'true');
     try {
       const res = await apiRequest(`rooms/${app.activeRoomCode}/map`, {
         method: 'POST',
@@ -3172,12 +3204,15 @@
       });
       app.room = res.room;
       app.state = res.state;
-      if (okMsg || res.summary) showToast(okMsg || res.summary);
+      showToast(okMsg || res.summary || `地图操作完成 (${subAction})`);
+      flashButtonOk(activeBtn);
       renderPlayWorkspace();
       return res;
     } catch (err) {
       showToast(err.message, true);
       return null;
+    } finally {
+      if (activeBtn) activeBtn.removeAttribute('data-busy');
     }
   }
 
@@ -3564,15 +3599,24 @@
     const meters = [];
     if (p) {
       if (p.hp !== undefined) meters.push(renderMeter('生命 / 气血', p.hp, p.maxHp, 'is-hp'));
-      if (p.qi !== undefined) meters.push(renderMeter('能量 / 灵息', p.qi, p.maxQi, ''));
+      if (p.qi !== undefined) meters.push(renderMeter('灵息 / 能量', p.qi, p.maxQi, 'is-qi'));
+      let hasPageCustom = false;
       if (Array.isArray(p.customStats)) {
         for (const cs of p.customStats) {
-          if (cs && cs.label) meters.push(renderMeter(cs.label, cs.value, cs.max, cs.hp ? 'is-hp' : ''));
+          if (cs && cs.label) {
+            if (/剑谱|页数/.test(cs.label)) hasPageCustom = true;
+            meters.push(renderMeter(cs.label, cs.value, cs.max, cs.hp ? 'is-hp' : ''));
+          }
         }
+      }
+      if (!hasPageCustom && Array.isArray(p.pages) && p.pages.length > 0) {
+        const inscribed = p.pages.filter((pg) => pg && String(pg).trim() && String(pg).trim() !== '空白').length;
+        meters.push(renderMeter('剑谱页数', inscribed, p.pages.length || 10, 'is-gold'));
       }
     }
     const attrs = p && p.attributes && typeof p.attributes === 'object' ? Object.entries(p.attributes) : [];
     const pTraits = p && Array.isArray(p.traits) ? p.traits : [];
+    const pAbilities = p && Array.isArray(p.abilities) ? p.abilities : [];
 
     const heroHtml = p
       ? `
@@ -3584,7 +3628,7 @@
               <button type="button" class="btn btn-sm btn-gold" id="btn-pc-pick-traits">✨ 抽取/搜索 ${totalTraits}+ 词条</button>
             </div>
           </div>
-          <h3 style="margin:6px 0 4px;font-size:18px;">${esc(p.name)} <span style="font-size:13px;color:var(--text-secondary);font-weight:400;">${esc([p.role, p.path, p.school].filter(Boolean).join(' · '))}</span></h3>
+          <h3 style="margin:6px 0 4px;font-size:1.3em;">${esc(p.name)} <span style="font-size:0.85em;color:var(--text-secondary);font-weight:400;">${esc([p.role, p.path, p.school].filter(Boolean).join(' · '))}</span></h3>
           ${pTraits.length ? `
             <div class="chip-bar" style="margin:6px 0;">
               ${pTraits.map((t) => `<span class="hud-badge hud-badge--violet" title="${esc(t.description || '')}">✨ ${esc(t.name || t.id)}</span>`).join('')}
@@ -3594,6 +3638,20 @@
           ${attrs.length ? `
             <div class="kicker" style="margin-top:8px;">WORLD ATTRIBUTES · 世界观核心属性</div>
             <div class="attr-grid">${attrs.map(([k, v]) => `<div class="attr-cell"><div class="attr-val">${esc(v)}</div><div class="attr-key">${esc(k)}</div></div>`).join('')}</div>
+          ` : ''}
+          ${pAbilities.length ? `
+            <div class="kicker" style="margin-top:8px;">SIGNATURE ABILITIES · 天赋与核心能力</div>
+            <div class="shop-grid" style="margin-top:5px;">
+              ${pAbilities.map((ab) => `
+                <div class="shop-item-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <strong>${esc(ab.name)}</strong>
+                    ${ab.cost ? `<span class="hud-badge hud-badge--warn">${esc(ab.cost)}</span>` : ''}
+                  </div>
+                  ${ab.text ? `<div style="font-size:0.92em;color:var(--text-secondary);margin-top:4px;">${esc(ab.text)}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
           ` : ''}
           ${p.quote ? `<div class="quote-block">“${esc(p.quote)}”</div>` : ''}
         </article>

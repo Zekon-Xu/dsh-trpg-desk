@@ -2,15 +2,20 @@ package io.github.zekonxu.trpgdesk;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
+import android.webkit.ConsoleMessage;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -18,12 +23,18 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -38,6 +49,7 @@ import java.util.Map;
  */
 public final class MainActivity extends Activity {
 
+    private static final String LOG_TAG = "TrpgDeskApp";
     private static final String APP_ORIGIN_HOST = "trpgdesk.local";
     private static final String ENTRY_URL = "https://trpgdesk.local/index.html";
     private static final int BG_COLOR = Color.parseColor("#050B16");
@@ -55,122 +67,212 @@ public final class MainActivity extends Activity {
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        configureDarkSystemBars();
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG_COLOR);
-        root.setFitsSystemWindows(true);
+        try {
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(BG_COLOR);
+            root.setFitsSystemWindows(true);
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(BG_COLOR);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            webView = new WebView(this);
+            webView.setBackgroundColor(BG_COLOR);
+            webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setTextZoom(100);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            WebSettings settings = webView.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setDatabaseEnabled(true);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
+            settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setTextZoom(100);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
 
-        nativeBridge = new TrpgNativeBridge(this, webView);
-        webView.addJavascriptInterface(nativeBridge, "TrpgAndroidBridge");
+            nativeBridge = new TrpgNativeBridge(this, webView);
+            webView.addJavascriptInterface(nativeBridge, "TrpgAndroidBridge");
 
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                Uri uri = request != null ? request.getUrl() : null;
-                if (uri == null) return null;
-                String host = uri.getHost();
-                if (host == null || !APP_ORIGIN_HOST.equalsIgnoreCase(host)) {
-                    return null;
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    Uri uri = request != null ? request.getUrl() : null;
+                    if (uri == null) return null;
+                    String host = uri.getHost();
+                    if (host == null || !APP_ORIGIN_HOST.equalsIgnoreCase(host)) {
+                        return null;
+                    }
+                    return serveBundledAsset(uri.getPath());
                 }
-                return serveBundledAsset(uri.getPath());
-            }
 
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request != null ? request.getUrl() : null;
-                if (uri == null) return false;
-                String host = uri.getHost();
-                if (host != null && APP_ORIGIN_HOST.equalsIgnoreCase(host)) {
-                    return false;
-                }
-                String scheme = uri.getScheme();
-                if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                        startActivity(intent);
-                    } catch (Exception ignored) {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request != null ? request.getUrl() : null;
+                    if (uri == null) return false;
+                    String host = uri.getHost();
+                    if (host != null && APP_ORIGIN_HOST.equalsIgnoreCase(host)) {
+                        return false;
+                    }
+                    String scheme = uri.getScheme();
+                    if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
+                        try {
+                            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                            startActivity(intent);
+                        } catch (Exception ignored) {
+                        }
+                        return true;
                     }
                     return true;
                 }
-                return true;
-            }
-        });
+            });
 
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(
-                    WebView view,
-                    ValueCallback<Uri[]> filePathCallback,
-                    FileChooserParams fileChooserParams
-            ) {
-                if (pendingFileChooser != null) {
-                    pendingFileChooser.onReceiveValue(null);
-                }
-                pendingFileChooser = filePathCallback;
-                try {
-                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("*/*");
-                    String[] mimeTypes = new String[]{"application/json", "text/plain", "*/*"};
-                    intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
-                    startActivityForResult(Intent.createChooser(intent, "导入跑团存档 JSON"), REQ_FILE_CHOOSER);
+            webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                    if (consoleMessage != null) {
+                        String msg = consoleMessage.message()
+                                + " (" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + ")";
+                        if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            Log.e("TrpgDeskWeb", msg);
+                        } else if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+                            Log.w("TrpgDeskWeb", msg);
+                        } else {
+                            Log.i("TrpgDeskWeb", msg);
+                        }
+                    }
                     return true;
-                } catch (Exception e) {
-                    pendingFileChooser = null;
-                    return false;
                 }
-            }
-        });
 
-        root.addView(webView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        setContentView(root);
+                @Override
+                public boolean onShowFileChooser(
+                        WebView view,
+                        ValueCallback<Uri[]> filePathCallback,
+                        FileChooserParams fileChooserParams
+                ) {
+                    if (pendingFileChooser != null) {
+                        pendingFileChooser.onReceiveValue(null);
+                    }
+                    pendingFileChooser = filePathCallback;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        String[] mimeTypes = new String[]{"application/json", "text/plain", "*/*"};
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+                        startActivityForResult(Intent.createChooser(intent, "导入跑团存档 JSON"), REQ_FILE_CHOOSER);
+                        return true;
+                    } catch (Exception e) {
+                        pendingFileChooser = null;
+                        return false;
+                    }
+                }
+            });
 
-        webView.loadUrl(ENTRY_URL);
+            root.addView(webView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            setContentView(root);
+
+            // Configure dark system bars strictly AFTER setContentView() so DecorView is initialized
+            configureDarkSystemBars();
+
+            webView.loadUrl(ENTRY_URL);
+        } catch (Throwable err) {
+            Log.e(LOG_TAG, "Startup failed", err);
+            showStartupErrorFallback(err);
+        }
+    }
+
+    private void showStartupErrorFallback(Throwable err) {
+        try {
+            StringWriter sw = new StringWriter();
+            err.printStackTrace(new PrintWriter(sw));
+            final String traceText = sw.toString();
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackgroundColor(BG_COLOR);
+            box.setFitsSystemWindows(true);
+            int pad = (int) (18 * getResources().getDisplayMetrics().density);
+            box.setPadding(pad, pad, pad, pad);
+
+            TextView title = new TextView(this);
+            title.setText("TRPG Desk 启动遇到环境异常");
+            title.setTextColor(Color.parseColor("#38BDF8"));
+            title.setTextSize(18f);
+            box.addView(title);
+
+            TextView hint = new TextView(this);
+            hint.setText("请确认系统已启用 Android System WebView，并可将下方诊断信息复制反馈：");
+            hint.setTextColor(Color.parseColor("#CBD5E1"));
+            hint.setTextSize(13f);
+            hint.setPadding(0, pad / 2, 0, pad / 2);
+            box.addView(hint);
+
+            Button copyBtn = new Button(this);
+            copyBtn.setText("复制报错信息");
+            copyBtn.setOnClickListener(v -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("trpgdesk-error", traceText));
+                        Toast.makeText(MainActivity.this, "已复制诊断报错到剪贴板", Toast.LENGTH_SHORT).show();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+            box.addView(copyBtn);
+
+            ScrollView scroller = new ScrollView(this);
+            TextView traceView = new TextView(this);
+            traceView.setText(traceText);
+            traceView.setTextColor(Color.parseColor("#FDA4AF"));
+            traceView.setTextSize(11f);
+            traceView.setTextIsSelectable(true);
+            scroller.addView(traceView);
+            box.addView(scroller, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+            ));
+
+            setContentView(box);
+            configureDarkSystemBars();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void configureDarkSystemBars() {
-        Window window = getWindow();
-        if (window == null) return;
-        window.setStatusBarColor(BG_COLOR);
-        window.setNavigationBarColor(BG_COLOR);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsAppearance(
-                        0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                );
-            }
-        } else {
+        try {
+            Window window = getWindow();
+            if (window == null) return;
             View decor = window.getDecorView();
-            int flags = decor.getSystemUiVisibility();
-            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (decor == null) return;
+            window.setStatusBarColor(BG_COLOR);
+            window.setNavigationBarColor(BG_COLOR);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = decor.getWindowInsetsController();
+                if (controller == null) {
+                    controller = window.getInsetsController();
+                }
+                if (controller != null) {
+                    controller.setSystemBarsAppearance(
+                            0,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    );
+                }
+            } else {
+                int flags = decor.getSystemUiVisibility();
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
             }
-            decor.setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {
+            // Never crash startup on OEM-customized WindowInsetsController implementations
         }
     }
 

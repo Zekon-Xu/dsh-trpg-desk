@@ -1565,6 +1565,14 @@ test('v2.2.0 Text World Atlas (fog-open-world & multi-realm), dungeon invitation
     const token = created.data.playerToken;
     const origCampId = created.data.state.campaign.id;
 
+    // Verify #93 canon polish on #1 flagship: `太初剑意 · 逆转空页` (no `没写完的灵根`) + `剑谱页数` 0/10
+    const pc = created.data.state.player;
+    assert.ok(Array.isArray(pc.abilities) && pc.abilities.some((a) => /太初剑意/.test(a.name)));
+    assert.ok(!pc.abilities.some((a) => /没写完的灵根/.test(a.name)));
+    assert.equal(Array.isArray(pc.pages) ? pc.pages.length : 0, 10);
+    const pageStat = (pc.customStats || []).find((s) => s && s.label === '剑谱页数');
+    assert.ok(pageStat && pageStat.value === 0 && pageStat.max === 10);
+
     const mapGet = await jsonReq(baseUrl, `/api/rooms/${code}/map`, { headers: { 'x-player-token': token } });
     assert.equal(mapGet.status, 200);
     assert.equal(mapGet.data.mapOverview.mapTopology, 'fog-open-world');

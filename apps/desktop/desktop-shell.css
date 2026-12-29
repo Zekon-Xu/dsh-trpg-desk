@@ -97,7 +97,13 @@ html[data-dt-theme="cyber-grid"] body {
 
 .trpg-desktop-seg__btn:hover {
   color: #e8f5ff;
-  background: rgba(88, 189, 230, 0.1);
+  background: rgba(88, 189, 230, 0.14);
+  transform: translateY(-1px);
+}
+
+.trpg-desktop-seg__btn:active {
+  transform: scale(0.95);
+  box-shadow: 0 0 0 2px rgba(108, 214, 255, 0.55);
 }
 
 .trpg-desktop-seg__btn.is-active {
@@ -168,8 +174,84 @@ html[data-dt-theme="cyber-grid"] body {
 }
 
 .trpg-desktop-btn:hover {
-  background: rgba(32, 68, 112, 0.88);
-  border-color: rgba(128, 220, 255, 0.62);
+  background: rgba(32, 68, 112, 0.9);
+  border-color: rgba(128, 220, 255, 0.78);
+  box-shadow: 0 0 12px rgba(88, 189, 230, 0.28);
+  transform: translateY(-1px);
+}
+
+.trpg-desktop-btn:active,
+.trpg-desktop-chip:active {
+  transform: scale(0.95);
+  box-shadow: 0 0 0 2px rgba(108, 214, 255, 0.65);
+}
+
+.trpg-desktop-btn[data-busy="true"],
+.trpg-desktop-seg__btn[data-busy="true"] {
+  opacity: 0.72;
+  cursor: wait;
+  pointer-events: none;
+}
+
+.trpg-desktop-btn.is-flash-ok,
+.trpg-desktop-seg__btn.is-flash-ok,
+.trpg-desktop-chip.is-flash-ok {
+  border-color: #4ade80 !important;
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.45), 0 0 14px rgba(34, 197, 94, 0.42) !important;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.trpg-desktop-toast-host {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  max-width: min(92vw, 560px);
+}
+
+.trpg-desktop-toast {
+  pointer-events: auto;
+  padding: 8px 14px;
+  border-radius: 9px;
+  font-family: var(--trpg-desktop-font-family);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #f0f9ff;
+  background: rgba(8, 20, 38, 0.94);
+  border: 1px solid rgba(88, 189, 230, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 14px rgba(88, 189, 230, 0.24);
+  backdrop-filter: blur(12px);
+  animation: trpgDesktopToastIn 0.18s ease-out;
+}
+
+.trpg-desktop-toast--ok {
+  border-color: rgba(74, 222, 128, 0.72);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 14px rgba(34, 197, 94, 0.28);
+}
+
+.trpg-desktop-toast--warn {
+  border-color: rgba(251, 191, 36, 0.75);
+}
+
+.trpg-desktop-toast--err {
+  border-color: rgba(248, 113, 113, 0.8);
+}
+
+@keyframes trpgDesktopToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .trpg-desktop-btn--primary {

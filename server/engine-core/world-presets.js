@@ -362,7 +362,7 @@ const PRESET_00_YUNJIN_WENJIAN = {
     vitalsSchema: [
       vital('hp', '气血', 14, 14, '被打会掉；掉到 0 会倒地受同伴护短与还魂针保护，短休可回气血', true),
       vital('qi', '灵息', 5, 5, '施展剑招、半张雷火符与无字剑谱仿式的灵力，进新场景回满'),
-      vital('blank_pages', '剑谱空白页', 3, 3, '意念召唤出的金光实体 S 级无字剑谱中可临场抄写仿式的空白页数（外人只见璀璨金光与晦涩古篆，唯有主角自知全本空白）'),
+      vital('sword_pages', '剑谱页数', 0, 10, '意念召唤出的 S 级金光无字剑谱共 10 页（初始 0/10 全页空白，外人只见璀璨金光与晦涩古篆）；每临场拓印或领悟一页剑式即点亮 1 页'),
     ],
     economyPreset: {
       currencyName: '社团经费',
@@ -593,7 +593,7 @@ const PRESET_00_YUNJIN_WENJIAN = {
     maxQi: 5,
     guard: 13,
     resolve: 11,
-    pages: ['空白', '空白', '空白'],
+    pages: ['空白', '空白', '空白', '空白', '空白', '空白', '空白', '空白', '空白', '空白'],
     quote: '咳，高人从不轻易出招——（内心疯狂尖叫：救命这本 S 级剑谱怎么一页字都没有啊！）',
     note: '全国高中觉醒大典震爆灵鉴仪的 S 级天赋【太初剑仙·无字剑谱】特招生，穿旧卫衣人字拖松弛感拉满；心念一动便可召唤金光璀璨的实体古剑谱——外人看不清内页只觉剑意深不可测，唯有他自己知道里面一字未写，全靠高人演技+临场偷抄惊险捂紧马甲！',
     skills: ['剑术', '符法', '口才'],
@@ -602,7 +602,7 @@ const PRESET_00_YUNJIN_WENJIAN = {
       {
         id: 'yj-ab-book',
         name: '无字剑谱',
-        cost: '3 页空白',
+        cost: '10 页空白',
         text: '每次休整或场景结束，可抄下一页最近亲眼见过的剑招、符法或阵法化作「仿式」（最高一阶），用一次后变回空白。',
         desc: '每次休整或场景结束，可抄下一页最近亲眼见过的剑招、符法或阵法化作「仿式」（最高一阶），用一次后变回空白。',
       },
@@ -629,10 +629,10 @@ const PRESET_00_YUNJIN_WENJIAN = {
       },
       {
         id: 'yj-ab-root',
-        name: '没写完的灵根',
-        cost: '每场一次',
-        text: '检定失败时可让剑谱自己翻页改为勉强成功，同时花 1 灵息或记一笔小代价。',
-        desc: '检定失败时可让剑谱自己翻页改为勉强成功，同时花 1 灵息或记一笔小代价。',
+        name: '太初剑意 · 逆转空页',
+        cost: '每场一次 · 1 灵息',
+        text: '意念召出的 S 级金光剑谱虽全页空白，却蕴藏太初本源共鸣。关键检定失手时，可催动金光逆卷翻页，耗 1 点灵息化败为险胜，并在剑谱空白页中捕捉一缕交锋剑意。',
+        desc: '意念召出的 S 级金光剑谱虽全页空白，却蕴藏太初本源共鸣。关键检定失手时，可催动金光逆卷翻页，耗 1 点灵息化败为险胜，并在剑谱空白页中捕捉一缕交锋剑意。',
       },
     ],
     items: ['练习剑（1d6+身法）', '一叠作业纸符', '校园卡', '手机（电量 20%）', '飞来入社申请表'],
@@ -11822,10 +11822,10 @@ function hydratePlayerWithFramework(existingPlayer, rawPlayerSpec, fw) {
     } else if (idx === 1 && Number.isFinite(Number(spec.maxQi ?? base.maxQi))) {
       fallbackMax = Number(spec.maxQi ?? base.maxQi);
       fallbackVal = Number.isFinite(Number(spec.qi ?? base.qi)) ? Number(spec.qi ?? base.qi) : fallbackMax;
-    } else if (v.key === 'blank_pages' && Array.isArray(spec.pages || base.pages)) {
+    } else if ((v.key === 'sword_pages' || v.key === 'blank_pages') && Array.isArray(spec.pages || base.pages)) {
       const pgs = spec.pages || base.pages;
-      fallbackMax = Math.max(1, pgs.length);
-      fallbackVal = pgs.filter((p) => String(p).includes('空白')).length;
+      fallbackMax = Math.max(10, pgs.length);
+      fallbackVal = pgs.filter((p) => p && String(p).trim() !== '' && String(p).trim() !== '空白').length;
     }
     const max = Math.trunc(clampNum(specVital?.max ?? prevVital?.max ?? fallbackMax, 1, 9999, v.max));
     const value = Math.trunc(clampNum(specVital?.value ?? prevVital?.value ?? fallbackVal, 0, max, v.value));
@@ -12872,12 +12872,33 @@ export function upgradeExistingYunjinSave(state) {
         }
       }
     }
-    const pages = Array.isArray(preservedPlayer.pages) ? preservedPlayer.pages.slice() : ['空白', '空白', '空白'];
-    const blankCount = pages.filter((p) => String(p).includes('空白')).length;
+    const rawPages = Array.isArray(preservedPlayer.pages) ? preservedPlayer.pages.slice() : [];
+    const pages = rawPages.slice();
+    while (pages.length < 10) pages.push('空白');
+    const inscribedCount = pages.filter((p) => p && String(p).trim() !== '' && String(p).trim() !== '空白').length;
     const hpVal = Number.isFinite(Number(preservedPlayer.hp)) ? Number(preservedPlayer.hp) : 14;
     const hpMax = Number.isFinite(Number(preservedPlayer.maxHp)) ? Number(preservedPlayer.maxHp) : 14;
     const qiVal = Number.isFinite(Number(preservedPlayer.qi)) ? Number(preservedPlayer.qi) : 5;
     const qiMax = Number.isFinite(Number(preservedPlayer.maxQi)) ? Number(preservedPlayer.maxQi) : 5;
+
+    const upgradedAbilities = Array.isArray(preservedPlayer.abilities) && preservedPlayer.abilities.length > 0
+      ? deepClone(preservedPlayer.abilities).map((ab) => {
+          if (!ab || typeof ab !== 'object') return ab;
+          if (ab.id === 'yj-ab-root' || String(ab.name || '').includes('没写完的灵根')) {
+            return {
+              id: 'yj-ab-root',
+              name: '太初剑意 · 逆转空页',
+              cost: '每场一次 · 1 灵息',
+              text: '意念召出的 S 级金光剑谱虽全页空白，却蕴藏太初本源共鸣。关键检定失手时，可催动金光逆卷翻页，耗 1 点灵息化败为险胜，并在剑谱空白页中捕捉一缕交锋剑意。',
+              desc: '意念召出的 S 级金光剑谱虽全页空白，却蕴藏太初本源共鸣。关键检定失手时，可催动金光逆卷翻页，耗 1 点灵息化败为险胜，并在剑谱空白页中捕捉一缕交锋剑意。',
+            };
+          }
+          if ((ab.id === 'yj-ab-book' || ab.name === '无字剑谱') && ab.cost === '3 页空白') {
+            return { ...ab, cost: '10 页空白' };
+          }
+          return ab;
+        })
+      : deepClone(preset.startingPlayer.abilities);
 
     state.player = {
       ...state.player,
@@ -12886,6 +12907,7 @@ export function upgradeExistingYunjinSave(state) {
         !preservedPlayer.note || /胸口|胎记/.test(String(preservedPlayer.note))
           ? preset.startingPlayer.note
           : preservedPlayer.note,
+      abilities: upgradedAbilities,
       attributes: {
         根骨: 2,
         身法: 3,
@@ -12903,7 +12925,7 @@ export function upgradeExistingYunjinSave(state) {
       customStats: [
         { key: 'hp', label: '气血', value: hpVal, max: hpMax, hp: true },
         { key: 'qi', label: '灵息', value: qiVal, max: qiMax },
-        { key: 'blank_pages', label: '剑谱空白页', value: blankCount, max: Math.max(3, pages.length) },
+        { key: 'sword_pages', label: '剑谱页数', value: inscribedCount, max: pages.length },
       ],
       skillTree: deepClone(existingSkillTree),
     };

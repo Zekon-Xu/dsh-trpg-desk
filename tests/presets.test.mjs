@@ -198,10 +198,20 @@ test('#1 Default Featured Campaign yunjin-wenjian instantiates with authentic �
   assert.deepEqual(state.player.attributes, { 根骨: 2, 身法: 3, 悟性: 3, 心性: 1 });
   assert.equal(state.player.hp, 14);
   assert.equal(state.player.qi, 5);
-  assert.deepEqual(state.player.pages, ['空白', '空白', '空白']);
+  assert.equal(state.player.pages.length, 10);
+  assert.ok(state.player.pages.every((p) => p === '空白'));
   assert.deepEqual(
     state.player.customStats.map((s) => `${s.label}:${s.value}/${s.max}`),
-    ['气血:14/14', '灵息:5/5', '剑谱空白页:3/3'],
+    ['气血:14/14', '灵息:5/5', '剑谱页数:0/10'],
+  );
+  assert.ok(
+    state.player.abilities.some((ab) => ab.name === '太初剑意 · 逆转空页' && ab.cost === '每场一次 · 1 灵息'),
+    'yunjin-wenjian must replace old ability with 太初剑意 · 逆转空页',
+  );
+  assert.equal(
+    state.player.abilities.some((ab) => String(ab.name || '').includes('没写完的灵根')),
+    false,
+    'yunjin-wenjian must not contain 没写完的灵根',
   );
 
   assert.equal(state.economy.currencyName, '社团经费');
@@ -454,6 +464,10 @@ test('upgradeExistingYunjinSave non-destructively upgrades an active Act 4 rev>=
       resolve: 11,
       pages: ['空白', '仿式·玄微护步', '空白'],
       note: '旧版残留胸口胎记设定应被自动清理替换为意念召唤金光剑谱。',
+      abilities: [
+        { id: 'yj-ab-book', name: '无字剑谱', cost: '3 页空白', text: '抄录一阶仿式' },
+        { id: 'yj-ab-root', name: '没写完的灵根', cost: '每场一次', text: '旧版技能文案' },
+      ],
       items: ['练习剑（1d6+身法）', '一叠作业纸符', '校园卡'],
       skills: ['剑术', '符法', '口才'],
     },
@@ -500,12 +514,25 @@ test('upgradeExistingYunjinSave non-destructively upgrades an active Act 4 rev>=
   assert.equal(serializedUpgraded.includes('胎记'), false, 'upgradeExistingYunjinSave must leave zero 胎记 anywhere in upgraded save');
   assert.equal(upgraded.player.hp, 13, 'Must preserve live HP 13/14');
   assert.equal(upgraded.player.qi, 4, 'Must preserve live Qi 4/5');
-  assert.deepEqual(upgraded.player.pages, ['空白', '仿式·玄微护步', '空白']);
+  assert.equal(upgraded.player.pages.length, 10, 'Upgraded pages expanded from 3 to 10 slots');
+  assert.equal(upgraded.player.pages[1], '仿式·玄微护步', 'Already-inscribed page preserved');
   assert.deepEqual(upgraded.player.items, ['练习剑（1d6+身法）', '一叠作业纸符', '校园卡']);
 
-  // v2.1 enrichment checks
+  // v2.2 enrichment checks
   assert.equal(upgraded.worldFramework.worldId, 'yunjin-wenjian');
-  assert.equal(upgraded.player.customStats[2].value, 2, '2 blank pages remaining out of 3');
+  assert.equal(upgraded.player.customStats[2].key, 'sword_pages');
+  assert.equal(upgraded.player.customStats[2].label, '剑谱页数');
+  assert.equal(upgraded.player.customStats[2].value, 1, '1 inscribed page out of 10');
+  assert.equal(upgraded.player.customStats[2].max, 10);
+  assert.ok(
+    upgraded.player.abilities.some((ab) => ab.name === '太初剑意 · 逆转空页' && ab.cost === '每场一次 · 1 灵息'),
+    'upgradeExistingYunjinSave must replace 没写完的灵根 with 太初剑意 · 逆转空页',
+  );
+  assert.equal(
+    serializedUpgraded.includes('没写完的灵根'),
+    false,
+    'upgradeExistingYunjinSave must scrub 没写完的灵根 completely',
+  );
   assert.equal(upgraded.shop.stock.length, 12);
   assert.equal(upgraded.characterShops['zhao-keyin'].shopTitle, '赵可茵的药庐暗柜');
   assert.equal(upgraded.blueprint.endings.length, 6);

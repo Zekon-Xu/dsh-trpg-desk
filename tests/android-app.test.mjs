@@ -309,6 +309,11 @@ test('2b. All 28 Built-in Standard Campaigns (#1 Flagship + #22-#28 Board Games)
       assert.equal(Boolean(campaignState.directorConfig?.boardGameModules?.werewolfExile?.enabled), false);
       const serialized = JSON.stringify(campaignState);
       assert.ok(!serialized.includes('胸口') && !serialized.includes('胎记'), 'Canon #80: zero chest birthmark wording');
+      assert.ok(!serialized.includes('没写完的灵根'), 'Priority 2 #93: old sloppy ability name must be replaced');
+      assert.ok(serialized.includes('太初剑意 · 逆转空页'), 'Priority 2 #93: must include 太初剑意 · 逆转空页');
+      assert.ok(Array.isArray(campaignState.player.pages) && campaignState.player.pages.length === 10, 'Must have 10 blank sword manual pages (0/10)');
+      const pageVital = (campaignState.player.customStats || []).find((s) => s.label === '剑谱页数');
+      assert.ok(pageVital && pageVital.value === 0 && pageVital.max === 10, 'Sword manual vital must start at 0 / 10');
       assert.equal(campaignState.worldMap?.mapTopology, 'fog-open-world');
     } else if (presetId === 'blood-moon-werewolf' || presetId === 'clocktower-cathedral') {
       assert.equal(Boolean(campaignState.directorConfig?.boardGameModules?.werewolfExile?.enabled), true);

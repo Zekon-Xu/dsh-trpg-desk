@@ -120,6 +120,40 @@
     return bar;
   }
 
+  function showDesktopToast(message, kind = 'ok') {
+    if (!message) return;
+    let host = document.getElementById('trpg-desktop-toast-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'trpg-desktop-toast-host';
+      host.className = 'trpg-desktop-toast-host';
+      host.setAttribute('aria-live', 'polite');
+      document.body.appendChild(host);
+    }
+    const toast = document.createElement('div');
+    toast.className = `trpg-desktop-toast trpg-desktop-toast--${kind}`;
+    const prefix = kind === 'err' ? '❌ ' : (kind === 'warn' ? '⚠️ ' : (kind === 'info' ? '⚡ ' : '✅ '));
+    const text = /^(✅|⚡|⚠️|⚠|❌|🟢|🟠|💻|🌐|📂|💰)/.test(message) ? message : `${prefix}${message}`;
+    toast.textContent = text;
+    host.appendChild(toast);
+    while (host.children.length > 3) {
+      host.removeChild(host.firstChild);
+    }
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transition = 'opacity 0.2s ease';
+      setTimeout(() => {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+      }, 220);
+    }, 3200);
+  }
+
+  function flashButtonOk(btn) {
+    if (!btn || !btn.classList) return;
+    btn.classList.add('is-flash-ok');
+    setTimeout(() => btn.classList.remove('is-flash-ok'), 420);
+  }
+
   function findProviderPreset(catalog, id) {
     if (!Array.isArray(catalog)) return null;
     return catalog.find((p) => p.id === id) || catalog[0] || null;
@@ -478,6 +512,7 @@
       btn.addEventListener('click', () => {
         shellState.appearance.fontSize = Number(btn.getAttribute('data-ap-size')) || 13;
         applyAppearanceToDom();
+        showDesktopToast(`字号已切换为 ${shellState.appearance.fontSize}px`, 'ok');
         renderBar(root);
       });
     });
@@ -486,6 +521,7 @@
       btn.addEventListener('click', () => {
         shellState.appearance.fontFamily = btn.getAttribute('data-ap-font') || 'system-sans';
         applyAppearanceToDom();
+        showDesktopToast(`字体已切换：${btn.textContent.trim()}`, 'ok');
         renderBar(root);
       });
     });
@@ -498,6 +534,7 @@
         else if (theme === 'abyss-dark') shellState.appearance.cardAlpha = 94;
         else if (theme === 'starfield-glass') shellState.appearance.cardAlpha = 68;
         applyAppearanceToDom();
+        showDesktopToast(`外观主题已切换：${btn.textContent.trim()}`, 'ok');
         renderBar(root);
       });
     });
@@ -533,6 +570,7 @@
     root.querySelectorAll('[data-desktop-act]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const act = btn.getAttribute('data-desktop-act');
+        btn.setAttribute('data-busy', 'true');
         try {
           if (act === 'close-drawer') {
             shellState.drawerMode = null;
@@ -548,7 +586,6 @@
           }
 
           if (act === 'toggle-appearance-drawer') {
-            // If server's native appearance button exists, allow user to use either; toggle our sleek bar drawer
             shellState.drawerMode = shellState.drawerMode === 'appearance' ? null : 'appearance';
             renderBar(root);
             return;
@@ -576,6 +613,8 @@
             });
             shellState.feedbackText = '已切换至 💻 本机独立引擎模式。';
             shellState.drawerMode = null;
+            flashButtonOk(btn);
+            showDesktopToast(shellState.feedbackText, 'ok');
             await refreshDesktopStatus(root);
             triggerMainAppRefresh();
             return;
@@ -583,12 +622,14 @@
 
           if (act === 'manual-resync') {
             shellState.feedbackText = '正在探测远端服务端并同步离线最新存档…';
+            showDesktopToast('正在重连并同步远端巨型服务端…', 'info');
             renderBar(root);
             const res = await desktopFetchJson('/api/desktop/resync', {
               method: 'POST',
               body: '{}',
             });
             shellState.feedbackText = (res.banner && res.banner.message) || '✅ 已成功重连并同步至远端巨型服务端！';
+            showDesktopToast(shellState.feedbackText, 'ok');
             await refreshDesktopStatus(root);
             triggerMainAppRefresh();
             return;
@@ -608,6 +649,7 @@
               shellState.status.remoteEngine.lastProbe = probe;
             }
             shellState.feedbackText = `连接畅通：${probe.httpBase} (${probe.latencyMs}ms，活跃房间 ${probe.roomCount})`;
+            showDesktopToast(shellState.feedbackText, 'ok');
             renderBar(root);
             return;
           }
@@ -621,6 +663,7 @@
             });
             shellState.feedbackText = `🟢 已直连并同步存档至远端巨型服务端：${res.httpBase}`;
             shellState.drawerMode = null;
+            showDesktopToast(shellState.feedbackText, 'ok');
             await refreshDesktopStatus(root);
             triggerMainAppRefresh();
             return;
@@ -654,6 +697,7 @@
               });
             }
             shellState.feedbackText = `✅ 已保存本机大模型配置（${model.trim()} · ${thinkingOff ? '关闭深度思考' : '开启深度思考'}）。`;
+            showDesktopToast(shellState.feedbackText, 'ok');
             await refreshDesktopStatus(root);
             return;
           }
@@ -677,6 +721,7 @@
             } else {
               shellState.feedbackText = `💰 DeepSeek 余额响应：${JSON.stringify(j)}`;
             }
+            showDesktopToast(shellState.feedbackText, 'ok');
             renderBar(root);
             return;
           }
@@ -687,11 +732,15 @@
               body: JSON.stringify({}),
             });
             shellState.feedbackText = '📂 已请求操作系统打开本地独立存档目录。';
+            showDesktopToast(shellState.feedbackText, 'ok');
             renderBar(root);
           }
         } catch (err) {
           shellState.feedbackText = `⚠ ${err && err.message ? err.message : String(err)}`;
+          showDesktopToast(shellState.feedbackText, 'err');
           renderBar(root);
+        } finally {
+          btn.removeAttribute('data-busy');
         }
       });
     });

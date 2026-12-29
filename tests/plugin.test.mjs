@@ -2290,6 +2290,9 @@ test('v2.1 real bracketed cordis.patch.yml parser (late-2026 models + empty llm-
     assert.equal(upgradedRes.data.flags.metUncleZhou, true);
     assert.ok(upgradedRes.data.worldFramework, 'worldFramework injected onto legacy Yunjin save');
     assert.ok(upgradedRes.data.characterShops && upgradedRes.data.characterShops.pc, 'per-character shops initialized');
+    assert.equal(upgradedRes.data.player.pages.length, 10, 'Legacy Yunjin save upgraded to 10-page sword manual (0/10)');
+    assert.equal(JSON.stringify(upgradedRes.data.player.abilities || []).includes('没写完的灵根'), false, 'Legacy sloppy ability replaced');
+    assert.equal(JSON.stringify(upgradedRes.data.player.abilities || []).includes('太初剑意 · 逆转空页'), true, 'Upgraded S-rank ability present');
   } finally {
     await legacyHarness.cleanup();
     fs.rmSync(legacyDir, { recursive: true, force: true });
