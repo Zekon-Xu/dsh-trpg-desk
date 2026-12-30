@@ -1303,7 +1303,10 @@ export function launchPresetCampaign(presetId, userOverrides = {}) {
     };
   }
   if (!state.campaign) state.campaign = {};
-  state.campaign.id = makeUid('run');
+  const existingCat = loadStandaloneCatalog();
+  const stableIdTaken = existingCat.campaigns.some((c) => c.id === presetId);
+  state.campaign.id = (presetId && !stableIdTaken) ? String(presetId) : makeUid('run');
+  if (presetId) state.campaign.presetId = String(presetId);
   if (userOverrides.playerName && state.player) {
     state.player.name = String(userOverrides.playerName).trim();
   }

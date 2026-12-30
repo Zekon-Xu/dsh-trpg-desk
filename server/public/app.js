@@ -280,7 +280,9 @@
     gmDrawerOpen: false,
     gmRunning: false,
     gmStatusDetail: '',
+    lastGmError: '',
     gmStreamText: '',
+    gmFastPollTimer: null,
 
     manualRollerOpen: false,
     diceTumbling: false,
@@ -2484,9 +2486,12 @@
   }
 
   function disconnectActiveRoom(clearUrl = true) {
+    stopGmFastPoll();
     if (app.wsReconnectTimer) { clearTimeout(app.wsReconnectTimer); app.wsReconnectTimer = null; }
     if (app.ws) { const old = app.ws; app.ws = null; try { old.close(); } catch {} }
     app.wsConnected = false;
+    app.gmRunning = false;
+    app.lastGmError = '';
     app.activeRoomCode = '';
     app.playerToken = '';
     app.room = null;
@@ -2535,16 +2540,31 @@
       if (msg.type === 'hello') {
         if (msg.room) app.room = msg.room;
         if (msg.state) app.state = msg.state;
-        app.gmRunning = Boolean(msg.gmRunning);
+        app.gmRunning = Boolean(msg.gmRunning || msg.room?.gmRunning);
+        app.gmStatusDetail = msg.room?.gmStatusDetail || app.gmStatusDetail;
+        app.lastGmError = msg.room?.lastGmError || '';
         app.pendingDispatch = msg.turnBatch || (msg.room && msg.room.lastTurnBatch) || null;
+        if (app.gmRunning) startGmFastPoll(); else stopGmFastPoll();
         renderPlayWorkspace();
         if (msg.awayDigest) showAwayDigestModal(msg.awayDigest);
       } else if (msg.type === 'room_updated' || msg.type === 'submission_updated') {
-        if (msg.room) app.room = msg.room;
+        if (msg.room) {
+          app.room = msg.room;
+          app.gmRunning = Boolean(msg.room.gmRunning);
+          app.gmStatusDetail = msg.room.gmStatusDetail || app.gmStatusDetail;
+          app.lastGmError = msg.room.lastGmError || '';
+          if (app.gmRunning) startGmFastPoll(); else stopGmFastPoll();
+        }
         renderPlayHeaderAndRoster();
         if (app.trpgTab === 'overview') renderTrpgTabContent();
       } else if (msg.type === 'state_updated') {
-        if (msg.room) app.room = msg.room;
+        if (msg.room) {
+          app.room = msg.room;
+          app.gmRunning = Boolean(msg.room.gmRunning);
+          app.gmStatusDetail = msg.room.gmStatusDetail || app.gmStatusDetail;
+          app.lastGmError = msg.room.lastGmError || '';
+          if (!app.gmRunning) stopGmFastPoll();
+        }
         if (msg.state) app.state = msg.state;
         if (msg.rollResult) app.lastRolledResult = msg.rollResult;
         app.pendingDispatch = (msg.room && msg.room.lastTurnBatch) || null;
@@ -2558,14 +2578,23 @@
         app.gmRunning = msg.status === 'running' || msg.status === 'tool';
         app.gmStatusDetail = msg.detail || '';
         if (msg.room) app.room = msg.room;
+        if (msg.state) app.state = msg.state;
         if (msg.status === 'running') {
           app.gmStreamText = '';
+          app.lastGmError = '';
           app.gmDrawerOpen = true;
+          startGmFastPoll();
+        } else if (msg.status === 'done') {
+          app.lastGmError = '';
+          app.pendingDispatch = (msg.room && msg.room.lastTurnBatch) || null;
+          stopGmFastPoll();
+        } else if (msg.status === 'error') {
+          app.lastGmError = msg.error || msg.detail || '云端 AI 推演失败';
+          app.pendingDispatch = null;
+          stopGmFastPoll();
+          showToast(`AI 主持人提示：${app.lastGmError}`, true);
         }
-        if (msg.status === 'error') {
-          showToast(`AI 主持人提示：${msg.detail}`, true);
-        }
-        renderGmTheatreDrawer();
+        renderPlayWorkspace();
       } else if (msg.type === 'gm_stream') {
         app.gmRunning = true;
         app.gmStreamText = msg.fullText || '';
@@ -2603,8 +2632,45 @@
     el.className = `hud-badge ${app.wsConnected ? 'hud-badge--good' : 'hud-badge--warn'}`;
   }
 
+  function stopGmFastPoll() {
+    if (app.gmFastPollTimer) {
+      clearInterval(app.gmFastPollTimer);
+      app.gmFastPollTimer = null;
+    }
+  }
+
+  function startGmFastPoll() {
+    if (app.gmFastPollTimer || !app.activeRoomCode) return;
+    let ticks = 0;
+    app.gmFastPollTimer = setInterval(async () => {
+      ticks += 1;
+      if (!app.activeRoomCode || ticks > 90) {
+        stopGmFastPoll();
+        return;
+      }
+      try {
+        const qs = !app.playerToken && app.spectatePin ? `?pin=${encodeURIComponent(app.spectatePin)}` : '';
+        const snap = await apiRequest(`rooms/${encodeURIComponent(app.activeRoomCode)}${qs}`, {
+          playerToken: app.playerToken || undefined,
+        });
+        const prevRev = Number(app.state?.revision || 0);
+        const nextRev = Number(snap.state?.revision || 0);
+        app.room = snap.room;
+        app.state = snap.state;
+        app.gmRunning = Boolean(snap.gmRunning || snap.room?.gmRunning);
+        app.gmStatusDetail = snap.room?.gmStatusDetail || app.gmStatusDetail;
+        app.lastGmError = snap.lastGmError || snap.room?.lastGmError || '';
+        app.pendingDispatch = snap.pendingDispatch || null;
+        if (!app.gmRunning || nextRev > prevRev) {
+          stopGmFastPoll();
+        }
+        renderPlayWorkspace();
+      } catch { /* ignore transient poll errors */ }
+    }, 1500);
+  }
+
   async function pollActiveRoomFallback() {
-    if (!app.activeRoomCode || app.wsConnected) return;
+    if (!app.activeRoomCode || (app.wsConnected && !app.gmRunning)) return;
     try {
       const qs = !app.playerToken && app.spectatePin ? `?pin=${encodeURIComponent(app.spectatePin)}` : '';
       const snap = await apiRequest(`rooms/${encodeURIComponent(app.activeRoomCode)}${qs}`, {
@@ -2612,8 +2678,11 @@
       });
       app.room = snap.room;
       app.state = snap.state;
-      app.gmRunning = Boolean(snap.gmRunning);
+      app.gmRunning = Boolean(snap.gmRunning || snap.room?.gmRunning);
+      app.gmStatusDetail = snap.room?.gmStatusDetail || app.gmStatusDetail;
+      app.lastGmError = snap.lastGmError || snap.room?.lastGmError || '';
       app.pendingDispatch = snap.pendingDispatch || null;
+      if (!app.gmRunning) stopGmFastPoll();
       renderPlayWorkspace();
     } catch { /* ignore */ }
   }
@@ -3442,8 +3511,10 @@
     const mySubmission = self && r.currentRound && Array.isArray(r.currentRound.submissions)
       ? r.currentRound.submissions.find((s) => s.clientId === self.clientId)
       : null;
+    const activeGmError = app.lastGmError || r.lastGmError || '';
+    const isGmBusy = Boolean(app.gmRunning || r.gmRunning);
     const roundDispatched = Boolean(st.pendingChoice || app.pendingDispatch);
-    const locked = app.submittingChoice || (roundDispatched && r.turnMode !== 'instant');
+    const locked = app.submittingChoice || isGmBusy || (roundDispatched && !activeGmError && r.turnMode !== 'instant');
 
     const choicesHtml = choices.length
       ? `<ol class="choices-list">${choices.map((ch, idx) => {
@@ -3545,10 +3616,33 @@
               </div>
             ` : ''}
 
-            ${roundDispatched ? `
-              <div class="hud-banner hud-banner--warn">
-                <strong>本拍行动已汇总派发！</strong>
-                <span>${app.gmRunning ? '服务端 AI 主持人正在实时推演下一幕…' : '等待 AI 主持人更新下一幕场景…'}</span>
+            ${isGmBusy ? `
+              <div class="hud-banner hud-banner--warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <strong>⏳ 云端 AI 正在推演下一回合…</strong>
+                  <span style="margin-left:6px;">${esc(app.gmStatusDetail || r.gmStatusDetail || '正在调度世界引擎并生成下一幕剧情，请稍候（约 10–25 秒）…')}</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-overview-show-stream">查看实况流</button>
+              </div>
+            ` : ''}
+
+            ${!isGmBusy && activeGmError ? `
+              <div class="hud-banner hud-banner--bad" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-color:rgba(248,113,113,0.55);background:rgba(127,29,29,0.28);color:#fecaca;">
+                <div>
+                  <strong>❌ 云端推演失败：</strong>
+                  <span>${esc(activeGmError)}</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-overview-retry-gm">🔄 立即重试推演</button>
+              </div>
+            ` : ''}
+
+            ${!isGmBusy && !activeGmError && roundDispatched ? `
+              <div class="hud-banner hud-banner--warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <strong>本拍行动已汇总派发！</strong>
+                  <span>等待 AI 主持人更新下一幕场景…</span>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-overview-retry-gm">🤖 立即唤醒云端 AI 推演</button>
               </div>
             ` : ''}
           </div>
@@ -3632,6 +3726,44 @@
     if (submitBtn) {
       submitBtn.onclick = () => submitOverviewAction(isMultiple ? app.draftIndexes : [], app.draftCustom);
     }
+    const showStreamBtn = panel.querySelector('#btn-overview-show-stream');
+    if (showStreamBtn) {
+      showStreamBtn.onclick = () => {
+        app.gmDrawerOpen = true;
+        renderGmTheatreDrawer();
+      };
+    }
+    const retryGmBtn = panel.querySelector('#btn-overview-retry-gm');
+    if (retryGmBtn) {
+      retryGmBtn.onclick = async () => {
+        if (!app.activeRoomCode) return;
+        app.gmRunning = true;
+        app.lastGmError = '';
+        app.gmStatusDetail = '⏳ 正在重新唤醒云端 AI 推演下一回合…';
+        startGmFastPoll();
+        renderPlayWorkspace();
+        try {
+          const gmRes = await apiRequest(`rooms/${app.activeRoomCode}/gm-turn`, {
+            method: 'POST',
+            playerToken: app.playerToken || undefined,
+            body: {},
+          });
+          if (gmRes.room) app.room = gmRes.room;
+          if (gmRes.state) app.state = gmRes.state;
+          app.gmRunning = false;
+          app.lastGmError = '';
+          stopGmFastPoll();
+          showToast('下一回合已推演完成！');
+          renderPlayWorkspace();
+        } catch (err) {
+          app.gmRunning = false;
+          app.lastGmError = err.message || '云端 AI 推演失败';
+          stopGmFastPoll();
+          showToast(app.lastGmError, true);
+          renderPlayWorkspace();
+        }
+      };
+    }
   }
 
   async function performAnimatedManualRoll(panel, isReroll) {
@@ -3703,6 +3835,7 @@
     }
     const sceneChoices = Array.isArray(app.state.scene?.choices) ? app.state.scene.choices : [];
     app.submittingChoice = true;
+    app.lastGmError = '';
     try {
       const res = await apiRequest(`rooms/${app.activeRoomCode}/submit`, {
         method: 'POST',
@@ -3720,7 +3853,16 @@
       app.draftCustom = '';
       if (res.dispatched) {
         app.pendingDispatch = res.turnBatch;
-        showToast('行动已派发，AI 主持人即将推进下一幕！');
+        if (res.gmTriggered || res.gmRunning) {
+          app.gmRunning = true;
+          app.gmStatusDetail = res.room?.gmStatusDetail || '⏳ 云端 AI 正在推演下一回合…';
+          startGmFastPoll();
+          showToast('⏳ 行动已提交，云端 AI 正在推演下一回合…');
+        } else if (res.gmSkipReason === 'llm_not_configured') {
+          showToast('行动已提交，但服务端尚未配置大模型密钥，请点击顶部「⚙ 模型配置」配置后再点重试！', true);
+        } else {
+          showToast('行动已派发，等待 AI 主持人推进下一幕！');
+        }
       } else {
         showToast('行动已记录，等待其他队友表态…');
       }

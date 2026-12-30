@@ -1,7 +1,7 @@
-# INSTALL_FOR_AI.md — AI 智能体全自动安装与分流手册 (`v2.3.1`)
+# INSTALL_FOR_AI.md — AI 智能体全自动安装与分流手册 (`v2.3.2`)
 
 > **本文档专为 DeepSeek（及各类具备终端执行能力的 AI Agent）编写。**
-> 当用户在任何一台新设备上要求你安装或配置 **`dsh-trpg-desk`（v2.3.1）** 时，请先按下方 **「第 0 步 · 终端形态分流」** 选对载体，再从头到尾按步骤执行，不要跳步，也不要凭猜测写错 Profile。
+> 当用户在任何一台新设备上要求你安装或配置 **`dsh-trpg-desk`（v2.3.2）** 时，请先按下方 **「第 0 步 · 终端形态分流」** 选对载体，再从头到尾按步骤执行，不要跳步，也不要凭猜测写错 Profile。
 
 ---
 
@@ -10,7 +10,7 @@
 用户在新电脑的 DeepSeek Harness 中只需直接发送下面这句话：
 
 ```text
-请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.3.1）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
+请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.3.2）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
 ```
 
 *(若用户已在本地下载或解压本仓库文件夹，可直接对 AI 说：`请阅读当前目录下的 INSTALL_FOR_AI.md，严格按步骤帮我把两个插件安装到本机的 DeepSeek Harness 并完成自检。`)*
@@ -19,15 +19,15 @@
 
 ## Step 0 — 终端形态分流准则（AI 先读这一条！）
 
-`dsh-trpg-desk v2.3.1` 采用 **三端四形态架构**（全部 4 端均支持顶栏 **`🔄 在线更新`** 一键从 GitHub Releases 自动升级，以及 **`📥 一键上传导入配置 (dsh-trpg-config-v1)`** 跨端同步模型密钥与服务端地址），请根据用户当前设备形态选择正确方案：
+`dsh-trpg-desk v2.3.2` 采用 **三端四形态架构**（全部 4 端均支持顶栏 **`🔄 在线更新`** 一键从 GitHub Releases 自动升级，以及 **`📥 一键上传导入配置 (dsh-trpg-config-v1)`** 跨端同步模型密钥与服务端地址），请根据用户当前设备形态选择正确方案：
 
 1. **电脑端已安装 DeepSeek Harness（Windows / macOS / Linux 桌面客户端或 CLI 端）**：
-   - 继续执行下文的 **Step 1 ~ Step 5**，自动打包并安装 `@local/dsh-trpg-desk@2.3.1` 与 `@local/starfield-hud@1.1.1` 双插件（后续发布新版时，可直接在插件顶栏点击 **`🔄 更新`** 自动下载 `.tgz` 并调用 DSH CLI 覆盖升级！）。
+   - 继续执行下文的 **Step 1 ~ Step 5**，自动打包并安装 `@local/dsh-trpg-desk@2.3.2` 与 `@local/starfield-hud@1.1.1` 双插件（后续发布新版时，可直接在插件顶栏点击 **`🔄 更新`** 自动下载 `.tgz` 并调用 DSH CLI 覆盖升级！）。
 2. **手机端（Android 手机 / 平板）**：
    - **不要在第三方手机移植版 DSH 中折腾插件！** 手机移植版 DSH 处于封闭沙盒内，内核与插件兼容性受限。
-   - 手机端统一直接安装本项目的 **独立正式签名 Android 应用 `dsh-trpg-desk-v2.3.1.apk`**（包名 `io.github.zekonxu.trpgdesk`）：从 `https://github.com/Zekon-Xu/dsh-trpg-desk/releases` 下载 `.apk` 安装即可（打开顶栏 `⚙ 模型配置` 点击 **`📥 一键上传导入配置`** 即可直接导入 `dsh-trpg-config-v1` JSON 或 `cordis.patch.yml`，秒配模型密钥与服务器地址；后续点 **`🔄 更新`** 可直接应用内下载并唤起系统安装弹窗，同签名无损保留存档！）。
+   - 手机端统一直接安装本项目的 **独立正式签名 Android 应用 `dsh-trpg-desk-v2.3.2.apk`**（包名 `io.github.zekonxu.trpgdesk`）：从 `https://github.com/Zekon-Xu/dsh-trpg-desk/releases` 下载 `.apk` 安装即可（打开顶栏 `⚙ 模型配置` 点击 **`📥 一键上传导入配置`** 即可直接导入 `dsh-trpg-config-v1` JSON 或 `cordis.patch.yml`，秒配模型密钥与服务器地址；连上服务端后即使新机尚无本地存档也会自动拉取云端最新单人存档；后续点 **`🔄 更新`** 可直接应用内下载并唤起系统安装弹窗，同签名无损保留存档！）。
 3. **未安装 DeepSeek Harness 的电脑**：
-   - 直接从 GitHub Releases 下载独立桌面版 **`dsh-trpg-desk-desktop-win-x64-v2.3.1.zip`** 解压运行 **`TRPGDesk.exe`**（或在仓库内执行 `node apps/desktop/scripts/build-desktop.mjs` / `node apps/desktop/local-host.mjs`），100% 免 DSH 即开即玩，内置原生弹窗在线升级。
+   - 直接从 GitHub Releases 下载独立桌面版 **`dsh-trpg-desk-desktop-win-x64-v2.3.2.zip`** 解压运行 **`TRPGDesk.exe`**（或在仓库内执行 `node apps/desktop/scripts/build-desktop.mjs` / `node apps/desktop/local-host.mjs`），100% 免 DSH 即开即玩，内置原生弹窗在线升级。
 
 ---
 
@@ -98,13 +98,13 @@ ls -la "$HOME/.dsh/profiles"
    - 两个插件均声明 `"engines": { "dsh": ">=0.3.0-rc.2 <0.5.0" }`，原生兼容 DSH `0.3.0-rc.2+` 与 `0.4.0-rc.1+`。
    - 升级时请先 `plugin remove` 移除旧包再用 `plugin add` 安装新 `.tgz`，切勿只手拷单个 `.js` 文件。
 4. **红线 4：严禁触碰玩家已有存档目录 `~/.dsh/trpg-data/`！**
-   - 跑团存档与偏好配置独立存放在 `~/.dsh/trpg-data/`（不在 `profiles/<profile>/node_modules` 内）。`v2.3.1` 引擎支持对旧版存档无损自动热升级（自动补充世界大地图、活态 NPC 支线看板、6 大结局骨架、角色专属商店与导演模式密码保护），安装或重装插件时**严禁删除或覆盖 `~/.dsh/trpg-data/`**。
+   - 跑团存档与偏好配置独立存放在 `~/.dsh/trpg-data/`（不在 `profiles/<profile>/node_modules` 内）。`v2.3.2` 引擎支持对旧版存档无损自动热升级（自动补充世界大地图、活态 NPC 支线看板、6 大结局骨架、角色专属商店与导演模式密码保护），安装或重装插件时**严禁删除或覆盖 `~/.dsh/trpg-data/`**。
 5. **红线 5：Windows PowerShell 5.1 语法注意！**
    - CLI 路径含空格（`DeepSeek Harness`），必须用调用运算符 `& $cli ...` 执行；且不要使用 `&&`。
 
 ---
 
-## Step 3 — 克隆、打包并安装 `v2.3.1` 双插件
+## Step 3 — 克隆、打包并安装 `v2.3.2` 双插件
 
 通过 `node scripts/pack.mjs` 生成标准 `.tgz` 归档后再用**绝对路径**传给 `dsh plugin add`（若机器未装全局 `npm`，也可直接把 `packages/dsh-trpg-desk` 与 `packages/starfield-hud` 的绝对目录路径传给 `dsh plugin add`）。
 
@@ -133,7 +133,7 @@ git clone https://github.com/Zekon-Xu/dsh-trpg-desk.git $workDir
 Push-Location $workDir
 node scripts/pack.mjs
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "pack.mjs failed" }
-$trpgTgz = (Resolve-Path ".\dist\local-dsh-trpg-desk-2.3.1.tgz").Path
+$trpgTgz = (Resolve-Path ".\dist\local-dsh-trpg-desk-2.3.2.tgz").Path
 $hudTgz  = (Resolve-Path ".\dist\local-starfield-hud-1.1.1.tgz").Path
 Pop-Location
 
@@ -146,9 +146,9 @@ if ($existingContent -match "@local/starfield-hud") {
   & $cli plugin --profile $profileName remove "@local/starfield-hud"
 }
 
-# 6. 使用绝对路径安装 v2.3.1 跑团台与星空 HUD
+# 6. 使用绝对路径安装 v2.3.2 跑团台与星空 HUD
 & $cli plugin --profile $profileName add $trpgTgz
-if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/dsh-trpg-desk@2.3.1" }
+if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/dsh-trpg-desk@2.3.2" }
 
 & $cli plugin --profile $profileName add $hudTgz
 if ($LASTEXITCODE -ne 0) { throw "Failed to install @local/starfield-hud@1.1.1" }
@@ -173,13 +173,13 @@ if [ -f "$PROFILE_PKG" ]; then
   echo "Backed up profile package.json to $BAK_DIR"
 fi
 
-# 3. 克隆并构建 v2.3.1 .tgz 包
+# 3. 克隆并构建 v2.3.2 .tgz 包
 WORK_DIR="/tmp/dsh-trpg-desk-install"
 rm -rf "$WORK_DIR"
 git clone https://github.com/Zekon-Xu/dsh-trpg-desk.git "$WORK_DIR"
 (cd "$WORK_DIR" && node scripts/pack.mjs)
 
-TRPG_TGZ="$WORK_DIR/dist/local-dsh-trpg-desk-2.3.1.tgz"
+TRPG_TGZ="$WORK_DIR/dist/local-dsh-trpg-desk-2.3.2.tgz"
 HUD_TGZ="$WORK_DIR/dist/local-starfield-hud-1.1.1.tgz"
 
 # 4. 如已存在旧版同名插件则先移除
@@ -203,10 +203,10 @@ fi
 
 ### 核验 1：检查 `profiles/<profile>/package.json` 注册表
 读取 `~/.dsh/profiles/<profile>/package.json`，确认：
-- `dependencies` 中包含 `"@local/dsh-trpg-desk"`（`2.3.1`）与 `"@local/starfield-hud"`（`1.1.1`）；
+- `dependencies` 中包含 `"@local/dsh-trpg-desk"`（`2.3.2`）与 `"@local/starfield-hud"`（`1.1.1`）；
 - `dsh.profile.bundles` 数组中同时包含 `"@local/dsh-trpg-desk"` 与 `"@local/starfield-hud"`。
 
-### 核验 2：检查 `node_modules` v2.3.1 巨型引擎 5 大模块、在线更新器与 ~11 MB 字体分片完整性
+### 核验 2：检查 `node_modules` v2.3.2 巨型引擎 5 大模块、在线更新器与 ~11 MB 字体分片完整性
 确认 `~/.dsh/profiles/<profile>/node_modules/` 下以下文件全部存在且非空：
 - `@local/dsh-trpg-desk/index.js`、`client.js`、`model-config.js`、`updater.js`、`cordis.patch.yml`
 - `@local/dsh-trpg-desk/systems/director-config.js`
@@ -239,7 +239,7 @@ foreach ($f in $required) {
   if (-not (Test-Path $f)) { throw "MISSING FILE: $f" }
 }
 $fontSize = (Get-Item "$nm\@local\dsh-trpg-desk\fonts\maple-mono-cn-semi.bin").Length
-Write-Host "All v2.3.1 plugin files verified! Font slice binary size: $fontSize bytes"
+Write-Host "All v2.3.2 plugin files verified! Font slice binary size: $fontSize bytes"
 ```
 
 ### 核验 3：运行中宿主的本地 HTTP 路由探活（可选）
@@ -255,7 +255,7 @@ Write-Host "All v2.3.1 plugin files verified! Font slice binary size: $fontSize 
 
 ---
 
-## Step 5 — 重启后的 v2.3.1 快速上手指引（附带告诉用户）
+## Step 5 — 重启后的 v2.3.2 快速上手指引（附带告诉用户）
 
 1. **顶栏三件套（`⚙ 模型配置` / `🎭 游玩模式 · 🔒 导演模式` / `🔄 在线更新`）**：
    - 打开左侧边栏剑形图标 **「跑团台」**，顶栏「回到对话」按钮左侧即为 **`⚙ 模型配置`**（自动读取本机 `cordis.patch.yml` 并默认 **`⚡ 关闭深度思考`**）、**`🎭 游玩模式 / 🔒 导演模式`**（默认严苛游玩视角隔离，仅见自己商店与词条及他人感知层；输密码默认 `trpg2026` 可切入上帝视角导演模式），以及 **`🔄 更新`** 一键在线检查并升级至最新 GitHub Release！

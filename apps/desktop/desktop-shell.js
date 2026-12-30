@@ -1,5 +1,5 @@
 /**
- * TRPG Desk Desktop v2.3.1 — Top Dual-Backend Connection Bar, Solo Hybrid Continuity, Config Import/Export & Appearance Tuner
+ * TRPG Desk Desktop v2.3.2 — Top Dual-Backend Connection Bar, Solo Hybrid Continuity, Config Import/Export & Appearance Tuner
  *
  * Mounted automatically inside the Standalone Desktop Application window.
  * Supports:
@@ -184,7 +184,7 @@
       root.innerHTML = `
         <div class="trpg-desktop-bar__inner">
           <div class="trpg-desktop-brand">
-            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.3.1</span>
+            <span class="trpg-desktop-badge">TRPG DESK DESKTOP v2.3.2</span>
             <span>正在连接桌面双模宿主引擎…</span>
           </div>
         </div>
@@ -263,7 +263,7 @@
     root.innerHTML = `
       <div class="trpg-desktop-bar__inner">
         <div class="trpg-desktop-brand">
-          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.3.1')}</span>
+          <span class="trpg-desktop-badge">TRPG DESK DESKTOP · 独立桌面版 v${escapeHtml(st.version || '2.3.2')}</span>
         </div>
 
         <div class="trpg-desktop-seg" role="tablist" aria-label="引擎后端运行模式切换">
@@ -1004,7 +1004,7 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `trpg-desk-config-v${(shellState.status && shellState.status.version) || '2.3.1'}.json`;
+            a.download = `trpg-desk-config-v${(shellState.status && shellState.status.version) || '2.3.2'}.json`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);

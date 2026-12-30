@@ -249,6 +249,7 @@ const ui = {
   customChoiceDraft: '',
   chatInputDraft: '',
   gmRunning: false,
+  cloudGmError: '',
   gmAbortController: null,
   streamingText: '',
   streamingReasoning: '',
@@ -276,14 +277,21 @@ const mpClient = createMultiplayerClient({
   getLocalHandshakePayload() {
     return collectLocalCampaignsForHandshake();
   },
-  onSyncHandshakeCompleted(_res, activeRes, snap) {
+  onSyncHandshakeCompleted(res, activeRes, snap) {
+    if (Array.isArray(res?.vaultSlots) && res.vaultSlots.length > 0) {
+      ui.vaultSlots = res.vaultSlots;
+    }
     if (activeRes && activeRes.state) {
+      const hadNoLocal = !localState;
       localState = mirrorRemoteStateToLocalStandby(activeRes.state, {
         campaignId: activeRes.campaignId,
         roomCode: activeRes.roomCode,
         serverUrl: snap.serverUrl,
       });
       loadChatForCurrentCampaign(localState?.campaign?.id || '');
+      if (hadNoLocal) {
+        ui.deskTab = 'overview';
+      }
       if (activeRes.action === 'backed_up_server_and_adopted_client') {
         showToast(
           `✅ 已重连服务端：云端旧档已备份，已用本地最新进度（修订 #${activeRes.revision}）无缝接管至服务端继续运行！`,
@@ -292,7 +300,7 @@ const mpClient = createMultiplayerClient({
       } else if (activeRes.action === 'uploaded_new') {
         showToast(`🟢 本地存档已自动上传挂载至云端房间 ${activeRes.roomCode}！`);
       } else {
-        showToast(`🟢 已同步连接云端最新进度（房间 ${activeRes.roomCode} · 修订 #${activeRes.revision}）！`);
+        showToast(`🟢 已从云端同步最新存档《${localState?.campaign?.title || ''}》（房间 ${activeRes.roomCode} · 修订 #${activeRes.revision ?? localState?.revision ?? 0}）！`, 4000);
       }
     }
     renderApp();
@@ -301,19 +309,47 @@ const mpClient = createMultiplayerClient({
     if (localState) {
       localState = saveStandaloneCampaign(localState, { bumpRevision: false, markOfflineDirty: true });
     }
+    ui.gmRunning = false;
     showToast('🟠 服务端连接中断：已无缝切换至手机本地离线续玩模式（重连后自动备份云端并续接）！', 4200);
     renderApp();
   },
   onStatusChange(_snap, reason) {
     if (reason !== 'poll') renderApp();
   },
+  onRemoteGmStatus(room) {
+    const running = Boolean(room?.gmRunning || room?.gmStatus === 'running');
+    ui.gmRunning = running;
+    if (room?.gmStatus === 'error' || room?.lastGmError) {
+      ui.gmRunning = false;
+      ui.cloudGmError = String(room.lastGmError || '云端 AI 推演遇到错误，请重试');
+      showToast(`❌ 云端 AI 报错：${ui.cloudGmError.slice(0, 60)}`, 4500);
+    } else if (running) {
+      ui.cloudGmError = '';
+      if (!ui.streamingText) ui.streamingText = '⏳ 云端 AI 主持人正在推演下一回合…';
+    }
+    renderApp();
+  },
   onRemoteStateUpdated(newState, room) {
+    const prevRev = localState?.revision;
+    const prevSceneCtx = localState?.scene?.context || '';
     hydrateCampaignState(newState);
     localState = mirrorRemoteStateToLocalStandby(newState, {
       campaignId: newState?.campaign?.id,
       roomCode: room?.roomCode || mpClient.getSnapshot().activeRoom?.roomCode,
       serverUrl: mpClient.getSnapshot().serverUrl,
     });
+    if (newState?.revision !== prevRev) {
+      ui.gmRunning = false;
+      ui.streamingText = '';
+      ui.cloudGmError = '';
+      if (newState?.scene?.context && newState.scene.context !== prevSceneCtx) {
+        appendChatMessage({
+          role: 'assistant',
+          content: `【${newState.scene.title || '下一回合'}】\n${newState.scene.context}`,
+        });
+      }
+      showToast(`✅ 云端 AI 已推演至下一回合（修订 #${newState.revision}）！`, 3400);
+    }
     renderApp();
   },
   onRemoteGmStream(msg) {
@@ -890,8 +926,18 @@ function renderOverviewTab(rawState, maskedState, mpSnap) {
     <div class="hud-card">
       <div class="section-title">
         <span>⚔ 你的抉择 ${isMulti ? '（可多选组合）' : '（点选即推演）'}</span>
-        ${ui.gmRunning ? '<span class="badge gold">⚡ AI 推演中…</span>' : ''}
+        ${ui.gmRunning ? '<span class="badge gold">⏳ AI 推演下一回合中…</span>' : ''}
       </div>
+      ${ui.gmRunning ? `
+        <div class="hud-card glow-gold" style="padding:9px 11px;margin-bottom:8px;font-size:0.92em;color:#fde68a">
+          ⏳ ${esc(mpSnap.inRoom ? '云端服务器 AI 主持人正在推演下一回合，通常需 8–20 秒，请稍候…' : '本机 AI 主持人正在推演下一回合…')}
+        </div>
+      ` : ''}
+      ${ui.cloudGmError ? `
+        <div class="inline-error-box" style="margin-bottom:8px">
+          ⚠️ 云端 AI 推演报错：${esc(ui.cloudGmError)}
+        </div>
+      ` : ''}
       ${choices.length === 0 ? `
         <div style="font-size:0.94em;color:var(--text-muted);margin-bottom:9px">
           当前场景尚未生成固定选项，可在下方输入你的开场指令或点击召唤 AI 主持人推进！
@@ -3192,6 +3238,11 @@ async function handleSubmitChoiceOrCustom(singleIndex = null) {
   ui.customChoiceDraft = '';
 
   if (mpSnap.inRoom) {
+    const prevRev = st.revision;
+    ui.gmRunning = true;
+    ui.cloudGmError = '';
+    ui.streamingText = '⏳ 云端 AI 主持人正在推演下一回合…';
+    renderApp();
     try {
       const res = await mpClient.submitAction({
         revision: st.revision,
@@ -3199,11 +3250,33 @@ async function handleSubmitChoiceOrCustom(singleIndex = null) {
         texts,
         custom,
       });
-      showToast(res.dispatched ? '⚡ 全队行动已齐备，正在推进下一拍！' : '✅ 已提交本拍表态，等待队友确认…');
+      if (res.state && res.state.revision > prevRev) {
+        ui.gmRunning = false;
+        ui.streamingText = '';
+        localState = mirrorRemoteStateToLocalStandby(res.state, {
+          campaignId: res.state?.campaign?.id,
+          roomCode: mpSnap.activeRoom?.roomCode,
+          serverUrl: mpSnap.serverUrl,
+        });
+        showToast(`✅ 云端 AI 已推演至下一回合（修订 #${res.state.revision}）！`, 3400);
+      } else if (res.gmTriggered || res.gmRunning || res.dispatched) {
+        mpClient.triggerFastPollNow(90000);
+        showToast('⏳ 已提交给云端服务器，AI 正在推演下一回合…', 3400);
+      } else {
+        ui.gmRunning = false;
+        ui.streamingText = '';
+        showToast(res.gmSkipReason ? `⚠️ ${res.gmSkipReason}` : '✅ 已提交本拍表态，等待队友确认…');
+      }
       renderApp();
       return;
     } catch (err) {
-      if (!isNetworkUnreachableError(err)) throw err;
+      ui.gmRunning = false;
+      ui.streamingText = '';
+      if (!isNetworkUnreachableError(err)) {
+        ui.cloudGmError = err?.message || String(err);
+        renderApp();
+        throw err;
+      }
       // Seamless automatic fallback to local offline execution!
     }
   }
@@ -3220,6 +3293,14 @@ async function handleSendFreeChat() {
   const text = ui.chatInputDraft.trim();
   if (!text) return;
   ui.chatInputDraft = '';
+  const mpSnap = mpClient.getSnapshot();
+  const st = getActiveRawState();
+  if (mpSnap.inRoom && st && mpSnap.roomInfo?.gmMode !== 'host-dsh') {
+    appendChatMessage({ role: 'user', content: text });
+    ui.customChoiceDraft = text;
+    await handleSubmitChoiceOrCustom(null);
+    return;
+  }
   await triggerLocalAiGmTurn(text);
 }
 
@@ -4478,7 +4559,18 @@ async function dispatchUiAction(action, btn) {
     renderApp();
     try {
       await mpClient.testAndConnect(url, nick);
-      ui.mpRoomsList = await mpClient.listRooms();
+      const [rooms, slots] = await Promise.all([
+        mpClient.listRooms().catch(() => []),
+        mpClient.listVaultSlots().catch(() => []),
+      ]);
+      ui.mpRoomsList = rooms;
+      ui.vaultSlots = slots;
+      const snapAfter = mpClient.getSnapshot();
+      if (!snapAfter.inRoom && slots.length > 0) {
+        showToast(`✅ 已连接服务器！发现 ${slots.length} 个云端存档槽位，可一键下载开玩！`, 3800);
+      } else if (!snapAfter.inRoom) {
+        showToast('✅ 已连接云端服务器！');
+      }
     } finally {
       ui.mpLoading = false;
       renderApp();

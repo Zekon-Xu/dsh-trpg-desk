@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Builds, signs (v1 + v2 + v3), and verifies the Standalone Android APK:
- *   dist/dsh-trpg-desk-v2.3.1.apk
+ *   dist/dsh-trpg-desk-v2.3.2.apk
  *
  * Uses isolated temporary directories in os.tmpdir() for Gradle project cache,
  * intermediate build outputs, and ephemeral signing keystores so zero binary
@@ -327,7 +327,7 @@ export function buildSignedApk(options = {}) {
     env.ANDROID_SDK_ROOT = sdkRoot;
 
     console.log(
-      `[build-apk] Compiling io.github.zekonxu.trpgdesk v2.3.1 (compileSdk=${compileSdk}, buildTools=${buildToolsVersion})...`,
+      `[build-apk] Compiling io.github.zekonxu.trpgdesk v2.3.2 (compileSdk=${compileSdk}, buildTools=${buildToolsVersion})...`,
     );
 
     const run = spawnCmd(gradleBin, gradleArgs, {
@@ -354,7 +354,7 @@ export function buildSignedApk(options = {}) {
 
     const distDir = path.join(REPO_ROOT, 'dist');
     fs.mkdirSync(distDir, { recursive: true });
-    const outputApk = options.outputPath || path.join(distDir, 'dsh-trpg-desk-v2.3.1.apk');
+    const outputApk = options.outputPath || path.join(distDir, 'dsh-trpg-desk-v2.3.2.apk');
     fs.copyFileSync(builtApk, outputApk);
 
     // Verify APK signature via apksigner

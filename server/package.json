@@ -1,6 +1,6 @@
 {
   "name": "dsh-trpg-server",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "type": "module",
   "description": "Zero-dependency Mega-Engine Server Backend, Native DSH cordis.patch.yml Sync, Autonomous AI GM Runner, Multiplayer Hub & Web Console for DSH TRPG Desk",

@@ -1,4 +1,4 @@
-# TRPG Desk · 跑团台独立安卓版 (`io.github.zekonxu.trpgdesk` v2.3.1)
+# TRPG Desk · 跑团台独立安卓版 (`io.github.zekonxu.trpgdesk` v2.3.2)
 
 完全独立于 DeepSeek Harness 运行的开源原生 Android 跑团应用。既可**手机本机离线运行完整 v2.3 巨型跑团引擎 + 直连各大模型 API**，也可**一键直连远端巨型引擎服务端（局域网 / 回家 VPN 隧道 / 公网跳板机）**单人畅玩或多人实时联机。
 
@@ -26,7 +26,7 @@
 # 1. 同步最新巨型引擎模块至 Android assets
 node apps/android/scripts/sync-assets.mjs
 
-# 2. 编译并使用持久化非 Git 密钥进行 v2+v3 签名，输出至 dist/dsh-trpg-desk-v2.3.1.apk
+# 2. 编译并使用持久化非 Git 密钥进行 v2+v3 签名，输出至 dist/dsh-trpg-desk-v2.3.2.apk
 node apps/android/scripts/build-apk.mjs
 
 # 3. 运行独立安卓端自动化测试与脱敏审计

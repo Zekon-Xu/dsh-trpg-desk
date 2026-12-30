@@ -63,7 +63,7 @@ test('2. Native TrpgAndroidBridge simulation: atomic storage, share, DeepSeek co
     getAppInfo() {
       return JSON.stringify({
         packageName: 'io.github.zekonxu.trpgdesk',
-        versionName: '2.3.1',
+        versionName: '2.3.2',
         versionCode: 20100,
         platform: 'android',
       });
@@ -864,6 +864,24 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
       if (req.method === 'POST' && req.url === '/api/sync/handshake') {
         const parsed = JSON.parse(body || '{}');
         const c = (parsed.campaigns || [])[0];
+        if (!c) {
+          // Fresh device pull-only mode (campaigns: []) -> returns server solo room + vaultSlots!
+          res.end(JSON.stringify({
+            ok: true,
+            activeRoomCode: 'ARK200',
+            results: [{
+              campaignId: 'mp-1',
+              roomCode: 'ARK200',
+              playerToken: 'tok-fresh-device',
+              action: 'pulled_from_server',
+              revision: storedState.revision,
+              state: storedState,
+              room: { roomCode: 'ARK200', hostClientId: parsed.clientId, gmMode: 'server-engine', turnMode: 'instant', members: [] },
+            }],
+            vaultSlots: Array.from(vaultSlots.values()).map((v) => v.meta),
+          }));
+          return;
+        }
         if (c && c.localOfflineDirty) {
           backupCreated = `ARK200-${c.campaignId}-pre-resync-rev${storedState.revision}.json`;
           storedState = c.state;
@@ -1017,6 +1035,19 @@ test('4. Dual-Mode Hybrid Online/Offline Continuity (`POST /api/sync/handshake`)
     assert.ok(batchPrompt.includes('苏晚'));
 
     await client.leaveRoom();
+
+    // Test #136 Fresh Device Pull-Only Handshake (`campaigns: []` pulls server solo room automatically!)
+    let freshPulledState = null;
+    const freshDevice = mpMod.createMultiplayerClient({
+      getLocalHandshakePayload: () => ({ activeCampaignId: '', campaigns: [] }),
+      onSyncHandshakeCompleted(_res, activeRes) {
+        freshPulledState = activeRes?.state || null;
+      },
+    });
+    await freshDevice.testAndConnect(`127.0.0.1:${port}`, '全新手机');
+    assert.ok(freshPulledState && freshPulledState.campaign.id === 'mp-1', 'Fresh device with 0 local saves must auto-pull cloud solo save');
+    assert.equal(freshDevice.getSnapshot().inRoom, true);
+    await freshDevice.leaveRoom();
   } finally {
     await new Promise((resolve) => mockHub.close(resolve));
   }
@@ -1230,7 +1261,7 @@ test('4b. v2.3.0 Perspective Isolation, Director PIN, Perceived Ledger, Living N
 });
 
 test('5. Signed Release APK artifact & clean repository hygiene check', () => {
-  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.3.1.apk');
+  const apkPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-v2.3.2.apk');
   assert.ok(fs.existsSync(apkPath), `Signed APK must exist at ${apkPath}`);
   const apkBuf = fs.readFileSync(apkPath);
   assert.ok(apkBuf.length > 50_000, `APK size (${apkBuf.length}) must be substantial`);
@@ -1241,9 +1272,11 @@ test('5. Signed Release APK artifact & clean repository hygiene check', () => {
     'APK must contain valid v2/v3 APK Signing Block ("APK Sig Block 42")',
   );
 
-  // Verify manifest has REQUEST_INSTALL_PACKAGES, native file chooser + pickConfigFile, zero modal stopPropagation bug, mobile swipe CSS & zero 战争迷雾
+  // Verify manifest has REQUEST_INSTALL_PACKAGES, network_security_config, native file chooser + pickConfigFile, zero modal stopPropagation bug, mobile swipe CSS & zero 战争迷雾
   const manifestXml = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
   assert.ok(manifestXml.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest must declare REQUEST_INSTALL_PACKAGES for OTA update');
+  assert.ok(manifestXml.includes('network_security_config'), 'AndroidManifest must reference network_security_config for cleartext HTTP servers');
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'res', 'xml', 'network_security_config.xml')));
   const mainActSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'android', 'app', 'src', 'main', 'java', 'io', 'github', 'zekonxu', 'trpgdesk', 'MainActivity.java'), 'utf8');
   assert.ok(mainActSrc.includes('onShowFileChooser') && mainActSrc.includes('requestPickConfigFile'), 'MainActivity must implement onShowFileChooser and requestPickConfigFile');
   assert.ok(mainActSrc.includes('"AndroidBridge"'), 'MainActivity must expose AndroidBridge alias alongside TrpgAndroidBridge');

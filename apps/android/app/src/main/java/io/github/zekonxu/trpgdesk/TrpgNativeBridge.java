@@ -193,15 +193,15 @@ public final class TrpgNativeBridge {
         try {
             JSONObject info = new JSONObject();
             info.put("packageName", activity.getPackageName());
-            info.put("versionName", "2.3.1");
-            info.put("versionCode", 20301);
+            info.put("versionName", "2.3.2");
+            info.put("versionCode", 20302);
             info.put("platform", "android");
             info.put("sdkInt", Build.VERSION.SDK_INT);
             info.put("manufacturer", Build.MANUFACTURER);
             info.put("model", Build.MODEL);
             return info.toString();
         } catch (Exception e) {
-            return "{\"platform\":\"android\",\"versionName\":\"2.3.1\"}";
+            return "{\"platform\":\"android\",\"versionName\":\"2.3.2\"}";
         }
     }
 

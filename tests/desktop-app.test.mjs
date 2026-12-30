@@ -119,12 +119,12 @@ test('Desktop data directory isolation & remote endpoint normalization', () => {
   assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-****cdef');
 });
 
-test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.3.1 release zip cleanly', async () => {
+test('build-desktop.mjs builds TRPGDesk.exe (GUI subsystem) & standalone v2.3.2 release zip cleanly', async () => {
   const results = buildDesktopRelease();
   assert.ok(results.length >= 1, 'Expected at least one built desktop target');
   const built = results[0];
   assert.ok(fs.existsSync(built.zipPath), `Expected zip archive at ${built.zipPath}`);
-  assert.ok(built.zipPath.endsWith('v2.3.1.zip'), `Expected v2.3.1 zip filename, got ${built.zipPath}`);
+  assert.ok(built.zipPath.endsWith('v2.3.2.zip'), `Expected v2.3.2 zip filename, got ${built.zipPath}`);
   assert.ok(built.zipBytes > 20_000, 'Expected non-trivial release zip archive');
 
   // Ensure zero compiled .exe binaries leak into tracked apps/desktop/ directory
@@ -274,11 +274,11 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     const remotePort = remoteInfo.port;
     const base = `http://127.0.0.1:${desktopInfo.port}`;
 
-    // 1. Verify HTML shell injection & v2.3.1 title
+    // 1. Verify HTML shell injection & v2.3.2 title
     const htmlResp = await fetch(`${base}/?desktop=1`);
     assert.equal(htmlResp.status, 200);
     const htmlText = await htmlResp.text();
-    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.3.1'));
+    assert.ok(htmlText.includes('TRPG Desk Desktop · 跑团台独立桌面版 v2.3.2'));
     assert.ok(htmlText.includes('/desktop-shell.css'));
     assert.ok(htmlText.includes('/desktop-shell.js'));
 
@@ -292,7 +292,7 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(statusResp.status, 200);
     const statusJson = await statusResp.json();
     assert.equal(statusJson.ok, true);
-    assert.equal(statusJson.version, '2.3.1');
+    assert.equal(statusJson.version, '2.3.2');
     assert.equal(statusJson.mode, 'local');
     assert.equal(statusJson.localEngine.dataDir, localDataDir);
     assert.equal(statusJson.localEngine.llm.thinkingMode, 'off', 'Fast Thinking-OFF mode must be ON by default');
@@ -569,6 +569,45 @@ test('local-host.mjs serves 28 built-in campaigns, default Thinking-OFF LLM conf
     assert.equal(branchUpJson.ok, true);
     assert.equal(branchUpJson.slot.slotKind, 'parallel-branch');
     assert.equal(branchUpJson.slot.parentSlotId, baseSlotId);
+
+    // 10. Cross-Device Fresh Desktop PC Pull Test (Device B with 0 local saves pulls solo cloud save!)
+    const freshDeviceBDir = path.join(tempRoot, 'fresh-device-b-data');
+    const freshDeviceB = await createDesktopHost({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: freshDeviceBDir,
+      allowQuitEndpoint: false,
+      allowExplorerOpen: false,
+    });
+    try {
+      const bInfo = await freshDeviceB.start();
+      const bBase = `http://127.0.0.1:${bInfo.port}`;
+      const bConnectResp = await fetch(`${bBase}/api/desktop/mode`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-trpg-desktop-action': 'test-fresh-pull',
+        },
+        body: JSON.stringify({
+          mode: 'remote',
+          remoteUrl: `http://127.0.0.1:${remotePort}/trpg-hub`,
+        }),
+      });
+      assert.equal(bConnectResp.status, 200);
+      const bConnectJson = await bConnectResp.json();
+      assert.equal(bConnectJson.syncStatus, 'online-remote');
+      assert.ok(
+        bConnectJson.sync && bConnectJson.sync.totalSynced >= 1,
+        `Fresh Device B with 0 local saves must pull existing cloud solo save, got: ${JSON.stringify(bConnectJson.sync)}`,
+      );
+      // Verify Device B mirrored the pulled cloud room locally into its own fresh localEngine!
+      assert.ok(
+        freshDeviceB.localEngine.store.getRoomRaw(syncedRoomCode),
+        'Fresh Device B must mirror pulled solo cloud save locally for offline continuity',
+      );
+    } finally {
+      await freshDeviceB.close();
+    }
   } finally {
     await desktopHost.close();
     if (remoteServer) await remoteServer.close();
@@ -581,8 +620,8 @@ test('One-click GitHub online self-updater checks releases, verifies SHA-256 (re
   assert.equal(compareSemver('v2.3.0', '2.3.0'), 0);
   assert.equal(compareSemver('2.2.9', '2.3.0'), -1);
 
-  const builtZipPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-desktop-win-x64-v2.3.1.zip');
-  assert.ok(fs.existsSync(builtZipPath), 'Expected built v2.3.1 desktop zip before updater test');
+  const builtZipPath = path.join(REPO_ROOT, 'dist', 'dsh-trpg-desk-desktop-win-x64-v2.3.2.zip');
+  assert.ok(fs.existsSync(builtZipPath), 'Expected built v2.3.2 desktop zip before updater test');
   const zipBuf = fs.readFileSync(builtZipPath);
   const realSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
 
@@ -662,7 +701,7 @@ test('One-click GitHub online self-updater checks releases, verifies SHA-256 (re
     assert.equal(checkResp.status, 200);
     const checkJson = await checkResp.json();
     assert.equal(checkJson.ok, true);
-    assert.equal(checkJson.currentVersion, '2.3.1');
+    assert.equal(checkJson.currentVersion, '2.3.2');
     assert.equal(checkJson.latestVersion, '2.4.0');
     assert.equal(checkJson.hasUpdate, true);
     assert.ok(checkJson.asset && checkJson.asset.name.includes('v2.4.0.zip'));

@@ -619,6 +619,13 @@ export class RoomStore {
               online: false, // Reset transient online state on cold boot until WS/HTTP reconnects
             }))
           : [];
+        raw.sessionKind = raw.sessionKind === 'multiplayer'
+          ? 'multiplayer'
+          : (raw.sessionKind === 'solo' ? 'solo' : (raw.members.length > 1 ? 'multiplayer' : 'solo'));
+        raw.gmStatus = raw.gmStatus === 'error' || raw.gmStatus === 'done' ? raw.gmStatus : 'idle';
+        raw.gmStatusDetail = typeof raw.gmStatusDetail === 'string' ? raw.gmStatusDetail : '';
+        raw.lastGmError = typeof raw.lastGmError === 'string' ? raw.lastGmError : '';
+        raw.lastGmAt = raw.lastGmAt || null;
         if (!raw.currentRound || typeof raw.currentRound !== 'object') {
           raw.currentRound = {
             revision: raw.state.revision,
@@ -650,6 +657,38 @@ export class RoomStore {
 
   persistRoomDirect(room) {
     this._persistRoom(room);
+  }
+
+  setRoomGmState(roomCode, patch = {}, options = {}) {
+    const room = this.getRoomRaw(roomCode);
+    if (!room) return null;
+    if (patch.gmStatus !== undefined) {
+      room.gmStatus = ['idle', 'running', 'done', 'error'].includes(patch.gmStatus) ? patch.gmStatus : 'idle';
+    }
+    if (patch.gmStatusDetail !== undefined) {
+      room.gmStatusDetail = cleanString(patch.gmStatusDetail, 400);
+    }
+    if (patch.lastGmError !== undefined) {
+      room.lastGmError = cleanString(patch.lastGmError, 600);
+    }
+    if (patch.lastGmAt !== undefined) {
+      room.lastGmAt = patch.lastGmAt || null;
+    }
+    if (patch.clearPendingChoice === true) {
+      if (room.state && typeof room.state === 'object') {
+        delete room.state.pendingChoice;
+      }
+      room.lastTurnBatch = null;
+      room.currentRound = {
+        revision: Number.isInteger(room.state?.revision) ? room.state.revision : 0,
+        submissions: [],
+        dispatchedAt: null,
+      };
+    }
+    if (options.persist !== false) {
+      this._persistRoom(room);
+    }
+    return room;
   }
 
   captureSceneSnapshot(room) {
@@ -877,8 +916,14 @@ export class RoomStore {
       durationMode: duration.mode || 'feature-4h',
       durationLabel: duration.label || DURATION_MODES[duration.mode]?.label || '🎬 3–5h 黄金单话剧场',
       hasPin: Boolean(room.pinHash),
+      sessionKind: room.sessionKind === 'multiplayer' ? 'multiplayer' : 'solo',
       turnMode: room.turnMode === 'instant' ? 'instant' : 'all-ready',
       gmMode: room.gmMode === 'host-dsh' ? 'host-dsh' : 'server-engine',
+      gmRunning: room.gmStatus === 'running',
+      gmStatus: room.gmStatus || 'idle',
+      gmStatusDetail: room.gmStatusDetail || '',
+      lastGmError: room.lastGmError || '',
+      lastGmAt: room.lastGmAt || null,
       hostClientId: room.hostClientId,
       hostNickname: hostMember ? hostMember.nickname : '',
       hostOnline: Boolean(hostMember && hostMember.online),
@@ -889,6 +934,7 @@ export class RoomStore {
       sceneAct: state.scene?.act || '',
       sceneHistoryCount: Array.isArray(room.sceneHistory) ? room.sceneHistory.length : 0,
       hasPendingRoll: Boolean(state.pendingRoll),
+      hasPendingChoice: Boolean(state.pendingChoice || room.lastTurnBatch),
       members: room.members.map((m) => this.toPublicMember(room, m)),
       currentRound: {
         revision: room.currentRound?.revision ?? (state.revision || 0),
@@ -923,10 +969,14 @@ export class RoomStore {
       durationMode: pub.durationMode,
       durationLabel: pub.durationLabel,
       hasPin: pub.hasPin,
+      sessionKind: pub.sessionKind,
       hostNickname: pub.hostNickname,
       hostOnline: pub.hostOnline,
       turnMode: pub.turnMode,
       gmMode: pub.gmMode,
+      gmRunning: pub.gmRunning,
+      gmStatus: pub.gmStatus,
+      lastGmError: pub.lastGmError,
       playerCount: pub.playerCount,
       onlineCount: pub.onlineCount,
       revision: pub.revision,
@@ -1030,8 +1080,13 @@ export class RoomStore {
       title: state.campaign?.title || cleanString(input.title, 80) || '新建联机跑团',
       presetId: presetId || state.campaign?.presetId || '',
       pinHash,
+      sessionKind: (input.sessionKind === 'multiplayer' || input.mode === 'multiplayer') ? 'multiplayer' : 'solo',
       turnMode,
       gmMode,
+      gmStatus: 'idle',
+      gmStatusDetail: '',
+      lastGmError: '',
+      lastGmAt: null,
       hostClientId: clientId,
       members: [hostMember],
       state,
@@ -1116,6 +1171,9 @@ export class RoomStore {
         lastSeenAt: now,
       };
       room.members.push(member);
+      if (input.isSoloDeviceSync !== true && room.members.length > 1) {
+        room.sessionKind = 'multiplayer';
+      }
     }
 
     this._persistRoom(room);
@@ -2274,7 +2332,7 @@ export class RoomStore {
     return {
       exportedAt: nowIso(),
       service: 'dsh-trpg-server',
-      version: '2.3.1',
+      version: '2.3.2',
       roomMeta: {
         roomCode: room.roomCode,
         title: room.state?.campaign?.title || room.title || '',
@@ -3006,6 +3064,18 @@ export class RoomStore {
     if (room.pinHash && !verifyHash(pin || '', room.pinHash)) {
       throw httpError(403, 'PIN_INVALID', `同步房间 ${room.roomCode} 需要正确的房间口令（PIN）。`);
     }
+    // Cross-device SOLO continuity: reuse the sole host seat so Device B seamlessly
+    // shares the same valid token & single-player auto-dispatch without flipping to multiplayer!
+    if (room.sessionKind !== 'multiplayer' && room.members.length === 1) {
+      const soloSeat = room.members[0];
+      soloSeat.clientId = clientId;
+      if (nickname) soloSeat.nickname = nickname;
+      soloSeat.online = true;
+      soloSeat.lastSeenAt = now;
+      if (!soloSeat.claimedActorId && room.state?.player) soloSeat.claimedActorId = 'pc';
+      room.hostClientId = clientId;
+      return soloSeat;
+    }
     member = {
       clientId,
       nickname: nickname || '同步玩家',
@@ -3021,23 +3091,41 @@ export class RoomStore {
     return member;
   }
 
+  _findMatchingSoloRoomForFreshDevice({ presetId = '', minRevision = 0 } = {}) {
+    const cleanPreset = cleanString(presetId, 80);
+    const soloRooms = Array.from(this.rooms.values())
+      .filter((r) => r && r.sessionKind !== 'multiplayer')
+      .sort((a, b) => {
+        const revDiff = (Number(b.state?.revision) || 0) - (Number(a.state?.revision) || 0);
+        if (revDiff !== 0) return revDiff;
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+    if (cleanPreset) {
+      const byPreset = soloRooms.find(
+        (r) => (r.presetId === cleanPreset || r.state?.campaign?.presetId === cleanPreset || r.originCampaignId === cleanPreset),
+      );
+      if (byPreset && (Number(byPreset.state?.revision) || 0) >= minRevision) return byPreset;
+    }
+    return soloRooms.find((r) => (Number(r.state?.revision) || 0) > 1) || null;
+  }
+
   /**
    * Dynamic Hybrid Frontend/Backend Continuity Handshake (`POST /api/sync/handshake`).
-   * Case A: `uploaded_new` (creates room)
-   * Case B: `backed_up_server_and_adopted_client` (MANDATORY server backup -> adopts offline client state, preserving hidden secrets)
-   * Case C: `attached_to_server_latest` (server is same/newer and client is clean -> returns server authoritative state)
+   * - Supports empty `campaigns: []` (pull-only mode for fresh devices!)
+   * - Tracks explicit `room.sessionKind` (`'solo'` vs `'multiplayer'`) so Device B (`clientId != A`)
+   *   syncing a solo save is NEVER misclassified as `skipped_multiplayer_session`!
+   * - Always returns `{ ok, results, pulledCampaigns, rooms, vaultSlots, activeRoomCode }`.
    */
-  syncHandshake(body = {}) {
+  syncHandshake(body = {}, options = {}) {
+    const vaultStore = options.vaultStore || null;
     const clientId = cleanString(body.clientId, 80) || `sync-${randomUUID().slice(0, 12)}`;
     const nickname = cleanString(body.nickname, 40) || '同步玩家';
     const activeCampaignId = cleanString(body.activeCampaignId, 100);
+    const defaultPin = typeof body.pin === 'string' ? body.pin : '';
     const campaigns = Array.isArray(body.campaigns) ? body.campaigns : [];
 
-    if (campaigns.length === 0) {
-      throw httpError(400, 'CAMPAIGNS_REQUIRED', 'sync/handshake 需要提供非空的 campaigns 数组。');
-    }
-
     const results = [];
+    const seenRoomCodes = new Set();
     let activeRoomCode = '';
 
     for (const item of campaigns) {
@@ -3045,16 +3133,24 @@ export class RoomStore {
       const incomingState = item.state && typeof item.state === 'object' ? item.state : null;
       const campaignId = cleanString(item.campaignId || incomingState?.campaign?.id || '', 100)
         || `camp-${randomUUID().slice(0, 8)}`;
-      const existingRoom = this.findRoomByCampaignOrCode({
+      const itemPresetId = cleanString(item.presetId || incomingState?.campaign?.presetId || '', 80);
+      const clientRev = Number.isFinite(Number(item.revision))
+        ? Math.trunc(Number(item.revision))
+        : (Number.isInteger(incomingState?.revision) ? incomingState.revision : 0);
+      const isOfflineDirty = item.localOfflineDirty === true || incomingState?.syncMeta?.localOfflineDirty === true;
+
+      let existingRoom = this.findRoomByCampaignOrCode({
         roomCode: item.roomCode || '',
         campaignId,
       });
 
-      // v2.3.0: Strictly limit Cloud<->Local Auto-Sync (`/api/sync/handshake`) to SOLO mode ONLY!
+      // v2.3.2: Strictly limit Cloud<->Local Auto-Sync to SOLO mode ONLY using explicit `room.sessionKind`
+      // (NOT `clientId !== existingMember.clientId`, which previously blocked Device B!).
       const isExplicitMultiplayer =
         String(body.mode || item.mode || item.sessionKind || '').toLowerCase() === 'multiplayer'
-        || Boolean(existingRoom && existingRoom.members.filter((m) => m.clientId !== clientId).length > 0);
+        || Boolean(existingRoom && existingRoom.sessionKind === 'multiplayer');
       if (isExplicitMultiplayer) {
+        if (existingRoom) seenRoomCodes.add(existingRoom.roomCode);
         results.push({
           campaignId,
           roomCode: existingRoom ? existingRoom.roomCode : cleanString(item.roomCode || '', 16).toUpperCase(),
@@ -3065,12 +3161,87 @@ export class RoomStore {
         continue;
       }
 
-      // Case A: No matching room on server yet -> upload as new room
+      // v2.3.2: Fresh-device smart match — if a brand-new device sends a clean `rev <= 1` starter campaign
+      // while a solo cloud room (or Vault slot) already exists with matching presetId or `revision > 1`,
+      // prefer pulling the cloud save (`pull_server`) instead of spawning duplicate rooms!
+      if (!existingRoom && clientRev <= 1 && !isOfflineDirty) {
+        const matchedSolo = this._findMatchingSoloRoomForFreshDevice({
+          presetId: itemPresetId || campaignId,
+          minRevision: 1,
+        });
+        if (matchedSolo) {
+          const member = this._ensureSyncMember(matchedSolo, { clientId, nickname, pin: item.pin || defaultPin });
+          this._persistRoom(matchedSolo);
+          seenRoomCodes.add(matchedSolo.roomCode);
+          const entry = {
+            campaignId: matchedSolo.originCampaignId || matchedSolo.state?.campaign?.id || campaignId,
+            requestedCampaignId: campaignId,
+            roomCode: matchedSolo.roomCode,
+            playerToken: member.playerToken,
+            action: 'pull_server',
+            revision: matchedSolo.state.revision,
+            title: matchedSolo.state?.campaign?.title || matchedSolo.title || '',
+            presetId: matchedSolo.presetId || matchedSolo.state?.campaign?.presetId || '',
+            room: this.toPublicRoom(matchedSolo),
+            state: this.getMaskedState(matchedSolo),
+            shouldBroadcast: false,
+          };
+          results.push(entry);
+          if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = matchedSolo.roomCode;
+          continue;
+        }
+        if (vaultStore) {
+          const vSlots = vaultStore.listSlots();
+          const matchedSlot = vSlots.find((s) =>
+            (s.campaignId && s.campaignId === campaignId)
+            || (itemPresetId && s.presetId === itemPresetId)
+            || (Number(s.revision) || 0) > 1,
+          );
+          if (matchedSlot) {
+            try {
+              const fullSlot = vaultStore.getSlot(matchedSlot.slotId);
+              const created = this.createRoom({
+                nickname,
+                clientId,
+                pin: item.pin || defaultPin,
+                sessionKind: 'solo',
+                gmMode: 'server-engine',
+                turnMode: 'all-ready',
+                originCampaignId: fullSlot.slot.campaignId || campaignId,
+                title: fullSlot.slot.title,
+                state: fullSlot.state,
+              });
+              const createdRoom = this.requireRoom(created.roomCode);
+              seenRoomCodes.add(created.roomCode);
+              const entry = {
+                campaignId: createdRoom.originCampaignId || campaignId,
+                requestedCampaignId: campaignId,
+                roomCode: created.roomCode,
+                playerToken: created.playerToken,
+                action: 'pull_server',
+                fromVaultSlotId: matchedSlot.slotId,
+                revision: createdRoom.state.revision,
+                title: createdRoom.state?.campaign?.title || createdRoom.title || '',
+                presetId: createdRoom.presetId || createdRoom.state?.campaign?.presetId || '',
+                room: this.toPublicRoom(createdRoom),
+                state: this.getMaskedState(createdRoom),
+                shouldBroadcast: false,
+              };
+              results.push(entry);
+              if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = created.roomCode;
+              continue;
+            } catch { /* fall through to upload */ }
+          }
+        }
+      }
+
+      // Case A: No matching room on server yet -> upload as new solo room
       if (!existingRoom) {
         const created = this.createRoom({
           nickname,
           clientId,
-          pin: item.pin || '',
+          pin: item.pin || defaultPin,
+          sessionKind: 'solo',
           gmMode: item.gmMode || 'server-engine',
           turnMode: item.turnMode || 'all-ready',
           preferredRoomCode: item.roomCode || '',
@@ -3084,6 +3255,7 @@ export class RoomStore {
           createdRoom.state.syncMeta.lastSyncedAt = nowIso();
           this._persistRoom(createdRoom);
         }
+        seenRoomCodes.add(created.roomCode);
         const entry = {
           campaignId,
           roomCode: created.roomCode,
@@ -3099,12 +3271,9 @@ export class RoomStore {
         continue;
       }
 
-      const member = this._ensureSyncMember(existingRoom, { clientId, nickname, pin: item.pin });
+      const member = this._ensureSyncMember(existingRoom, { clientId, nickname, pin: item.pin || defaultPin });
       const serverRev = Number.isInteger(existingRoom.state?.revision) ? existingRoom.state.revision : 0;
-      const clientRev = Number.isFinite(Number(item.revision))
-        ? Math.trunc(Number(item.revision))
-        : (Number.isInteger(incomingState?.revision) ? incomingState.revision : 0);
-      const isOfflineDirty = item.localOfflineDirty === true || incomingState?.syncMeta?.localOfflineDirty === true;
+      seenRoomCodes.add(existingRoom.roomCode);
 
       // Case B: Client has offline changes OR newer revision -> MANDATORY backup first, then adopt client state
       if (incomingState && (isOfflineDirty || clientRev > serverRev)) {
@@ -3168,9 +3337,50 @@ export class RoomStore {
       if (!activeRoomCode || campaignId === activeCampaignId) activeRoomCode = existingRoom.roomCode;
     }
 
+    // Pull-discovery for fresh/secondary devices: expose ALL active solo cloud rooms not yet matched
+    const pulledCampaigns = [];
+    const activeSoloRooms = Array.from(this.rooms.values())
+      .filter((r) => r && r.sessionKind !== 'multiplayer' && !seenRoomCodes.has(r.roomCode))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+    for (const soloRoom of activeSoloRooms) {
+      if (soloRoom.pinHash && !verifyHash(defaultPin, soloRoom.pinHash)) {
+        continue;
+      }
+      const member = this._ensureSyncMember(soloRoom, { clientId, nickname, pin: defaultPin });
+      this._persistRoom(soloRoom);
+      const pulledEntry = {
+        campaignId: soloRoom.originCampaignId || soloRoom.state?.campaign?.id || soloRoom.roomCode,
+        roomCode: soloRoom.roomCode,
+        playerToken: member.playerToken,
+        action: 'pull_server',
+        revision: soloRoom.state.revision,
+        title: soloRoom.state?.campaign?.title || soloRoom.title || '',
+        presetId: soloRoom.presetId || soloRoom.state?.campaign?.presetId || '',
+        room: this.toPublicRoom(soloRoom),
+        state: this.getMaskedState(soloRoom),
+        shouldBroadcast: false,
+      };
+      pulledCampaigns.push(pulledEntry);
+      if (campaigns.length === 0) {
+        results.push(pulledEntry);
+      }
+      if (!activeRoomCode) activeRoomCode = soloRoom.roomCode;
+    }
+
+    // Also include already-matched `pull_server` / `attached_to_server_latest` entries in `pulledCampaigns`
+    for (const r of results) {
+      if ((r.action === 'pull_server' || r.action === 'attached_to_server_latest') && !pulledCampaigns.some((p) => p.roomCode === r.roomCode)) {
+        pulledCampaigns.push(r);
+      }
+    }
+
     return {
       ok: true,
       results,
+      pulledCampaigns,
+      rooms: this.listRooms(),
+      vaultSlots: vaultStore ? vaultStore.listSlots() : [],
       activeRoomCode,
     };
   }

@@ -101,8 +101,8 @@ export function getAppInfo() {
   }
   return {
     packageName: 'io.github.zekonxu.trpgdesk',
-    versionName: '2.3.1',
-    versionCode: 20301,
+    versionName: '2.3.2',
+    versionCode: 20302,
     platform: 'web-preview',
   };
 }

@@ -21,7 +21,7 @@ import { verifyDirectorPin, DEFAULT_DIRECTOR_PIN } from './engine-core/director-
 import * as worldPresetsModule from './engine-core/world-presets.js';
 
 export const SERVICE_NAME = 'dsh-trpg-server';
-export const SERVICE_VERSION = '2.3.1';
+export const SERVICE_VERSION = '2.3.2';
 export const SUBPATH_PREFIX = '/trpg-hub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -240,27 +240,58 @@ export function createTrpgServer(options = {}) {
     broadcastToRoom,
   });
 
-  function canServerEngineAutoRun(roomCode) {
-    const rawRoom = store.getRoomRaw(roomCode);
-    if (!rawRoom || rawRoom.gmMode === 'host-dsh') return false;
-    const eff = llmStore.getEffectiveConfig();
+  function isServerLlmConfigured(llmOverride = null) {
+    const eff = llmStore.getEffectiveConfig(llmOverride || null);
     const isLocalLlm = /^https?:\/\/(?:127\.0\.0\.1|localhost|192\.168\.|10\.|172\.)/i.test(eff.baseUrl || '');
     const preset = PROVIDER_PRESETS.find((p) => p.id === eff.providerPreset);
     const needsKey = preset ? preset.requiresApiKey !== false : true;
     return Boolean(eff.apiKey || !needsKey || isLocalLlm);
   }
 
-  function triggerAsyncServerGmIfReady(roomCode, turnBatch, llmOverride = null) {
-    if (!turnBatch) return;
+  function canServerEngineAutoRun(roomCode, llmOverride = null) {
     const rawRoom = store.getRoomRaw(roomCode);
-    if (!rawRoom || rawRoom.gmMode === 'host-dsh') return;
-    if (!llmOverride && !canServerEngineAutoRun(roomCode)) return;
-    if (gmRunner.isRunning(roomCode)) return;
+    if (!rawRoom) return { allowed: false, reason: 'room_not_found' };
+    const llmReady = isServerLlmConfigured(llmOverride);
+    if (rawRoom.gmMode === 'host-dsh') {
+      const hostMember = rawRoom.members.find((m) => m.clientId === rawRoom.hostClientId)
+        || rawRoom.members.find((m) => m.role === 'host')
+        || null;
+      const hostWsOnline = Boolean(hostMember && hasActiveSocketForMember(roomCode, hostMember.clientId));
+      if (!hostWsOnline && llmReady) {
+        return { allowed: true, reason: 'auto_promoted_offline_host' };
+      }
+      return { allowed: false, reason: 'host_dsh_mode' };
+    }
+    if (!llmReady) {
+      return { allowed: false, reason: 'llm_not_configured' };
+    }
+    return { allowed: true, reason: '' };
+  }
+
+  function triggerAsyncServerGmIfReady(roomCode, turnBatch, llmOverride = null) {
+    if (!turnBatch) return { gmTriggered: false, gmRunning: gmRunner.isRunning(roomCode), gmSkipReason: 'no_batch' };
+    if (gmRunner.isRunning(roomCode)) {
+      return { gmTriggered: false, gmRunning: true, gmSkipReason: 'already_running' };
+    }
+    const check = canServerEngineAutoRun(roomCode, llmOverride);
+    if (!check.allowed) {
+      return { gmTriggered: false, gmRunning: false, gmSkipReason: check.reason };
+    }
+
+    const detail = check.reason === 'auto_promoted_offline_host'
+      ? '房主 DSH 离线，已自动由云端 AI 主持人接管推演下一回合…'
+      : '云端 AI 主持人已接单，正在推演下一回合…';
+    store.setRoomGmState(roomCode, {
+      gmStatus: 'running',
+      gmStatusDetail: detail,
+      lastGmError: '',
+    });
 
     const prompt = formatTurnBatchPromptForServerGm(turnBatch);
     gmRunner.runTurn(roomCode, prompt, { llmOverride }).catch(() => {
-      // Error already broadcast via gm_status event
+      // Error already persisted on room.lastGmError, unlocked pendingChoice, and broadcast via gm_status
     });
+    return { gmTriggered: true, gmRunning: true, gmSkipReason: check.reason };
   }
 
   function closeMemberSockets(roomCode, clientId, kickPayload = null) {
@@ -597,10 +628,10 @@ export function createTrpgServer(options = {}) {
       return;
     }
 
-    // POST /api/sync/handshake (Dynamic Hybrid Frontend/Backend Continuity — SOLO only + Auto-Copy to Vault!)
+    // POST /api/sync/handshake (Dynamic Hybrid Frontend/Backend Continuity — SOLO cross-device + Auto-Copy to Vault!)
     if (req.method === 'POST' && pathname === '/api/sync/handshake') {
       const body = await readJsonBody(req);
-      const synced = store.syncHandshake(body);
+      const synced = store.syncHandshake(body, { vaultStore });
       for (const item of synced.results) {
         if (item.roomCode && item.action !== 'skipped_multiplayer_session') {
           try {
@@ -629,6 +660,11 @@ export function createTrpgServer(options = {}) {
         }
         delete item.shouldBroadcast;
       }
+      if (Array.isArray(synced.pulledCampaigns)) {
+        for (const p of synced.pulledCampaigns) delete p.shouldBroadcast;
+      }
+      synced.vaultSlots = vaultStore.listSlots();
+      synced.rooms = store.listRooms();
       sendJson(res, 200, synced);
       return;
     }
@@ -823,14 +859,21 @@ export function createTrpgServer(options = {}) {
           throw err;
         }
         const viewCtx = resolveViewContext(req, urlObj, null, room, member);
+        const pubRoom = store.toPublicRoom(room);
+        const liveRunning = gmRunner.isRunning(roomCode) || pubRoom.gmRunning;
+        pubRoom.gmRunning = liveRunning;
+        if (liveRunning) pubRoom.gmStatus = 'running';
         sendJson(res, 200, {
           ok: true,
           viewMode: viewCtx.viewMode,
           viewerId: viewCtx.viewerId,
-          room: store.toPublicRoom(room),
+          room: pubRoom,
           state: store.getMaskedState(room, viewCtx),
           pendingDispatch: room.lastTurnBatch || null,
-          gmRunning: gmRunner.isRunning(roomCode),
+          gmRunning: liveRunning,
+          gmStatus: pubRoom.gmStatus,
+          lastGmError: pubRoom.lastGmError || '',
+          lastGmAt: pubRoom.lastGmAt || null,
         });
         return;
       }
@@ -1028,6 +1071,10 @@ export function createTrpgServer(options = {}) {
         const body = await readJsonBody(req);
         const token = extractPlayerToken(req, urlObj, body);
         const submitted = store.submitAction(roomCode, token, body);
+        let gmMeta = { gmTriggered: false, gmRunning: gmRunner.isRunning(roomCode), gmSkipReason: '' };
+        let latestRoom = submitted.room;
+        let latestState = submitted.state;
+        let gmResult = null;
         if (submitted.dispatched) {
           broadcastToRoom(roomCode, {
             type: 'turn_dispatched',
@@ -1035,7 +1082,25 @@ export function createTrpgServer(options = {}) {
             state: submitted.state,
             turnBatch: submitted.turnBatch,
           });
-          triggerAsyncServerGmIfReady(roomCode, submitted.turnBatch, body.llmOverride || null);
+          if (body.waitForGm === true) {
+            const check = canServerEngineAutoRun(roomCode, body.llmOverride || null);
+            if (check.allowed && !gmRunner.isRunning(roomCode)) {
+              const prompt = formatTurnBatchPromptForServerGm(submitted.turnBatch);
+              gmResult = await gmRunner.runTurn(roomCode, prompt, { llmOverride: body.llmOverride || null });
+              latestRoom = gmResult.room;
+              latestState = gmResult.state;
+              gmMeta = { gmTriggered: true, gmRunning: false, gmSkipReason: '' };
+            } else {
+              gmMeta = { gmTriggered: false, gmRunning: gmRunner.isRunning(roomCode), gmSkipReason: check.reason || 'already_running' };
+            }
+          } else {
+            gmMeta = triggerAsyncServerGmIfReady(roomCode, submitted.turnBatch, body.llmOverride || null);
+            const rawAfter = store.getRoomRaw(roomCode);
+            if (rawAfter) {
+              latestRoom = store.toPublicRoom(rawAfter);
+              latestRoom.gmRunning = gmMeta.gmRunning || latestRoom.gmRunning;
+            }
+          }
         } else {
           broadcastToRoom(roomCode, {
             type: 'submission_updated',
@@ -1046,8 +1111,12 @@ export function createTrpgServer(options = {}) {
           ok: true,
           dispatched: submitted.dispatched,
           turnBatch: submitted.turnBatch || null,
-          room: submitted.room,
-          state: submitted.state,
+          gmTriggered: gmMeta.gmTriggered,
+          gmRunning: gmMeta.gmRunning,
+          gmSkipReason: gmMeta.gmSkipReason || '',
+          gmResult,
+          room: latestRoom,
+          state: latestState,
         });
         return;
       }

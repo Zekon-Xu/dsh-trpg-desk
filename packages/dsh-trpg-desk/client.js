@@ -88,7 +88,7 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         'nav.label': '跑团台',
-        'page.eyebrow': '跑团台 v2.3.1 · 深度扮演视角隔离 · 活态世界 NPC 与全景导演',
+        'page.eyebrow': '跑团台 v2.3.2 · 跨设备云同步 · 云端 AI 推演与深度扮演',
         'page.loading': '正在翻存档……',
         'page.errorTitle': '存档没翻出来',
         'page.badResponse': '存档返回的内容不是有效的 JSON。',
@@ -201,7 +201,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         'nav.label': 'TRPG Desk',
-        'page.eyebrow': 'TRPG Desk v2.3.1 · Deep Roleplay, NPC Board & Perspective Isolation',
+        'page.eyebrow': 'TRPG Desk v2.3.2 · Cross-Device Cloud Sync & Deep Roleplay',
         'page.loading': 'Loading save…',
         'page.errorTitle': 'Could not load save',
         'page.badResponse': 'The endpoint did not return valid JSON.',
@@ -4683,15 +4683,23 @@ window.__ModuleLoader__.load({
       const subs = roomObj.currentRound && Array.isArray(roomObj.currentRound.submissions)
         ? roomObj.currentRound.submissions
         : [];
+      const isCloudGmBusy = Boolean(activeRoom.gmRunning || roomObj.gmRunning || activeRoom.gmStatus === 'running' || roomObj.gmStatus === 'running');
+      const cloudGmErr = String(activeRoom.lastGmError || roomObj.lastGmError || '').trim();
       return h('div', { className: 'dt-mp-bar' },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' } },
           h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } },
-            h(Badge, { tone: 'accent' }, `联机房 ${activeRoom.roomCode}`),
-            h(Badge, null, activeRoom.isHost ? '房主主持' : '队员同步'),
+            h(Badge, { tone: 'accent' }, `云端房间 ${activeRoom.roomCode}`),
+            h(Badge, null, (activeRoom.gmMode === 'server-engine' || roomObj.gmMode === 'server-engine') ? '☁ 云端 AI 托管' : (activeRoom.isHost ? '房主主持' : '队员同步')),
             h(Badge, null, roomObj.turnMode === 'instant' ? '即点即推' : '全员表态'),
           ),
-          h('button', { type: 'button', className: 'dt-btn', onClick: onOpenMpTab }, '房间与角色设置 →'),
+          h('button', { type: 'button', className: 'dt-btn', onClick: onOpenMpTab }, '房间与云存档设置 →'),
         ),
+        isCloudGmBusy ? h('div', { className: 'dt-banner dt-banner-accent', role: 'status', style: { margin: '4px 0 0' } },
+          h('span', null, '⏳ 云端 AI 正在推演下一回合，请稍候（通常 10–25 秒，完成后将自动刷新画面）…'),
+        ) : null,
+        cloudGmErr ? h('div', { className: 'dt-banner', role: 'alert', style: { margin: '4px 0 0', borderColor: 'var(--dsw-alias-state-error-primary, #ef4444)', color: 'var(--dsw-alias-state-error-primary, #ef4444)' } },
+          h('span', null, `❌ 云端 AI 推演失败：${cloudGmErr}（可直接重新点击选项重试）`),
+        ) : null,
         members.length ? h('div', { className: 'dt-tags', style: { margin: 0 } },
           ...members.map((m) => {
             const ready = subs.some((s) => s.clientId === m.clientId);
@@ -6439,7 +6447,8 @@ window.__ModuleLoader__.load({
 
         const fastPoll = Boolean(
           (state && state.pendingChoice)
-          || (mpStatus && mpStatus.activeRoom),
+          || (mpStatus && mpStatus.activeRoom)
+          || (mpStatus && mpStatus.activeRoom && (mpStatus.activeRoom.gmRunning || mpStatus.activeRoom.gmStatus === 'running')),
         );
         const timer = setInterval(() => {
           if (typeof document === 'undefined' || document.visibilityState !== 'hidden') load(false);
@@ -6559,7 +6568,7 @@ window.__ModuleLoader__.load({
             },
             body: JSON.stringify(payload),
             signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-              ? AbortSignal.timeout(15000)
+              ? AbortSignal.timeout(90000)
               : undefined,
           });
           let data = null;
@@ -6573,7 +6582,13 @@ window.__ModuleLoader__.load({
           submitted = true;
           if (data && data.multiplayer) {
             if (data.state && typeof data.state === 'object') setState(data.state);
-            showToast(data.dispatched ? '本拍小队行动已集齐并送交房主 GM！' : '已提交本拍联机表态，等待其余队友……');
+            if (data.lastGmError) {
+              showToast(`❌ 云端 AI 推演失败：${data.lastGmError}`);
+            } else if (data.gmRunning || data.gmMode === 'server-engine') {
+              showToast('⏳ 云端 AI 正在推演下一回合…');
+            } else {
+              showToast(data.dispatched ? '本拍小队行动已集齐并送交房主 GM！' : '已提交本拍联机表态，等待其余队友……');
+            }
           } else if (data && data.choice && Number.isInteger(data.revision)) {
             showToast(`⚡ 已送出行动：「${String(data.choice.text || '').slice(0, 32)}」`);
             setState((previous) => {
@@ -6966,7 +6981,7 @@ window.__ModuleLoader__.load({
             h('header', { className: 'dt-head' },
               h('div', null,
                 h('div', { className: 'dt-eyebrow' }, tr('page.eyebrow')),
-                h('h1', { className: 'dt-title' }, '欢迎来到跑团台 v2.3.1'),
+                h('h1', { className: 'dt-title' }, '欢迎来到跑团台 v2.3.2'),
                 h('div', { className: 'dt-episode' }, '默认主推《开局超豪华 S 级天赋，但怎么我剑谱是空白的？》，提供 28 套标准剧本、活态世界 NPC 与云端多槽位存档库。'),
               ),
               h('div', { className: 'dt-toptools' },

@@ -262,12 +262,12 @@ test('Server exposes v2.0.0 health, CORS preflight, Mega Web UI, and /trpg-hub s
     assert.equal(h1.status, 200);
     assert.equal(h1.data.ok, true);
     assert.equal(h1.data.service, 'dsh-trpg-server');
-    assert.equal(h1.data.version, '2.3.1');
+    assert.equal(h1.data.version, '2.3.2');
     assert.equal(h1.data.thinkingMode, 'off');
 
     const h2 = await jsonReq(baseUrl, '/trpg-hub/api/health');
     assert.equal(h2.status, 200);
-    assert.equal(h2.data.version, '2.3.1');
+    assert.equal(h2.data.version, '2.3.2');
 
     const redir = await fetch(`${baseUrl}/trpg-hub?room=ABC123`, { redirect: 'manual' });
     assert.equal(redir.status, 302);
@@ -1965,7 +1965,7 @@ test('v2.3.0 Server Online Self-Updater checks mock GitHub Release, validates au
     // 1. Check update
     const chk = await jsonReq(baseUrl, '/api/update/check');
     assert.equal(chk.status, 200);
-    assert.equal(chk.data.currentVersion, '2.3.1');
+    assert.equal(chk.data.currentVersion, '2.3.2');
     assert.equal(chk.data.latestVersion, '2.4.0');
     assert.equal(chk.data.updateAvailable, true);
 
@@ -2171,6 +2171,213 @@ test('v2.3.1 supports one-click dsh-trpg-config-v1 import/export, flat JSON impo
     assert.equal(flatRes.data.config.apiKeyMasked, 'sk-****5555');
   } finally {
     await srv.close();
+    cleanupDir(dataDir);
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 16. v2.3.2 Cross-Device Solo Sync + Guaranteed GM Turn & Error Unlock      */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.2 cross-device solo sync pulls to fresh Device B/C without skipped_multiplayer_session, commits prose-only LLM fallback to Turn 2, and unlocks pendingChoice on LLM error', async () => {
+  const dataDir = makeTempDir();
+
+  // Mock OpenAI-compatible LLM server with switchable behavior:
+  // mode='prose-only' -> returns narrative text with 3 numbered choices (NO tool_calls!)
+  // mode='error-502'  -> returns HTTP 502 error (simulating expired API key / gateway failure)
+  let mockMode = 'prose-only';
+  const mockLlm = http.createServer((req, res) => {
+    if (req.url && req.url.endsWith('/chat/completions') && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        if (mockMode === 'error-502') {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: '模拟网关密钥到期错误 (HTTP 502)' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-prose-fallback',
+          model: 'mock-flash',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: [
+                '【GM 场面】失物仓库的雨檐下水滴连成银线，周伯将一张泛黄的旧字条推到你掌心。',
+                '【苏青梧 · 眯起眼】「这字迹不是外门执事的，我们得立刻去档案室 B1-13。」',
+                '1. 立刻和苏青梧一同潜入档案室 B1-13',
+                '2. 先追问周伯字条背后的旧年隐情',
+                '3. 悄悄把听雨剑收入袖中并留意门外脚步声',
+              ].join('\n'),
+            },
+          }],
+        }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+  const llmPort = mockLlm.address().port;
+
+  const srv = createTrpgServer({ port: 0, host: '127.0.0.1', dataDir, disableDshDiscovery: true });
+  const { port } = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Configure server LLM pointing at local mock server
+    await jsonReq(baseUrl, '/api/llm-config', {
+      method: 'POST',
+      body: {
+        providerPreset: 'custom',
+        baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+        apiKey: 'sk-mock-v232-9999',
+        model: 'mock-flash',
+        thinkingMode: 'off',
+      },
+    });
+
+    // 1. Device A creates & syncs a solo campaign (rev 3)
+    const devAState = {
+      schemaVersion: 2,
+      revision: 3,
+      campaign: {
+        id: 'yunjin-wenjian',
+        presetId: 'yunjin-wenjian',
+        title: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？',
+        episode: '第一卷',
+      },
+      scene: {
+        id: 'opening-rain',
+        act: '第一卷',
+        title: '新生报到 · 雨檐初遇',
+        summary: '你在雨檐下拿到了一本空白剑谱。',
+        choices: ['接过空白剑谱仔细端详', '向旁边的苏青梧打听情况'],
+      },
+      player: { id: 'pc', name: '沈行舟', hp: 14, maxHp: 14 },
+      party: [],
+    };
+
+    const hsA = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'device-a-laptop',
+        nickname: '沈行舟',
+        deviceKind: 'dsh-plugin',
+        campaigns: [{ campaignId: 'yunjin-wenjian', presetId: 'yunjin-wenjian', revision: 3, state: devAState }],
+      },
+    });
+    assert.equal(hsA.status, 200);
+    assert.equal(hsA.data.results[0].action, 'uploaded_new');
+    const soloRoomCode = hsA.data.results[0].roomCode;
+    assert.equal(hsA.data.results[0].room.sessionKind, 'solo');
+
+    // 2. Fresh Device B (DIFFERENT clientId, empty campaigns: []) pulls Device A's solo save cleanly!
+    const hsB = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'device-b-phone',
+        nickname: '手机玩家',
+        deviceKind: 'android-apk',
+        campaigns: [],
+      },
+    });
+    assert.equal(hsB.status, 200);
+    assert.ok(Array.isArray(hsB.data.pulledCampaigns) && hsB.data.pulledCampaigns.length === 1);
+    assert.equal(hsB.data.pulledCampaigns[0].action, 'pull_server');
+    assert.equal(hsB.data.pulledCampaigns[0].roomCode, soloRoomCode);
+    assert.equal(hsB.data.pulledCampaigns[0].revision, 3);
+    assert.equal(hsB.data.results[0].action, 'pull_server');
+    assert.ok(Array.isArray(hsB.data.vaultSlots) && hsB.data.vaultSlots.length >= 1);
+    assert.ok(Array.isArray(hsB.data.rooms) && hsB.data.rooms.length === 1);
+
+    // 3. Fresh Device C sending a newly-created rev=1 starter with random campaignId & matching presetId
+    //    MUST pull existing solo room (NOT spawn a duplicate room and NOT return skipped_multiplayer_session!)
+    const hsC = await jsonReq(baseUrl, '/api/sync/handshake', {
+      method: 'POST',
+      body: {
+        clientId: 'device-c-tablet',
+        nickname: '平板玩家',
+        campaigns: [{
+          campaignId: 'run-random-starter-999',
+          presetId: 'yunjin-wenjian',
+          revision: 1,
+          localOfflineDirty: false,
+          state: { revision: 1, campaign: { id: 'run-random-starter-999', presetId: 'yunjin-wenjian', title: '开局超豪华' } },
+        }],
+      },
+    });
+    assert.equal(hsC.status, 200);
+    assert.equal(hsC.data.results[0].action, 'pull_server');
+    assert.equal(hsC.data.results[0].roomCode, soloRoomCode);
+    assert.equal(hsC.data.rooms.length, 1); // ZERO duplicate rooms spawned!
+
+    const deviceCToken = hsC.data.results[0].playerToken;
+
+    // 4. Click a choice when LLM returns PROSE-ONLY (no tool_calls) -> guaranteed Turn 2 commit + cleared pendingChoice!
+    mockMode = 'prose-only';
+    const subOk = await jsonReq(baseUrl, `/api/rooms/${soloRoomCode}/submit`, {
+      method: 'POST',
+      headers: { 'x-player-token': deviceCToken },
+      body: {
+        revision: 3,
+        indexes: [0],
+        texts: ['接过空白剑谱仔细端详'],
+        waitForGm: true,
+      },
+    });
+    assert.equal(subOk.status, 200);
+    assert.equal(subOk.data.dispatched, true);
+    assert.equal(subOk.data.gmTriggered, true);
+    assert.equal(subOk.data.gmRunning, false);
+    assert.equal(subOk.data.state.revision, 4);
+    assert.equal(subOk.data.state.pendingChoice, undefined);
+    assert.equal(subOk.data.room.lastTurnBatch, null);
+    assert.equal(subOk.data.room.gmStatus, 'done');
+    assert.equal(subOk.data.room.lastGmError, '');
+    assert.match(subOk.data.state.scene.context, /失物仓库的雨檐下/);
+    assert.equal(subOk.data.state.scene.choices.length, 3);
+    assert.match(subOk.data.state.scene.choices[0], /B1-13/);
+
+    // 5. Click a choice when LLM returns HTTP 502 error -> pendingChoice MUST unlock & room.lastGmError MUST be set!
+    mockMode = 'error-502';
+    const subErr = await jsonReq(baseUrl, `/api/rooms/${soloRoomCode}/submit`, {
+      method: 'POST',
+      headers: { 'x-player-token': deviceCToken },
+      body: {
+        revision: 4,
+        indexes: [0],
+        texts: [subOk.data.state.scene.choices[0]],
+      },
+    });
+    assert.equal(subErr.status, 200);
+    assert.equal(subErr.data.dispatched, true);
+    assert.equal(subErr.data.gmTriggered, true);
+
+    // Poll GET /api/rooms/:code until async GM run records the error and unlocks pendingChoice
+    let errSnap = null;
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((r) => setTimeout(r, 80));
+      errSnap = await jsonReq(baseUrl, `/api/rooms/${soloRoomCode}`, {
+        headers: { 'x-player-token': deviceCToken },
+      });
+      if (errSnap.data.gmStatus === 'error') break;
+    }
+    assert.ok(errSnap && errSnap.status === 200);
+    assert.equal(errSnap.data.gmRunning, false);
+    assert.equal(errSnap.data.gmStatus, 'error');
+    assert.match(errSnap.data.lastGmError, /502|密钥到期/);
+    assert.equal(errSnap.data.room.lastGmError, errSnap.data.lastGmError);
+    assert.equal(errSnap.data.state.pendingChoice, undefined);
+    assert.equal(errSnap.data.room.lastTurnBatch, null);
+  } finally {
+    await srv.close();
+    await new Promise((resolve) => mockLlm.close(resolve));
     cleanupDir(dataDir);
   }
 });

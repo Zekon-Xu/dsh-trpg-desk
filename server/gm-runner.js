@@ -1068,6 +1068,111 @@ function buildServerGmSystemPrompt(state) {
   ].filter(Boolean).join('\n');
 }
 
+function safeParseToolArgs(rawArgs) {
+  if (!rawArgs) return {};
+  if (typeof rawArgs === 'object') return rawArgs;
+  const text = String(rawArgs).trim();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const stripped = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    try {
+      return JSON.parse(stripped);
+    } catch {
+      const start = stripped.indexOf('{');
+      const end = stripped.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          return JSON.parse(stripped.slice(start, end + 1));
+        } catch {
+          return {};
+        }
+      }
+      return {};
+    }
+  }
+}
+
+/**
+ * Fallback synthesizer when an LLM finishes a turn with prose or embedded JSON
+ * without explicitly calling `trpg_update(action="scene")`, guaranteeing the
+ * next turn ALWAYS commits (`revision++`), clears `pendingChoice`, and displays choices.
+ */
+function extractFallbackSceneFromText(rawText, currentScene = {}) {
+  const cleanText = String(rawText || '').trim();
+  const baseScene = currentScene && typeof currentScene === 'object' ? currentScene : {};
+
+  // 1. Try extracting embedded JSON block (e.g. ```json { title, context, choices } ```)
+  const fenceMatch = cleanText.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
+  const jsonCandidate = fenceMatch
+    ? fenceMatch[1]
+    : (cleanText.startsWith('{') && cleanText.endsWith('}') ? cleanText : '');
+  if (jsonCandidate) {
+    try {
+      const parsed = JSON.parse(jsonCandidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const sc = (parsed.scene && typeof parsed.scene === 'object') ? parsed.scene : parsed;
+        if (sc.context || sc.summary || (Array.isArray(sc.choices) && sc.choices.length > 0)) {
+          const choices = Array.isArray(sc.choices) && sc.choices.length > 0
+            ? sc.choices.slice(0, 6).map((c) => String(c))
+            : (Array.isArray(baseScene.choices) && baseScene.choices.length > 0
+              ? baseScene.choices.slice(0, 5)
+              : ['继续深入探索眼前的线索', '与在场同伴商议下一步对策', '谨慎戒备并观察四周动静']);
+          return {
+            act: typeof sc.act === 'string' && sc.act.trim() ? sc.act.trim() : (baseScene.act || '进行中'),
+            title: typeof sc.title === 'string' && sc.title.trim() ? sc.title.trim() : (baseScene.title || '剧情推进'),
+            state: typeof sc.state === 'string' && sc.state.trim() ? sc.state.trim() : '推进中',
+            summary: typeof sc.summary === 'string' && sc.summary.trim()
+              ? sc.summary.trim().slice(0, 180)
+              : String(sc.context || cleanText).replace(/\s+/g, ' ').slice(0, 120),
+            goal: typeof sc.goal === 'string' && sc.goal.trim() ? sc.goal.trim() : (baseScene.goal || '应对眼下的新局势'),
+            context: typeof sc.context === 'string' && sc.context.trim() ? sc.context.trim() : cleanText,
+            choices,
+            choiceContexts: Array.isArray(sc.choiceContexts) ? sc.choiceContexts : undefined,
+            partyBeats: Array.isArray(sc.partyBeats) ? sc.partyBeats : undefined,
+            offscreenNarratives: Array.isArray(sc.offscreenNarratives) ? sc.offscreenNarratives : undefined,
+          };
+        }
+      }
+    } catch { /* fall through to prose extraction */ }
+  }
+
+  // 2. Extract numbered / lettered choices from narrative prose if present
+  const lines = cleanText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const extractedChoices = [];
+  const narrativeLines = [];
+  for (const line of lines) {
+    const optMatch = line.match(/^(?:[1-6][.、)\]]|[A-F][.、)\]]|选项\s*[1-6A-F][:：.\s])\s*(.+)$/i);
+    if (optMatch && optMatch[1] && optMatch[1].trim().length >= 2 && optMatch[1].trim().length <= 160) {
+      extractedChoices.push(optMatch[1].trim());
+    } else {
+      narrativeLines.push(line);
+    }
+  }
+
+  const narrative = (narrativeLines.join('\n\n') || cleanText || '局势随着你的抉择悄然发生了变化。').slice(0, 4000);
+  const firstSentence = narrative.split(/[。！？\n]/).map((s) => s.trim()).find((s) => s.length >= 4) || narrative.slice(0, 80);
+  const choices = extractedChoices.length >= 2
+    ? extractedChoices.slice(0, 5)
+    : [
+        '顺着当前线索继续追查细节',
+        '与身旁的同伴交换意见并制定下一步计划',
+        '提高警惕，先观察周围环境与动静',
+      ];
+
+  const prevTitle = String(baseScene.title || '剧情展开').replace(/\s*·\s*后续(?:（\d+）)?$/, '');
+  return {
+    act: baseScene.act || '进行中',
+    title: `${prevTitle} · 后续`,
+    state: '推进中',
+    summary: firstSentence.slice(0, 140),
+    goal: baseScene.goal || '根据最新局势做出下一步行动',
+    context: narrative,
+    choices,
+  };
+}
+
 export class ServerGmRunner {
   constructor({ store, llmStore, broadcastToRoom }) {
     this.store = store;
@@ -1098,12 +1203,20 @@ export class ServerGmRunner {
     this.activeRuns.set(code, runId);
 
     const llmConfig = this.llmStore.getEffectiveConfig(options.llmOverride || null);
+    if (typeof this.store.setRoomGmState === 'function') {
+      this.store.setRoomGmState(code, {
+        gmStatus: 'running',
+        gmStatusDetail: 'AI 主持人正在构思与调度世界引擎…',
+        lastGmError: '',
+      });
+    }
     this.broadcastToRoom(code, {
       type: 'gm_status',
       roomCode: code,
       runId,
       status: 'running',
       detail: 'AI 主持人正在构思与调度世界引擎…',
+      room: this.store.toPublicRoom(room),
     });
 
     try {
@@ -1128,6 +1241,8 @@ export class ServerGmRunner {
 
       let finalAssistantText = '';
       const executedTools = [];
+      let anySceneUpdatedThisTurn = false;
+      let anyPendingRollCreated = false;
 
       for (let step = 0; step < MAX_TOOL_ROUNDS; step += 1) {
         const systemPrompt = buildServerGmSystemPrompt(room.state);
@@ -1140,6 +1255,7 @@ export class ServerGmRunner {
         const completion = await streamChatCompletion(llmConfig, {
           messages,
           tools: GM_TOOL_DEFINITIONS,
+          timeoutMs: options.timeoutMs ?? 90_000,
           onTextDelta: (delta, accText) => {
             streamedStepText = accText;
             this.broadcastToRoom(code, {
@@ -1182,20 +1298,19 @@ export class ServerGmRunner {
 
         for (const tc of completion.toolCalls) {
           const fnName = tc.function.name;
-          let parsedArgs = {};
-          try {
-            parsedArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
-          } catch {
-            parsedArgs = {};
-          }
+          const parsedArgs = safeParseToolArgs(tc.function.arguments);
 
+          const toolDetail = `正在执行引擎指令：${fnName}${parsedArgs.action ? ` (${parsedArgs.action})` : ''}…`;
+          if (typeof this.store.setRoomGmState === 'function') {
+            this.store.setRoomGmState(code, { gmStatus: 'running', gmStatusDetail: toolDetail }, { persist: false });
+          }
           this.broadcastToRoom(code, {
             type: 'gm_status',
             roomCode: code,
             runId,
             status: 'tool',
             toolName: fnName,
-            detail: `正在执行引擎指令：${fnName}${parsedArgs.action ? ` (${parsedArgs.action})` : ''}…`,
+            detail: toolDetail,
           });
 
           let toolOutput = '';
@@ -1209,7 +1324,11 @@ export class ServerGmRunner {
             });
             toolOutput = execRes.textResult;
             if (execRes.stateMutated) anyMutated = true;
-            if (execRes.sceneUpdated) anySceneUpdated = true;
+            if (execRes.sceneUpdated) {
+              anySceneUpdated = true;
+              anySceneUpdatedThisTurn = true;
+            }
+            if (execRes.pendingRollCreated) anyPendingRollCreated = true;
             executedTools.push({
               name: fnName,
               action: parsedArgs.action || null,
@@ -1234,7 +1353,7 @@ export class ServerGmRunner {
         }
 
         if (anyMutated) {
-          this.store.commitDirectStateMutation(code, { resetRound: anySceneUpdated });
+          this.store.commitDirectStateMutation(code, { resetRound: anySceneUpdated || anyPendingRollCreated });
           const maskedState = this.store.getMaskedState(room);
           const pubRoom = this.store.toPublicRoom(room);
           this.broadcastToRoom(code, {
@@ -1248,6 +1367,47 @@ export class ServerGmRunner {
             room: pubRoom,
           });
         }
+      }
+
+      // Guaranteed Turn Advancement Fallback:
+      // If the LLM returned narrative prose or JSON text without invoking `trpg_update(action="scene")`
+      // (and did not pause for a manual roll), synthesize & commit the next scene automatically so
+      // `revision++`, `pendingChoice` clears, and every connected device renders the next turn!
+      if (!anySceneUpdatedThisTurn && !anyPendingRollCreated && finalAssistantText.trim()) {
+        const fallbackSceneArgs = extractFallbackSceneFromText(finalAssistantText, room.state?.scene);
+        const execRes = executeGmToolCall(
+          room.state,
+          'trpg_update',
+          { action: 'scene', ...fallbackSceneArgs },
+          {
+            onBeforeSceneChange: () => {
+              if (typeof this.store.captureSceneSnapshot === 'function') {
+                this.store.captureSceneSnapshot(room);
+              }
+            },
+          },
+        );
+        anySceneUpdatedThisTurn = Boolean(execRes.sceneUpdated);
+        executedTools.push({
+          name: 'trpg_update',
+          action: 'scene',
+          ok: true,
+          fallbackSynthesized: true,
+          summary: (execRes.textResult || '已自动将叙事正文同步为下一回合场景').slice(0, 160),
+        });
+        this.store.commitDirectStateMutation(code, { resetRound: true });
+        const maskedState = this.store.getMaskedState(room);
+        const pubRoom = this.store.toPublicRoom(room);
+        this.broadcastToRoom(code, {
+          type: 'state_updated',
+          room: pubRoom,
+          state: maskedState,
+          source: 'server-gm-fallback',
+        });
+        this.broadcastToRoom(code, {
+          type: 'room_updated',
+          room: pubRoom,
+        });
       }
 
       // Persist compact conversation memory (only user + final assistant text turns to keep token usage lean)
@@ -1268,7 +1428,17 @@ export class ServerGmRunner {
       if (room.gmChatLog.length > MAX_GM_CHAT_LOG) {
         room.gmChatLog = room.gmChatLog.slice(-MAX_GM_CHAT_LOG);
       }
-      this.store.persistRoomDirect(room);
+      if (typeof this.store.setRoomGmState === 'function') {
+        this.store.setRoomGmState(code, {
+          gmStatus: 'done',
+          gmStatusDetail: '本拍推演完成',
+          lastGmError: '',
+          lastGmAt: nowIso(),
+          clearPendingChoice: !anyPendingRollCreated,
+        });
+      } else {
+        this.store.persistRoomDirect(room);
+      }
 
       const pubRoom = this.store.toPublicRoom(room);
       const maskedState = this.store.getMaskedState(room);
@@ -1281,6 +1451,7 @@ export class ServerGmRunner {
         text: finalAssistantText,
         tools: executedTools,
         room: pubRoom,
+        state: maskedState,
       });
 
       return {
@@ -1293,12 +1464,36 @@ export class ServerGmRunner {
       };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
+      if (typeof this.store.setRoomGmState === 'function') {
+        this.store.setRoomGmState(code, {
+          gmStatus: 'error',
+          gmStatusDetail: message,
+          lastGmError: message,
+          lastGmAt: nowIso(),
+          clearPendingChoice: true,
+        });
+      }
+      const pubRoom = this.store.toPublicRoom(room);
+      const maskedState = this.store.getMaskedState(room);
+      this.broadcastToRoom(code, {
+        type: 'state_updated',
+        room: pubRoom,
+        state: maskedState,
+        source: 'server-gm-error-unlock',
+      });
+      this.broadcastToRoom(code, {
+        type: 'room_updated',
+        room: pubRoom,
+      });
       this.broadcastToRoom(code, {
         type: 'gm_status',
         roomCode: code,
         runId,
         status: 'error',
         detail: message,
+        error: message,
+        room: pubRoom,
+        state: maskedState,
       });
       throw err;
     } finally {

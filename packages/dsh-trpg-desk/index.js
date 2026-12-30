@@ -846,10 +846,14 @@ export function apply(ctx, config = {}) {
         const requestedId = url.searchParams.get('campaign');
         const viewCtx = resolveViewContext(request, url);
 
-        // 非房主处于活跃联机房间且未断线时，返回同步缓存的远端房间状态（断线时自动回退到本地热备存档！）
-        if (mpHost.hasActiveRoom() && !mpHost.isHost() && !mpHost.isOfflineDetached()) {
+        // 联机非房主或云端 AI 托管（server-engine）房间在在线时优先返回最新云端同步状态（断线自动回退本地热备！）
+        if (mpHost.hasActiveRoom() && !mpHost.isOfflineDetached()) {
+          const isNonHost = !mpHost.isHost();
+          const isCloudRoom = mpHost.isCloudEngineRoom();
           const mpCid = mpHost.getMpCampaignId();
-          if (!requestedId || requestedId === mpCid) {
+          const hostCid = mpHost.getHostCampaignId();
+          const matchesRoom = !requestedId || requestedId === mpCid || (hostCid && requestedId === hostCid);
+          if ((isNonHost || isCloudRoom) && matchesRoom) {
             const remoteState = mpHost.getRemoteState();
             if (remoteState) {
               return jsonResponse(projectPlayerState(remoteState, viewCtx));
@@ -1088,10 +1092,15 @@ export function apply(ctx, config = {}) {
                 ok: true,
                 multiplayer: true,
                 dispatched: submitted.dispatched,
+                gmTriggered: submitted.gmTriggered,
+                gmRunning: submitted.gmRunning,
+                gmStatus: submitted.gmStatus,
+                lastGmError: submitted.lastGmError,
+                gmMode: (submitted.room && submitted.room.gmMode) || 'host-dsh',
                 turnBatch: submitted.turnBatch,
                 revision: submitted.state && Number.isInteger(submitted.state.revision) ? submitted.state.revision : revision,
                 room: submitted.room,
-                state: submitted.state ? projectPlayerState(submitted.state) : null,
+                state: submitted.state ? projectPlayerState(submitted.state, resolveViewContext(req, body)) : null,
               });
               return;
             } catch (mpErr) {

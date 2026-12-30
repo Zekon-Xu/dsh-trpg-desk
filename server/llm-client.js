@@ -1429,21 +1429,47 @@ export async function streamChatCompletion(llmConfig, options = {}) {
   const firstPayload = buildPayload(true);
   const sentExtraThinking = Boolean(firstPayload.thinking || firstPayload.reasoning_effort);
 
-  let res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(firstPayload),
-    signal: options.signal,
-  });
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs)
+    : 90_000;
+  let effectiveSignal = options.signal;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    if (effectiveSignal && typeof AbortSignal.any === 'function') {
+      effectiveSignal = AbortSignal.any([effectiveSignal, timeoutSig]);
+    } else if (!effectiveSignal) {
+      effectiveSignal = timeoutSig;
+    }
+  }
 
-  // Graceful fallback if an OpenAI-strict upstream rejects `thinking` / `reasoning_effort`
-  if (!res.ok && res.status === 400 && sentExtraThinking) {
+  let res;
+  try {
     res = await fetch(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(buildPayload(false)),
-      signal: options.signal,
+      body: JSON.stringify(firstPayload),
+      signal: effectiveSignal,
     });
+
+    // Graceful fallback if an OpenAI-strict upstream rejects `thinking` / `reasoning_effort`
+    if (!res.ok && res.status === 400 && sentExtraThinking) {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildPayload(false)),
+        signal: effectiveSignal,
+      });
+    }
+  } catch (fetchErr) {
+    const isTimeout = fetchErr && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError');
+    const err = new Error(
+      isTimeout
+        ? `云端大模型响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请重试或切换更快的模型。`
+        : `连接大模型网关失败 (${effectiveModel})：${fetchErr && fetchErr.message ? fetchErr.message : String(fetchErr)}`,
+    );
+    err.status = isTimeout ? 504 : 502;
+    err.code = isTimeout ? 'LLM_TIMEOUT' : 'LLM_NETWORK_ERROR';
+    throw err;
   }
 
   if (!res.ok) {

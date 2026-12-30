@@ -1,4 +1,4 @@
-# DSH TRPG Desk (`v2.3.1`) — 跨端 AI 跑团巨型游戏引擎套件
+# DSH TRPG Desk (`v2.3.2`) — 跨端 AI 跑团巨型游戏引擎套件
 
 一套开源、跨平台、软件级完整度的 **AI 持久化跑团巨型引擎（TRPG Mega-Engine）**。同时提供 **DeepSeek Harness 桌面巨型插件**、**免 DSH 独立桌面客户端（`TRPGDesk.exe`）**、**独立正式签名 Android 应用（`.apk`）** 以及 **零依赖自主 AI GM 服务端后端与 Web 全功能跑团控制台**，且**全四端均内置基于 GitHub Releases + SHA-256 校验的 `🔄 一键在线自动更新` 与 `📥 一键上传导入 / 📤 导出配置 (dsh-trpg-config-v1)`**。
 
@@ -10,24 +10,24 @@
 
 | 终端层级 | 产品形态 | 版本 / 产物 | 核心定位与适用场景 |
 | --- | --- | --- | --- |
-| **电脑端 ①** | **DeepSeek Harness 巨型插件**<br>`@local/dsh-trpg-desk` + `@local/starfield-hud` | `v2.3.1` + `v1.1.1`<br>`dist/*.tgz` | 深度集成于 Windows / macOS / Linux 版 DSH（兼容 `0.3.x` 与 `0.4.x`），直接复用 DSH 原生账号与供应商配置；顶栏内置 **`⚙ 模型配置（默认 ⚡关思考 + 一键导入导出）`**、**`🎭 游玩 / 🔒 导演模式`** 与 **`🔄 在线更新`**。 |
-| **电脑端 ②** | **独立桌面端应用**<br>`TRPG Desk Desktop` (`apps/desktop/`) | `v2.3.1`<br>`TRPGDesk.exe` / `.zip` | **100% 免安装 DSH 即开即玩**。原生无黑框桌面窗口，存档与 DSH 完全隔离；顶栏一键热切换 **「💻 本机独立引擎模式」** 与 **「🌐 直连远端巨型服务端模式」**，内置原生 Windows 弹窗自更新。 |
-| **手机端** | **独立正式 Android 应用**<br>`io.github.zekonxu.trpgdesk` (`apps/android/`) | `v2.3.1`<br>`dsh-trpg-desk-v2.3.1.apk` | **移动端唯一推荐正式载体**（摒弃封闭沙盒受限的第三方手机移植版 DSH）。采用**分行 + 横向滑动按钮排布**彻底杜绝窄屏错位，内置原生文件选择器支持 **`📥 一键上传导入配置`** 与 **`🔄 应用内下载唤起系统安装弹窗`**，v2/v3 同证书无缝覆盖升级。 |
-| **服务端** | **自主巨型引擎后端 + Web 控制台**<br>`dsh-trpg-server` (`server/`) | `v2.3.1`<br>零第三方 npm 依赖 | 纯 Node.js 20+ 标准库实现。既是**内置自主流式 Tool-Calling AI GM 的云端跑团主机**（`gm-runner.js` + 28 套剧本），又是支持局域网、回家隧道与公网跳板接入的**多人联机中心 + 免安装网页跑团台**，支持**后台一键拉取新版并自动备份重启内核**。 |
+| **电脑端 ①** | **DeepSeek Harness 巨型插件**<br>`@local/dsh-trpg-desk` + `@local/starfield-hud` | `v2.3.2` + `v1.1.1`<br>`dist/*.tgz` | 深度集成于 Windows / macOS / Linux 版 DSH（兼容 `0.3.x` 与 `0.4.x`），直接复用 DSH 原生账号与供应商配置；顶栏内置 **`⚙ 模型配置（默认 ⚡关思考 + 一键导入导出）`**、**`🎭 游玩 / 🔒 导演模式`** 与 **`🔄 在线更新`**。 |
+| **电脑端 ②** | **独立桌面端应用**<br>`TRPG Desk Desktop` (`apps/desktop/`) | `v2.3.2`<br>`TRPGDesk.exe` / `.zip` | **100% 免安装 DSH 即开即玩**。原生无黑框桌面窗口，存档与 DSH 完全隔离；顶栏一键热切换 **「💻 本机独立引擎模式」** 与 **「🌐 直连远端巨型服务端模式」**，内置原生 Windows 弹窗自更新。 |
+| **手机端** | **独立正式 Android 应用**<br>`io.github.zekonxu.trpgdesk` (`apps/android/`) | `v2.3.2`<br>`dsh-trpg-desk-v2.3.2.apk` | **移动端唯一推荐正式载体**（摒弃封闭沙盒受限的第三方手机移植版 DSH）。采用**分行 + 横向滑动按钮排布**彻底杜绝窄屏错位，内置原生文件选择器支持 **`📥 一键上传导入配置`**、**新机一键自动拉取云端存档与 `1.2s` 高速轮询下一回合**，及 **`🔄 应用内下载唤起系统安装弹窗`**（v2/v3 同证书无缝覆盖升级）。 |
+| **服务端** | **自主巨型引擎后端 + Web 控制台**<br>`dsh-trpg-server` (`server/`) | `v2.3.2`<br>零第三方 npm 依赖 | 纯 Node.js 20+ 标准库实现。既是**内置自主流式 Tool-Calling AI GM 的云端跑团主机**（`gm-runner.js` + 28 套剧本，带 `90s` 超时保护与纯文本自动兜底推演下一回合），又是支持局域网、回家隧道与公网跳板接入的**跨端同步中心 + 多人联机房 + 免安装网页跑团台**，支持**后台一键拉取新版并自动备份重启内核**。 |
 
 ---
 
 ## 一句话让 DeepSeek 自动安装（PC / Mac / Linux DSH 插件版）
 
-在任何装有 **DeepSeek Harness 桌面端（或 Linux CLI 端）** 的电脑上，把下面这句话复制发给 **DeepSeek**，它会按仓库内的 [`INSTALL_FOR_AI.md`](./INSTALL_FOR_AI.md) 自动探测环境、避开所有 Profile 陷阱并完成 v2.3.1 双插件安装与自检：
+在任何装有 **DeepSeek Harness 桌面端（或 Linux CLI 端）** 的电脑上，把下面这句话复制发给 **DeepSeek**，它会按仓库内的 [`INSTALL_FOR_AI.md`](./INSTALL_FOR_AI.md) 自动探测环境、避开所有 Profile 陷阱并完成 v2.3.2 双插件安装与自检：
 
 ```text
-请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.3.1）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
+请帮我把 https://github.com/Zekon-Xu/dsh-trpg-desk.git 克隆到本地目录，完整阅读仓库里的 INSTALL_FOR_AI.md，自动识别我这台机器的 DeepSeek Harness 环境与 Profile，打包并安装跑团台（@local/dsh-trpg-desk v2.3.2）和星空 HUD（@local/starfield-hud v1.1.1）两个插件，完成后按清单自检并告诉我还需做什么。
 ```
 
-> - **手机端用户**：无需折腾任何手机移植版 DSH，直接前往 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载安装 **`dsh-trpg-desk-v2.3.1.apk`** 即可！
-> - **免 DSH 电脑用户**：直接下载解压 **`dsh-trpg-desk-desktop-win-x64-v2.3.1.zip`**，双击 **`TRPGDesk.exe`** 即可运行！
-> - **后续版本升级**：安装 `v2.3.1` 后，四个平台均支持点击顶栏 **`🔄 更新`** 一键在线检查并自动升级！
+> - **手机端用户**：无需折腾任何手机移植版 DSH，直接前往 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载安装 **`dsh-trpg-desk-v2.3.2.apk`** 即可！
+> - **免 DSH 电脑用户**：直接下载解压 **`dsh-trpg-desk-desktop-win-x64-v2.3.2.zip`**，双击 **`TRPGDesk.exe`** 即可运行！
+> - **后续版本升级**：安装 `v2.3.2` 后，四个平台均支持点击顶栏 **`🔄 更新`** 一键在线检查并自动升级！
 
 ---
 
@@ -165,7 +165,7 @@ npm run pack:bundles
 ```
 
 产物：
-- `dist/local-dsh-trpg-desk-2.3.1.tgz`
+- `dist/local-dsh-trpg-desk-2.3.2.tgz`
 - `dist/local-starfield-hud-1.1.1.tgz`
 
 使用 DSH 桌面端自带 CLI 安装到 `desktop` profile（Windows PowerShell 5.1 示例）：
@@ -173,11 +173,11 @@ npm run pack:bundles
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
 
-# 如曾装过旧版，先移除旧版再装 v2.3.1
+# 如曾装过旧版，先移除旧版再装 v2.3.2
 & $cli plugin --profile desktop remove @local/dsh-trpg-desk
 & $cli plugin --profile desktop remove @local/starfield-hud
 
-& $cli plugin --profile desktop add ".\dist\local-dsh-trpg-desk-2.3.1.tgz"
+& $cli plugin --profile desktop add ".\dist\local-dsh-trpg-desk-2.3.2.tgz"
 & $cli plugin --profile desktop add ".\dist\local-starfield-hud-1.1.1.tgz"
 ```
 
@@ -189,7 +189,7 @@ $cli = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\ds
 ### 二、电脑端形态 ②：免 DSH 独立桌面客户端（`TRPGDesk.exe`）
 
 无需安装 DeepSeek Harness（仅需系统具备 Node.js 20+）：
-- **直接运行发布包**：从 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载解压 `dsh-trpg-desk-desktop-win-x64-v2.3.1.zip`，双击 **`TRPGDesk.exe`**（纯原生 GUI 启动器，无黑框弹窗，关闭窗口时通过 Win32 Job Object 自动清理子进程；后续可直接在顶栏点 **`🔄 检查更新`** 一键原地自更新）。
+- **直接运行发布包**：从 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载解压 `dsh-trpg-desk-desktop-win-x64-v2.3.2.zip`，双击 **`TRPGDesk.exe`**（纯原生 GUI 启动器，无黑框弹窗，关闭窗口时通过 Win32 Job Object 自动清理子进程；后续可直接在顶栏点 **`🔄 检查更新`** 一键原地自更新）。
 - **从源码本地构建或启动**：
   ```bash
   # 直接启动独立桌面引擎宿主
@@ -202,30 +202,30 @@ $cli = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\ds
 
 ---
 
-### 三、手机端：独立正式签名 Android 应用（`dsh-trpg-desk-v2.3.1.apk`）
+### 三、手机端：独立正式签名 Android 应用（`dsh-trpg-desk-v2.3.2.apk`）
 
 > **架构说明**：第三方手机移植版 DSH 运行于封闭沙盒中，内核权限与插件兼容性受限；因此手机端统一提供 **100% 独立运行的正式原生封装 Android APK（`io.github.zekonxu.trpgdesk`）**。
 
-- **直接安装**：从 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载 **`dsh-trpg-desk-v2.3.1.apk`**（Android 8.0+ / `minSdk 26`，APK Signature Scheme v2/v3 正式签名）安装到手机即可；打开 `⚙ 模型配置` 点 **`📥 一键上传导入配置`** 即可导入 `dsh-trpg-config-v1` 配置文件秒速开玩，后续新版可直接在 App 顶栏点击 **`🔄 更新`** 下载并唤起系统安装弹窗，无缝覆盖保留存档！
+- **直接安装**：从 [GitHub Releases](https://github.com/Zekon-Xu/dsh-trpg-desk/releases) 下载 **`dsh-trpg-desk-v2.3.2.apk`**（Android 8.0+ / `minSdk 26`，APK Signature Scheme v2/v3 正式签名）安装到手机即可；打开 `⚙ 模型配置` 点 **`📥 一键上传导入配置`** 即可导入 `dsh-trpg-config-v1` 配置文件秒速开玩，后续新版可直接在 App 顶栏点击 **`🔄 更新`** 下载并唤起系统安装弹窗，无缝覆盖保留存档！
 - **双模式畅玩**：
   1. **「🌐 直连服务端巨型引擎模式」**：填入家里局域网地址（如 `192.0.2.10:19680`）、WireGuard/VPN 回家隧道地址、或公网跳板机地址（如 `203.0.113.10:19680` 或 `http://203.0.113.10/trpg-hub`），直接调用家里服务端的巨型引擎与云存档进行单人或多人跑团！
   2. **「📱 手机本机离线/直连大模型模式」**：通过原生 Java `HttpURLConnection` 零跨域流式桥接直连 DeepSeek 官方开放平台（支持一键打开官方平台获取 API Key、实时查人民币/赠金余额、默认关闭深度思考极速出戏）或硅基流动 / 火山方舟 / 百炼 / OpenRouter / 局域网 Ollama，在手机本地完整运行 28 套标准剧本、活态 NPC 支线看板、非线性文字大地图与 AI 世界锻造！
 - **从源码自行编译 APK**（需 JDK 17 + Android SDK）：
   ```bash
   npm run build:apk
-  # 签名产物输出至 dist/dsh-trpg-desk-v2.3.1.apk（亦提供 .github/workflows/build-apk.yml 自动构建）
+  # 签名产物输出至 dist/dsh-trpg-desk-v2.3.2.apk（亦提供 .github/workflows/build-apk.yml 自动构建）
   ```
 
 ---
 
-### 四、服务端巨型引擎后端与 Web 控制台部署（`dsh-trpg-server v2.3.1`）
+### 四、服务端巨型引擎后端与 Web 控制台部署（`dsh-trpg-server v2.3.2`）
 
 ```mermaid
 flowchart LR
   subgraph Terminals["全平台玩家与主持人终端"]
     APK["手机独立正式 APK (io.github.zekonxu.trpgdesk)"]
     Desk["电脑独立桌面版 (TRPGDesk.exe)"]
-    DSH["电脑 DSH 巨型插件 (@local/dsh-trpg-desk v2.3.1)"]
+    DSH["电脑 DSH 巨型插件 (@local/dsh-trpg-desk v2.3.2)"]
     Browser["免安装浏览器玩家 / 管理员 (Web Mega Console)"]
   end
 
@@ -234,7 +234,7 @@ flowchart LR
   end
 
   subgraph ServerHost["家里 / 云端巨型引擎服务器"]
-    Engine["dsh-trpg-server v2.3.1 (如 192.0.2.10:19680 · 自主 AI GM + 28 套剧本 + 联机同步)"]
+    Engine["dsh-trpg-server v2.3.2 (如 192.0.2.10:19680 · 自主 AI GM + 28 套剧本 + 联机同步)"]
     Data[("持久化房间存档 · 快照 · 脱敏模型配置 (server/data/)")]
   end
 
@@ -274,7 +274,7 @@ Linux 生产环境可直接使用仓库内置的 `server/deploy/dsh-trpg-server.
   - **下载任意旧档离线重玩**：打开 **「💾 云端存档库」**，可一键手动打标快照（如 *“失物仓库分支前”*），或点击 **`⬇️ 下载到本地覆盖开玩`** 将任意历史节点下载到手机/电脑本地离线推进（自动记录分支来源 `branchedFromSlotId`）。
   - **🌿 上传为新平行时空分支（永不覆盖主线）**：从旧节点走出截然不同的剧情与感情线后，点击 **`🌿 上传当前进度为新平行时空分支`** 即可作为独立 `parallel-branch` 槽位存回云端并挂接在原节点之下——主时间线与多条平行时空分支在云端和谐共存，Web 端也可随时一键载入开玩！
 - **单人 SOLO 动态云地组合（`POST /api/sync/handshake` — 仅作用于 SOLO 单人模式，与多人联机房严格隔离！）**：
-  1. **连上即上云托管（`🟢 云端挂载中`）**：客户端连接服务端后，自动通过 `/api/sync/handshake` 将单人本地跑团存档同步上云（若云端已有更新版本则自动拉取最新进度），后续推进交由服务端托管运行，同时每次状态更新自动在本地落盘热备镜像。
+  1. **跨设备自动拉取与上云托管（`🟢 云端挂载中`）**：无论新设备尚无任何本地存档（`campaigns: []` 纯拉取模式）还是已有本地存档，连上服务端后均通过 `sessionKind: "solo"` 精准识别单人云档（绝不误判为多人房），自动拉取或上云托管最新进度并同步本地热备镜像；点击选项后云端 AI GM 具备 `90s` 长超时保护、纯文本兜底推进、出错自动解锁重试与 `1.2s–1.5s` 高速轮询刷新，确保每一拍稳定展示下一回合。
   2. **断网秒切本地续玩（`🟠 离线本地运行中`）**：一旦网络波动、外出离线或服务端暂时不可达，客户端绝不卡死阻塞，自动无缝切换至本地离线引擎接续同一场跑团，递增本地 `revision` 并标记离线脏位（`syncMeta.localOfflineDirty = true`）。
   3. **重连先备份云端旧档，再用最新进度无缝接管**：后台心跳（或手动点击「立即重连并同步」）探测到服务端恢复可达后，服务端**强制先将自身原有的旧存档完整备份至 `DATA_DIR/backups/<roomCode>-<campaignId>-pre-resync-<timestamp>-rev<N>.json`**（保留完整后台真相与底牌档案），随后采纳客户端离线推进的最新存档并无缝切回云端继续运行！
 - **多人联机接管与保守型 AI 托管（`autopilot` & `awayDigests`）**：联机房间独立于单人云端存档运行；玩家随时可认领并接管队伍里的 AI 同伴角色，当某位玩家临时离开房间时，系统自动切换为 **保守型 AI 托管**（稳健防御、支援队友、保护血量与金币，绝不鲁莽消耗），并在该玩家重连时自动弹出 **离席摘要** 回顾期间剧情与托管行动。
@@ -327,10 +327,10 @@ sequenceDiagram
 ```text
 dsh-trpg-desk/
 ├── packages/
-│   ├── dsh-trpg-desk/       # @local/dsh-trpg-desk v2.3.1 跑团台巨型插件（含 model-config / updater 与 5 大 systems/*）
+│   ├── dsh-trpg-desk/       # @local/dsh-trpg-desk v2.3.2 跑团台巨型插件（含 model-config / updater 与 5 大 systems/*）
 │   │   └── systems/         # 跨端共享核心：director-config / items-economy-skills / world-presets (28套) / traits-werewolf (4010词条&12桌游) / world-map (大地图&多视角)
 │   └── starfield-hud/       # @local/starfield-hud v1.1.1 深空极光 HUD 主题插件
-├── server/                  # dsh-trpg-server v2.3.1 零依赖自主巨型引擎后端 + 在线热更新内核 + Web 控制台 + 部署模板
+├── server/                  # dsh-trpg-server v2.3.2 零依赖自主巨型引擎后端 + 在线热更新内核 + Web 控制台 + 部署模板
 ├── apps/
 │   ├── android/             # 独立正式签名 Android 应用源码与构建脚本 (io.github.zekonxu.trpgdesk + 应用内自更新 + 一键配置导入)
 │   └── desktop/             # 免 DSH 独立桌面客户端源码与打包脚本 (TRPGDesk.exe + 双后端热切 + 原生弹窗自更新)
@@ -342,7 +342,7 @@ dsh-trpg-desk/
 ├── AGENTS.md                # AI 智能体仓库协作与架构导航说明
 ├── INSTALL_FOR_AI.md        # 专供 DeepSeek / AI Agent 执行的桌面端 DSH 插件全自动安装手册
 ├── LICENSE                  # MIT 许可证（及内置 Maple Mono CN 字体 SIL OFL 1.1 声明）
-└── package.json             # 根工程脚本入口 (v2.3.1)
+└── package.json             # 根工程脚本入口 (v2.3.2)
 ```
 
 常用开发、构建与测试命令：

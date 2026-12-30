@@ -542,7 +542,7 @@ test('package manifests, compatibility engines, fonts, and zero sensitive/story 
   const hudPkg = JSON.parse(fs.readFileSync(path.join(PKG_HUD, 'package.json'), 'utf8'));
 
   assert.equal(trpgPkg.name, '@local/dsh-trpg-desk');
-  assert.equal(trpgPkg.version, '2.3.1');
+  assert.equal(trpgPkg.version, '2.3.2');
   assert.equal(trpgPkg.engines.dsh, '>=0.3.0-rc.2 <0.5.0');
   assert.ok(trpgPkg.files.includes('model-config.js'), 'dsh-trpg-desk must bundle model-config.js');
   assert.ok(trpgPkg.files.includes('updater.js'), 'dsh-trpg-desk must bundle updater.js');
@@ -3153,7 +3153,7 @@ test('v2.3.0 One-click GitHub online self-updater: check, SHA-256 verify, mismat
     const chk = await harness.requestJson('/dsh-trpg/update/check');
     assert.equal(chk.status, 200);
     assert.equal(chk.data.hasUpdate, true);
-    assert.equal(chk.data.currentVersion, '2.3.1');
+    assert.equal(chk.data.currentVersion, '2.3.2');
     assert.equal(chk.data.latestVersion, '2.4.0');
 
     // 18.2 Bad SHA-256 MUST abort upgrade with 422 before calling CLI!
@@ -3297,6 +3297,195 @@ test('v2.3.1 Mobile multi-row horizontal swipe strips CSS & unified dsh-trpg-con
     assert.equal(impFlat.data.modelConfig.saved.modelId, 'deepseek-chat');
   } finally {
     await harness.cleanup();
+  }
+});
+
+/* -------------------------------------------------------------------------- */
+/* 20. v2.3.2 Fresh-Device Cloud Pull & Cloud Server-Engine Next-Turn Display */
+/* -------------------------------------------------------------------------- */
+
+test('v2.3.2 Fresh-device cloud pull (campaigns: []) & solo cloud server-engine choice -> Turn 2 display', async () => {
+  let handshakeSeen = null;
+  let roomRev = 1;
+  let roomGmRunning = false;
+  let roomGmStatus = 'idle';
+  let roomLastGmError = '';
+  let roomScene = {
+    id: 'scene-1',
+    act: '第一幕',
+    title: '失物仓库 · 开局',
+    context: '【GM 场面】你推开了失物仓库的铁门。',
+    choices: ['上前跟周伯打招呼', '先观察窗台上的旧木盒'],
+    choiceContexts: ['打听失物登记簿', '确认剑谱线索'],
+  };
+
+  function makeCloudRoom(clientId) {
+    return {
+      roomCode: 'SOLO01',
+      hostClientId: clientId || 'fresh-client',
+      gmMode: 'server-engine',
+      gmRunning: roomGmRunning,
+      gmStatus: roomGmStatus,
+      lastGmError: roomLastGmError,
+      turnMode: 'instant',
+      members: [{ clientId: clientId || 'fresh-client', nickname: '新设备玩家', online: true }],
+      currentRound: { submissions: [] },
+    };
+  }
+
+  function makeCloudState() {
+    return {
+      campaign: { id: 'yunjin-wenjian', title: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？', status: 'playing', statusLabel: '进行中' },
+      revision: roomRev,
+      scene: roomScene,
+      player: { id: 'pc', name: '林渊', hp: 20, maxHp: 20 },
+      party: [],
+      log: [],
+      clues: [],
+      choiceHistory: [],
+    };
+  }
+
+  const mockCloud = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+
+    if (req.method === 'GET' && urlObj.pathname === '/trpg-hub/api/health') {
+      res.end(JSON.stringify({ ok: true, version: '2.3.2', serverEngineReady: true, roomCount: 1 }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/trpg-hub/api/rooms') {
+      res.end(JSON.stringify({ ok: true, rooms: [{ roomCode: 'SOLO01', title: '开局超豪华 S 级天赋，但怎么我剑谱是空白的？' }] }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/trpg-hub/api/vault') {
+      res.end(JSON.stringify({ ok: true, slots: [{ slotId: 'slot-fresh-1', campaignId: 'yunjin-wenjian', revision: 1 }] }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/trpg-hub/api/sync/handshake') {
+      handshakeSeen = body;
+      const room = makeCloudRoom(body.clientId);
+      const st = makeCloudState();
+      res.end(JSON.stringify({
+        ok: true,
+        activeRoomCode: 'SOLO01',
+        results: [],
+        pulledCampaigns: [{
+          campaignId: 'yunjin-wenjian',
+          roomCode: 'SOLO01',
+          playerToken: 'tok-solo-01',
+          role: 'host',
+          action: 'pull_server',
+          revision: roomRev,
+          room,
+          state: st,
+        }],
+        vaultSlots: [{ slotId: 'slot-fresh-1', campaignId: 'yunjin-wenjian', revision: 1 }],
+      }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/trpg-hub/api/rooms/SOLO01') {
+      res.end(JSON.stringify({ ok: true, room: makeCloudRoom(handshakeSeen && handshakeSeen.clientId), state: makeCloudState() }));
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/trpg-hub/api/rooms/SOLO01/submit') {
+      roomGmRunning = true;
+      roomGmStatus = 'running';
+      roomLastGmError = '';
+      // Simulate async cloud LLM finishing 150ms later with Turn 2!
+      setTimeout(() => {
+        roomRev = 2;
+        roomGmRunning = false;
+        roomGmStatus = 'done';
+        roomScene = {
+          id: 'scene-2',
+          act: '第一幕',
+          title: '失物仓库 · 周伯递来旧登记簿',
+          context: '【GM 场面】周伯推了推老花镜，把一本泛黄的旧登记簿推到柜台前。',
+          choices: ['翻开 2021 年失物页', '顺口打听白汀的去向'],
+          choiceContexts: ['追查剑谱来源', '联系核心同伴'],
+        };
+      }, 150);
+      res.end(JSON.stringify({
+        ok: true,
+        dispatched: true,
+        gmTriggered: true,
+        gmRunning: true,
+        room: makeCloudRoom(handshakeSeen && handshakeSeen.clientId),
+        state: makeCloudState(),
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ ok: false }));
+  });
+
+  await new Promise((r) => mockCloud.listen(0, '127.0.0.1', r));
+  const cloudSubpathUrl = `http://127.0.0.1:${mockCloud.address().port}/trpg-hub`;
+
+  const harness = await createPluginHarness();
+  try {
+    // 20.1 Brand-new device with ZERO local saves connects via /trpg-hub subpath!
+    const beforeCamps = (await harness.requestJson('/dsh-trpg/campaigns')).data;
+    assert.equal(beforeCamps.campaigns.length, 0, 'Starts with 0 local saves');
+
+    const connRes = await harness.requestJson('/dsh-trpg/mp/connect', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'mp-connect' },
+      body: { serverUrl: cloudSubpathUrl, nickname: '新设备玩家' },
+    });
+    assert.equal(connRes.status, 200);
+    assert.ok(handshakeSeen, 'Fresh device MUST call /api/sync/handshake even with 0 local saves');
+    assert.deepEqual(handshakeSeen.campaigns, []);
+    assert.equal(connRes.data.activeRoom.roomCode, 'SOLO01');
+    assert.equal(connRes.data.activeRoom.gmMode, 'server-engine');
+    assert.equal(connRes.data.vaultSlots.length, 1);
+
+    // Local catalog adopted the pulled cloud campaign automatically!
+    const afterCamps = (await harness.requestJson('/dsh-trpg/campaigns')).data;
+    assert.equal(afterCamps.campaigns.length, 1);
+    assert.equal(afterCamps.activeCampaignId, 'yunjin-wenjian');
+
+    // 20.2 Click choice 0 -> forwards to cloud /submit, returns gmRunning: true, then fast-poll updates state to Turn 2!
+    const chooseRes = await harness.requestJson('/dsh-trpg/choose', {
+      method: 'POST',
+      headers: { 'x-dsh-trpg-action': 'choose' },
+      body: {
+        revision: 1,
+        indexes: [0],
+        texts: ['上前跟周伯打招呼'],
+        campaignId: 'yunjin-wenjian',
+      },
+    });
+    assert.equal(chooseRes.status, 200);
+    assert.equal(chooseRes.data.multiplayer, true);
+    assert.equal(chooseRes.data.gmRunning, true);
+    assert.equal(chooseRes.data.gmMode, 'server-engine');
+
+    // Wait briefly for fast-poll (1200ms) to pick up Turn 2 from cloud server!
+    let turn2State = null;
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 150));
+      const stRes = (await harness.requestJson('/dsh-trpg/state')).data;
+      if (stRes && stRes.revision === 2) {
+        turn2State = stRes;
+        break;
+      }
+    }
+    assert.ok(turn2State, 'GET /dsh-trpg/state MUST display Turn 2 (rev 2) from cloud server-engine room');
+    assert.equal(turn2State.scene.title, '失物仓库 · 周伯递来旧登记簿');
+    assert.deepEqual(turn2State.scene.choices, ['翻开 2021 年失物页', '顺口打听白汀的去向']);
+
+    // Verify client.js renders cloud AI thinking banner & 90s timeout
+    const clientSrc = fs.readFileSync(path.join(PKG_TRPG, 'client.js'), 'utf8');
+    assert.ok(clientSrc.includes('⏳ 云端 AI 正在推演下一回合'), 'client.js must show cloud AI running banner');
+    assert.ok(clientSrc.includes('AbortSignal.timeout(90000)'), 'client.js submitChoice timeout must be 90s');
+  } finally {
+    await harness.cleanup();
+    await new Promise((r) => mockCloud.close(r));
   }
 });
 

@@ -1,5 +1,5 @@
 /*
- * TRPG Desk Desktop v2.3.1 — Standalone Windows Native Launcher (TRPGDesk.exe)
+ * TRPG Desk Desktop v2.3.2 — Standalone Windows Native Launcher (TRPGDesk.exe)
  *
  * Compiled with built-in .NET Framework 4.x csc.exe (/target:winexe):
  *   - Zero console black window popup (GUI subsystem + hidden child Node host)
@@ -437,7 +437,7 @@ namespace TrpgDeskLauncher
 
                 _trayIcon = new NotifyIcon();
                 _trayIcon.Icon = appIcon ?? SystemIcons.Application;
-                _trayIcon.Text = "TRPG Desk Desktop · 跑团台独立桌面版 v2.3.1";
+                _trayIcon.Text = "TRPG Desk Desktop · 跑团台独立桌面版 v2.3.2";
                 _trayIcon.ContextMenuStrip = menu;
                 _trayIcon.DoubleClick += delegate { OpenOrFocusDesktopWindow(); };
                 _trayIcon.Visible = true;
@@ -709,7 +709,7 @@ namespace TrpgDeskLauncher
             bool silentTest = false;
             string updateSource = null;
             string updateTarget = null;
-            string updateVersion = "2.3.1";
+            string updateVersion = "2.3.2";
             int parentPid = 0;
             List<string> forwardArgs = new List<string>();
 

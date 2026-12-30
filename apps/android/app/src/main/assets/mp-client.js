@@ -74,6 +74,7 @@ export function createMultiplayerClient(callbacks = {}) {
   let reconnectTimer = null;
   let consecutivePollFailures = 0;
   let reconnectingInFlight = false;
+  let fastPollUntilMs = 0;
   const handledBatchIds = new Set();
 
   function persist() {
@@ -225,10 +226,16 @@ export function createMultiplayerClient(callbacks = {}) {
     });
 
     const results = Array.isArray(res.results) ? res.results : [];
+    const pulledCampaigns = Array.isArray(res.pulledCampaigns) ? res.pulledCampaigns : [];
+    const pulledRooms = Array.isArray(res.pulledRooms) ? res.pulledRooms : [];
+    const combinedResults = results.length > 0
+      ? results
+      : (pulledCampaigns.length > 0 ? pulledCampaigns : pulledRooms);
     const activeRes =
-      results.find((r) => r.campaignId === activeCampaignId) ||
-      results.find((r) => r.roomCode === res.activeRoomCode) ||
-      results[0] ||
+      combinedResults.find((r) => activeCampaignId && r.campaignId === activeCampaignId) ||
+      combinedResults.find((r) => res.activeRoomCode && r.roomCode === res.activeRoomCode) ||
+      combinedResults.find((r) => r && r.roomCode && r.action !== 'skipped_multiplayer_session') ||
+      combinedResults[0] ||
       null;
 
     state.offlineDetached = false;
@@ -238,11 +245,11 @@ export function createMultiplayerClient(callbacks = {}) {
       state.activeRoom = {
         roomCode: activeRes.roomCode,
         playerToken: activeRes.playerToken || state.activeRoom?.playerToken || '',
-        gmMode: 'server-engine',
-        campaignId: activeRes.campaignId || activeCampaignId,
+        gmMode: activeRes.room?.gmMode || 'server-engine',
+        campaignId: activeRes.campaignId || activeCampaignId || activeRes.state?.campaign?.id || '',
         sessionMode: 'solo',
       };
-      state.lastSyncAction = activeRes.action || '';
+      state.lastSyncAction = activeRes.action || 'pulled_from_server';
       state.lastBackupFile = activeRes.backupFile || '';
       if (activeRes.state) {
         state.remoteState = activeRes.state;
@@ -268,7 +275,7 @@ export function createMultiplayerClient(callbacks = {}) {
       callbacks.onSyncHandshakeCompleted(res, activeRes, getSnapshot());
     }
     emitUpdate('handshake-synced');
-    return { ...res, activeResult: activeRes };
+    return { ...res, activeResult: activeRes, vaultSlots: Array.isArray(res.vaultSlots) ? res.vaultSlots : [] };
   }
 
   async function reconnectAndSyncNow(options = {}) {
@@ -321,16 +328,20 @@ export function createMultiplayerClient(callbacks = {}) {
     stopReconnectHeartbeat();
     persist();
 
-    // Auto-sync local saves to Server if `/api/sync/handshake` is supported & autoSync !== false
-    if (options.autoSync !== false && callbacks.getLocalHandshakePayload) {
-      const payload = callbacks.getLocalHandshakePayload();
-      if (payload && Array.isArray(payload.campaigns) && payload.campaigns.length > 0) {
-        try {
-          await performSyncHandshake({ ...payload, fetchImpl: options.fetchImpl });
-        } catch (syncErr) {
-          // Backward compatibility if connecting to an older v2.0 server without /api/sync/handshake
-          if (syncErr.status !== 404) throw syncErr;
-        }
+    // Auto-sync local saves to Server AND pull server solo rooms/vault even when local device is brand-new (campaigns: [])!
+    if (options.autoSync !== false) {
+      const payload = callbacks.getLocalHandshakePayload
+        ? callbacks.getLocalHandshakePayload()
+        : { activeCampaignId: '', campaigns: [] };
+      try {
+        await performSyncHandshake({
+          activeCampaignId: payload?.activeCampaignId || '',
+          campaigns: Array.isArray(payload?.campaigns) ? payload.campaigns : [],
+          fetchImpl: options.fetchImpl,
+        });
+      } catch (syncErr) {
+        // Backward compatibility if connecting to an older server rejecting empty campaigns or lacking /api/sync/handshake
+        if (syncErr.status !== 404 && syncErr.status !== 400) throw syncErr;
       }
     }
 
@@ -379,9 +390,70 @@ export function createMultiplayerClient(callbacks = {}) {
     }
     state.wsConnected = false;
     if (pollTimer) {
-      clearInterval(pollTimer);
+      clearTimeout(pollTimer);
       pollTimer = null;
     }
+  }
+
+  async function pollOnce() {
+    if (!state.activeRoom?.roomCode || state.offlineDetached) return;
+    try {
+      const res = await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}`, {
+        timeoutMs: 10000,
+      });
+      consecutivePollFailures = 0;
+      const prevRev = state.remoteState?.revision;
+      const prevGmStatus = state.roomInfo?.gmStatus;
+      const prevGmErr = state.roomInfo?.lastGmError;
+      if (res.room) state.roomInfo = res.room;
+      if (res.state) {
+        state.remoteState = res.state;
+        if (res.state.revision !== prevRev && callbacks.onRemoteStateUpdated) {
+          fastPollUntilMs = 0;
+          callbacks.onRemoteStateUpdated(res.state, res.room, 'poll');
+        }
+      }
+      if (res.room && (res.room.gmStatus !== prevGmStatus || res.room.lastGmError !== prevGmErr || res.room.gmRunning)) {
+        if (callbacks.onRemoteGmStatus) {
+          callbacks.onRemoteGmStatus(res.room, 'poll');
+        }
+      }
+      if (res.pendingDispatch) {
+        handleIncomingTurnBatch(res.pendingDispatch);
+      }
+      emitUpdate('poll');
+    } catch (pollErr) {
+      if (isNetworkUnreachableError(pollErr)) {
+        consecutivePollFailures += 1;
+        if (consecutivePollFailures >= 3) {
+          enterOfflineDetachedMode(pollErr.message);
+        }
+      }
+    }
+  }
+
+  function scheduleNextPoll() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (!state.activeRoom?.roomCode || state.offlineDetached) return;
+    const isBusy = Boolean(
+      state.roomInfo?.gmRunning ||
+      state.roomInfo?.gmStatus === 'running' ||
+      Date.now() < fastPollUntilMs,
+    );
+    const delayMs = isBusy ? 1200 : 3000;
+    pollTimer = setTimeout(async () => {
+      await pollOnce();
+      scheduleNextPoll();
+    }, delayMs);
+  }
+
+  function triggerFastPollNow(durationMs = 75000) {
+    fastPollUntilMs = Date.now() + durationMs;
+    if (!state.activeRoom?.roomCode || state.offlineDetached) return;
+    pollOnce().then(() => scheduleNextPoll());
   }
 
   async function handleIncomingTurnBatch(turnBatch) {
@@ -407,34 +479,7 @@ export function createMultiplayerClient(callbacks = {}) {
     const token = state.activeRoom.playerToken || '';
     consecutivePollFailures = 0;
 
-    pollTimer = setInterval(async () => {
-      if (!state.activeRoom?.roomCode || state.offlineDetached) return;
-      try {
-        const res = await apiCall(`/api/rooms/${encodeURIComponent(state.activeRoom.roomCode)}`, {
-          timeoutMs: 6000,
-        });
-        consecutivePollFailures = 0;
-        if (res.room) state.roomInfo = res.room;
-        if (res.state) {
-          const prevRev = state.remoteState?.revision;
-          state.remoteState = res.state;
-          if (res.state.revision !== prevRev && callbacks.onRemoteStateUpdated) {
-            callbacks.onRemoteStateUpdated(res.state, res.room, 'poll');
-          }
-        }
-        if (res.pendingDispatch) {
-          handleIncomingTurnBatch(res.pendingDispatch);
-        }
-        emitUpdate('poll');
-      } catch (pollErr) {
-        if (isNetworkUnreachableError(pollErr)) {
-          consecutivePollFailures += 1;
-          if (consecutivePollFailures >= 2) {
-            enterOfflineDetachedMode(pollErr.message);
-          }
-        }
-      }
-    }, 3000);
+    scheduleNextPoll();
 
     if (typeof WebSocket === 'function') {
       try {
@@ -599,18 +644,23 @@ export function createMultiplayerClient(callbacks = {}) {
     return res;
   }
 
-  async function submitAction({ revision, indexes = [], texts = [], custom = '' }) {
+  async function submitAction({ revision, indexes = [], texts = [], custom = '', waitForGm = false }) {
     const code = state.activeRoom?.roomCode;
     if (!code) throw new Error('当前未加入联机房间。');
+    fastPollUntilMs = Date.now() + 90000;
     const res = await apiCall(`/api/rooms/${encodeURIComponent(code)}/submit`, {
       method: 'POST',
-      body: { revision, indexes, texts, custom },
+      body: { revision, indexes, texts, custom, ...(waitForGm ? { waitForGm: true } : {}) },
+      timeoutMs: 120000,
       autoDetachOnNetworkError: true,
     });
-    state.roomInfo = res.room;
-    state.remoteState = res.state;
+    if (res.room) state.roomInfo = res.room;
+    if (res.state) state.remoteState = res.state;
     if (res.dispatched && res.turnBatch) {
       handleIncomingTurnBatch(res.turnBatch);
+    }
+    if (res.gmTriggered || res.gmRunning || res.dispatched) {
+      scheduleNextPoll();
     }
     emitUpdate('submitted');
     return res;
@@ -934,6 +984,7 @@ export function createMultiplayerClient(callbacks = {}) {
     setTurnMode,
     pushAuthoritativeState,
     resumeSavedSessionIfAny,
+    triggerFastPollNow,
   };
 }
 

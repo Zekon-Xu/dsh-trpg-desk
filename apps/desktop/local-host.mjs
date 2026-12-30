@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * TRPG Desk Desktop v2.3.1 — Dual-Backend Standalone Desktop Host (local-host.mjs)
+ * TRPG Desk Desktop v2.3.2 — Dual-Backend Standalone Desktop Host (local-host.mjs)
  *
  * Runs 100% independently of DeepSeek Harness:
  *   1. Local Embedded Mega-Engine Mode ("local"):
@@ -30,7 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkDesktopUpdate, applyDesktopUpdate } from './updater.mjs';
 
 export const DESKTOP_APP_NAME = 'trpg-desk-desktop';
-export const DESKTOP_APP_VERSION = '2.3.1';
+export const DESKTOP_APP_VERSION = '2.3.2';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -375,7 +375,7 @@ function injectDesktopShellIntoHtml(rawHtml) {
   if (/<title>[\s\S]*?<\/title>/i.test(html)) {
     html = html.replace(
       /<title>[\s\S]*?<\/title>/i,
-      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.3.1</title>',
+      '<title>TRPG Desk Desktop · 跑团台独立桌面版 v2.3.2</title>',
     );
   }
 
@@ -540,6 +540,8 @@ export async function createDesktopHost(options = {}) {
    */
   function isSoloRoomRecord(room) {
     if (!room || typeof room !== 'object') return false;
+    if (room.sessionKind === 'multiplayer') return false;
+    if (room.sessionKind === 'solo') return true;
     if (room.isMultiplayer === true || room.sessionType === 'multiplayer') return false;
     if (room.state && (room.state.isMultiplayer === true || (room.state.flags && room.state.flags.multiplayerSession === true))) {
       return false;
@@ -580,7 +582,9 @@ export async function createDesktopHost(options = {}) {
     if (!localRoom) {
       try {
         const created = localEngine.store.createRoom({
-          roomCode: code,
+          preferredRoomCode: code,
+          sessionKind: 'solo',
+          originCampaignId: campaignId,
           nickname: nickname || desktopState.nickname || '桌面跑团玩家',
           clientId: clientId || syncMeta.clientId,
           turnMode: 'instant',
@@ -727,10 +731,18 @@ export async function createDesktopHost(options = {}) {
 
       if (resp.statusCode === 200 && resp.json && resp.json.ok === true) {
         const results = Array.isArray(resp.json.results) ? resp.json.results : [];
+        const pulledCampaigns = Array.isArray(resp.json.pulledCampaigns) ? resp.json.pulledCampaigns : [];
+        const combinedItems = [...results, ...pulledCampaigns];
+        const seenCodes = new Set();
         const adoptedItems = [];
+        let pulledCount = 0;
 
-        for (const item of results) {
+        for (const item of combinedItems) {
           if (!item || !item.roomCode) continue;
+          const codeKey = String(item.roomCode).trim().toUpperCase();
+          if (seenCodes.has(codeKey)) continue;
+          seenCodes.add(codeKey);
+
           if (item.state) {
             mirrorRemoteRoomLocally({
               roomCode: item.roomCode,
@@ -748,8 +760,8 @@ export async function createDesktopHost(options = {}) {
             roomCode: item.roomCode,
             playerToken: item.playerToken || (syncMeta.campaigns[cid] && syncMeta.campaigns[cid].playerToken) || '',
             localOfflineDirty: false,
-            lastSyncedRevision: Number(item.revision || 1),
-            lastSyncAction: item.action || 'synced',
+            lastSyncedRevision: Number(item.revision || (item.state && item.state.revision) || 1),
+            lastSyncAction: item.action || 'pulled_from_server',
             lastBackupFile: item.backupFile || null,
             previousServerRevision: item.previousServerRevision ?? null,
             updatedAt: new Date().toISOString(),
@@ -757,6 +769,8 @@ export async function createDesktopHost(options = {}) {
 
           if (item.action === 'backed_up_server_and_adopted_client') {
             adoptedItems.push(item);
+          } else if (item.action === 'pull_server' || item.action === 'pulled_from_server' || item.action === 'attached_to_server_latest' || !results.includes(item)) {
+            pulledCount += 1;
           }
         }
 
@@ -764,17 +778,21 @@ export async function createDesktopHost(options = {}) {
           syncedAt: new Date().toISOString(),
           remoteUrl: endpoint.httpBase,
           syncScope: 'solo-only',
-          totalSynced: results.length,
+          totalSynced: seenCodes.size,
+          pulledCount,
           skippedMultiplayerCount,
           adoptedOfflineCount: adoptedItems.length,
-          results: results.map((r) => ({
-            campaignId: r.campaignId,
-            roomCode: r.roomCode,
-            action: r.action,
-            revision: r.revision,
-            previousServerRevision: r.previousServerRevision ?? null,
-            backupFile: r.backupFile || null,
-          })),
+          vaultSlotsCount: Array.isArray(resp.json.vaultSlots) ? resp.json.vaultSlots.length : 0,
+          results: combinedItems
+            .filter((r) => r && r.roomCode)
+            .map((r) => ({
+              campaignId: r.campaignId,
+              roomCode: r.roomCode,
+              action: r.action || 'pulled_from_server',
+              revision: r.revision || (r.state && r.state.revision) || 1,
+              previousServerRevision: r.previousServerRevision ?? null,
+              backupFile: r.backupFile || null,
+            })),
         };
         syncMeta.lastSyncSummary = summary;
 
@@ -1641,8 +1659,11 @@ export async function createDesktopHost(options = {}) {
       },
     );
 
-    upstreamReq.setTimeout(modeTag === 'remote' ? 12000 : 30000, () => {
-      upstreamReq.destroy(new Error('上游引擎请求超时'));
+    const isLongLlmRoute = /\/(submit|gm-turn|forge-world|roll|chat|llm-)/.test(pathname);
+    upstreamReq.setTimeout(isLongLlmRoute ? 120000 : 30000, () => {
+      const timeoutErr = new Error('上游引擎请求超时');
+      timeoutErr.code = 'UPSTREAM_TIMEOUT';
+      upstreamReq.destroy(timeoutErr);
     });
 
     upstreamReq.on('error', (err) => {
@@ -1651,8 +1672,10 @@ export async function createDesktopHost(options = {}) {
         return;
       }
 
-      // Dynamic Hybrid Continuity: if Remote Server drops mid-session, detach seamlessly to Local Engine!
-      if (modeTag === 'remote' && bufferedBody !== null) {
+      // Dynamic Hybrid Continuity: detach seamlessly to Local Engine on genuine network/connect errors
+      // (never falsely detach during long cloud LLM turn generation!)
+      const isConnectFailure = !isLongLlmRoute || err.code !== 'UPSTREAM_TIMEOUT';
+      if (modeTag === 'remote' && bufferedBody !== null && isConnectFailure) {
         transitionToOfflineDetached(err.code || err.message);
         forwardHttpWithContinuity(req, res, localInternalOrigin, pathname, search, 'offline-local', bufferedBody);
         return;
